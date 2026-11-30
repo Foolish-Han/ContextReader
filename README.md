@@ -7,7 +7,7 @@
 
 A Chrome extension for contextual English reading, asynchronous LLM explanations, and a personal knowledge library with Google Drive sync.
 
-[下载安装](https://github.com/Foolish-Han/ContextReader/releases/latest) | [官网](https://foolish-han.github.io/ContextReader/) | [使用与排错](docs/troubleshooting.md) | [开发指南](docs/development.md) | [路线图](docs/roadmap.md) | [反馈问题](https://github.com/Foolish-Han/ContextReader/issues/new/choose)
+[Chrome 商店安装](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) | [GitHub 手动安装](https://github.com/Foolish-Han/ContextReader/releases/latest) | [官网](https://foolish-han.cn/products/contextreader/) | [隐私政策](https://foolish-han.cn/products/contextreader/privacy.html) | [使用与排错](docs/troubleshooting.md) | [开发指南](docs/development.md) | [路线图](docs/roadmap.md) | [反馈问题](https://github.com/Foolish-Han/ContextReader/issues/new/choose)
 
 ## 阅读流程
 
@@ -50,7 +50,7 @@ A Chrome extension for contextual English reading, asynchronous LLM explanations
 
 ## 安装
 
-Chrome 网上应用店版本已提交审核，实际可用状态以商店页面为准。当前也可通过 GitHub Release 手动安装。两种模型连接方式均只需要 Chrome，无需运行认证脚本或本机服务。
+推荐直接通过 [Chrome 网上应用店](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) 安装（扩展 ID：`banjmjolcpgknnlnkkbghnegkenohofp`），也可通过 GitHub Release 手动安装。两种模型连接方式均只需要 Chrome，无需运行认证脚本或本机服务。
 
 1. 从 [Releases](https://github.com/Foolish-Han/ContextReader/releases/latest) 下载 `context-reader-版本号.zip`，解压到长期使用的目录。
 2. 打开 `chrome://extensions`，开启“开发者模式”，点击“加载已解压的扩展程序”，选择解压目录里的 `dist`。

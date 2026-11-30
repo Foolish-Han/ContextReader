@@ -1,0 +1,115 @@
+import {mkdir, cp, readFile, writeFile, lstat, rm, readdir} from 'node:fs/promises';
+import {resolve, join, dirname, relative} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
+import {zipSync, unzipSync, strFromU8} from 'fflate';
+import {validateGoogleRelease} from './google-config.mjs';
+import {validatePublishedPaths, assertNoSecrets, sha256} from './publication.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const release = join(root, 'release');
+const allowDirty = process.argv.includes('--allow-dirty');
+
+const {version} = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+if (!/^\d+\.\d+\.\d+$/.test(version)) {
+  throw new Error('Invalid package version');
+}
+
+const distManifest = JSON.parse(await readFile(join(root, 'dist', 'manifest.json'), 'utf8'));
+if (distManifest.version !== version) {
+  throw new Error('Build the current version before packaging for Chrome Web Store');
+}
+
+const storeOAuth = JSON.parse(await readFile(join(root, 'extension', 'google-oauth-store.json'), 'utf8'));
+if (!/^[a-p]{32}$/.test(storeOAuth.extensionId || '')) {
+  throw new Error('Invalid Chrome Web Store extensionId in extension/google-oauth-store.json');
+}
+if (!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(storeOAuth.clientId || '')) {
+  throw new Error('Invalid Chrome Web Store clientId in extension/google-oauth-store.json');
+}
+
+const files = validatePublishedPaths(
+  execFileSync('git', ['ls-files', '-z'], {cwd: root, encoding: 'utf8'}).split('\0').filter(Boolean),
+);
+if (!files.length) throw new Error('Release source must be tracked in Git');
+execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {cwd: root, stdio: 'pipe'});
+if (!allowDirty && execFileSync('git', ['status', '--porcelain=v1', '--untracked-files=no'], {cwd: root, encoding: 'utf8'}).trim()) {
+  throw new Error('Commit tracked source changes before packaging (or pass --allow-dirty for local draft testing)');
+}
+
+async function scanDirectory(directory) {
+  for (const entry of await readdir(directory, {withFileTypes: true})) {
+    const filePath = join(directory, entry.name);
+    if (entry.isSymbolicLink()) throw new Error('Generated output must not contain a symlink');
+    if (entry.isDirectory()) {
+      await scanDirectory(filePath);
+    } else if (/\.(?:js|mjs|json|html|css|txt|svg)$/.test(entry.name) || entry.name.endsWith('LICENSE')) {
+      assertNoSecrets(relative(root, filePath), await readFile(filePath, 'utf8'));
+    }
+  }
+}
+
+await scanDirectory(join(root, 'dist'));
+await mkdir(release, {recursive: true});
+
+const name = `context-reader-store-${version}`;
+const folder = join(release, name);
+if (relative(release, folder) !== name) throw new Error('Invalid release target');
+
+try {
+  if ((await lstat(folder)).isSymbolicLink()) throw new Error('Release target must not be a symlink');
+  await readFile(join(folder, '.context-reader-store-release'));
+  await rm(folder, {recursive: true});
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+
+await cp(join(root, 'dist'), folder, {
+  recursive: true,
+  filter: src => !src.endsWith('.context-reader-build'),
+});
+
+const storeManifest = {...distManifest};
+delete storeManifest.key;
+storeManifest.oauth2 = {
+  client_id: storeOAuth.clientId,
+  scopes: ['https://www.googleapis.com/auth/drive.appdata'],
+};
+validateGoogleRelease(storeManifest, storeOAuth.clientId);
+await writeFile(join(folder, 'manifest.json'), JSON.stringify(storeManifest, null, 2) + '\n', 'utf8');
+
+// Chrome Web Store requires manifest.json at the root of the uploaded ZIP.
+const archiveFiles = Object.create(null);
+async function collect(directory, prefix) {
+  for (const entry of (await readdir(directory, {withFileTypes: true})).sort((a, b) => a.name.localeCompare(b.name))) {
+    const source = join(directory, entry.name);
+    const entryName = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if ((await lstat(source)).isSymbolicLink()) throw new Error('Archive must not contain symlinks');
+    if (entry.isDirectory()) {
+      await collect(source, entryName);
+    } else {
+      archiveFiles[entryName] = new Uint8Array(await readFile(source));
+    }
+  }
+}
+
+await collect(folder, '');
+const bytes = zipSync(archiveFiles, {level: 6, mtime: new Date('2000-01-01T00:00:00Z')});
+const zipPath = join(release, `${name}.zip`);
+await writeFile(zipPath, bytes);
+
+// Self-verify the generated Chrome Web Store ZIP
+const unpacked = unzipSync(bytes);
+if (!unpacked['manifest.json']) throw new Error('Store ZIP must place manifest.json at archive root');
+const verifiedManifest = JSON.parse(strFromU8(unpacked['manifest.json']));
+if ('key' in verifiedManifest) throw new Error('Store ZIP manifest.json must not include manual-install key');
+validateGoogleRelease(verifiedManifest, storeOAuth.clientId);
+
+await writeFile(join(folder, '.context-reader-store-release'), 'Generated by scripts/package-store.mjs\n');
+const checksum = sha256(bytes);
+await writeFile(join(release, `${name}.sha256`), `${checksum}  ${name}.zip\n`, 'utf8');
+
+console.log(`Packaged Chrome Web Store upload: ${zipPath}`);
+console.log(`Store Extension ID: ${storeOAuth.extensionId}`);
+console.log(`Store OAuth Client ID: ${storeOAuth.clientId}`);
+console.log(`SHA-256: ${checksum}`);

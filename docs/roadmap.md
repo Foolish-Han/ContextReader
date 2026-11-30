@@ -21,7 +21,7 @@
 
 ### 公开安装与 Google 受众 [#4](https://github.com/Foolish-Han/ContextReader/issues/4)
 
-确认 OAuth Testing/Production、允许的扩展 ID 与其他账号可用性，整理发布者清单。评估 Chrome Web Store 所需材料、权限说明和 ID 迁移。当前没有上架声明。
+确认 OAuth Production 品牌验证（基于自有域名 `https://foolish-han.cn/products/contextreader/`）、商店版扩展 ID（`banjmjolcpgknnlnkkbghnegkenohofp`）与外部账号可用性，保持 GitHub Release、Chrome 网上应用店与官网同步更新。
 
 ### 浏览器内 ChatGPT 授权 [#5](https://github.com/Foolish-Han/ContextReader/issues/5)
 

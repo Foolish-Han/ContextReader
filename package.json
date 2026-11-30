@@ -6,11 +6,14 @@
   "description": "A local-first contextual English reading extension for Chrome",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:site": "node scripts/build-site.mjs",
+    "deploy:site": "node scripts/deploy-site.mjs",
     "test": "node scripts/build-auth-tests.mjs && node --test test/*.test.mjs",
     "test:e2e": "node test/oauth-live.mjs",
     "test:live": "node test/oauth-live.mjs",
     "test:auth": "node scripts/build-auth-tests.mjs && node --test vendor/siwc-local/test/*.test.mjs",
     "package": "node scripts/package.mjs",
+    "package:store": "node scripts/package-store.mjs",
     "test:review": "node test/review.mjs",
     "test:smoke": "node test/ui-smoke.mjs",
     "test:design": "node test/design.mjs",
@@ -51,7 +54,7 @@
     "type": "git",
     "url": "git+https://github.com/Foolish-Han/ContextReader.git"
   },
-  "homepage": "https://github.com/Foolish-Han/ContextReader#readme",
+  "homepage": "https://foolish-han.cn/products/contextreader/",
   "bugs": {
     "url": "https://github.com/Foolish-Han/ContextReader/issues"
   },
