@@ -47,7 +47,7 @@ const setup=()=>createRepository({read:async()=>undefined,write:async()=>{}});
 const phrase={canonical:'rule of thumb',surface:'rule of thumb',kind:'phrase',partOfSpeech:'',baseMeanings:['经验法则'],meaning:'经验法则',note:''};
 const phraseRequest={kind:'term',selected:phrase.surface,sentence:'Use a rule of thumb.',context:'Use a rule of thumb.',before:'Use a',after:'.',source:{url:'https://example.com/read'}};
 const breakdown=[{word:'rule',ipaUK:' [ruːl] ',ipaUS:'ruːl',partOfSpeech:'名词',meaning:'法则'}];
-test('new contexts and backup imports fill only missing lexical fields on an existing entry',async()=>{
+test('new contexts backfill missing lexical fields; passive saves and imports respect a manual clear',async()=>{
  const repo=setup(),{entry}=await repo.saveTerm(phrase,phraseRequest,'one',{});
  assert.deepEqual((await repo.index())[0].components,[]);
  await repo.edit(entry.id,{base:'人工释义',note:'人工备注',ipaUS:' [ruːl əv θʌm] '});
@@ -58,12 +58,19 @@ test('new contexts and backup imports fill only missing lexical fields on an exi
  assert.deepEqual(latest.components,[{...breakdown[0],ipaUK:'/ruːl/',ipaUS:'/ruːl/'}]);
  assert.deepEqual(latest.baseMeanings,['人工释义']);assert.equal(latest.note,'人工备注');
  await repo.edit(entry.id,{ipaUK:' [待确认] '});
- assert.equal((await repo.get(entry.id)).entry.ipaUK,'');
- const backup={version:1,entries:[{...rich,canonical:'RULE OF THUMB',components:[{word:'different'}],baseMeanings:['其他义'],note:'其他备注'}],contexts:[],snippets:[]};
+ const afterClear=await repo.saveTerm(rich,phraseRequest,'three',{},entry.id);
+ assert.equal(afterClear.entry.ipaUK,'');
+ const backup={version:1,entries:[{...rich,canonical:'RULE OF THUMB',manualIpa:['ipaUK'],components:[{word:'different'}],baseMeanings:['其他义'],note:'其他备注'}],contexts:[],snippets:[]};
  assert.deepEqual(await repo.import(backup),{added:0,total:1});
  latest=(await repo.get(entry.id)).entry;
- assert.equal(latest.ipaUK,'/ruːl əv θʌm/');assert.equal(latest.ipaUS,'/ruːl əv θʌm/');assert.equal(latest.components[0].word,'rule');
+ assert.equal(latest.ipaUK,'');assert.equal(latest.ipaUS,'/ruːl əv θʌm/');assert.equal(latest.components[0].word,'rule');
+ assert.deepEqual(latest.manualIpa,['ipaUS','ipaUK']);
  assert.deepEqual(latest.baseMeanings,['人工释义']);assert.equal(latest.note,'人工备注');
+
+ const restored=setup();await restored.import(await repo.snapshot());
+ const [imported]=(await restored.snapshot()).entries;
+ assert.equal(imported.ipaUK,'');assert.equal(imported.ipaUS,latest.ipaUS);
+ assert.deepEqual(imported.manualIpa,['ipaUS'],'backup import only restores provenance for non-empty accents');
 });
 
 test('regeneration replaces populated model fields, never clears good fields or overwrites a human IPA correction',async()=>{
@@ -85,12 +92,13 @@ test('regeneration replaces populated model fields, never clears good fields or 
 test('backup import validates and bounds entry and passage breakdowns, including backfill on duplicate entries',async()=>{
  const repo=setup(),{entry}=await repo.saveTerm(phrase,phraseRequest,'existing',{});
  const raw=[null,{word:''},...Array.from({length:12},(_,n)=>({...breakdown[0],word:`part${n}`,meaning:'义'.repeat(500),untrusted:true}))];
- const result=await repo.import({version:1,entries:[{id:'old',...phrase,components:raw},{id:'new',...phrase,canonical:'rulebook',components:raw}],contexts:[],snippets:[{hash:'passage',text:'Use a rule of thumb.',candidates:[{...phrase,ipaUS:'[ruːl əv θʌm]',components:breakdown}]}]});
+ const result=await repo.import({version:1,entries:[{id:'old',...phrase,ipaUK:'[ruːl əv θʌm]',manualIpa:['ipaUK'],components:raw},{id:'new',...phrase,canonical:'rulebook',components:raw}],contexts:[],snippets:[{hash:'passage',text:'Use a rule of thumb.',candidates:[{...phrase,ipaUS:'[ruːl əv θʌm]',components:breakdown}]}]});
  assert.deepEqual(result,{added:1,total:2});
  for(const item of await repo.index()){
   assert.equal(item.components.length,8);assert.equal(item.components[0].word,'part0');assert.equal(item.components[0].meaning.length,400);assert.equal('untrusted' in item.components[0],false);
  }
- assert.equal((await repo.get(entry.id)).entry.components[0].ipaUK,'/ruːl/');
+ const merged=(await repo.get(entry.id)).entry;
+ assert.equal(merged.components[0].ipaUK,'/ruːl/');assert.equal(merged.ipaUK,'/ruːl əv θʌm/');assert.deepEqual(merged.manualIpa,['ipaUK']);
  const {snippet}=await repo.cached('passage');assert.equal(snippet.candidates[0].components[0].ipaUS,'/ruːl/');assert.equal(snippet.candidates[0].ipaUS,'/ruːl əv θʌm/');
 });
 

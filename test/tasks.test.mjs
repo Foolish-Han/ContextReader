@@ -172,16 +172,22 @@ test('keeping the original selection saves only its contiguous components and in
  assert.equal(await h.queue.lookup(full),null);
 });
 
-test('keeping one inflected word inherits only the verified component, or leaves IPA empty when none matches',async()=>{
- for(const valid of [true,false]){
+test('keeping "boils" copies IPA only from the exact form and keeps the lemma’s part of speech',async()=>{
+ for(const [word,ipa,expectedIpa,expectedPos] of [['boil','/bɔɪl/','','动词'],['boils','/bɔɪlz/','/bɔɪlz/','动词'],['a','/ə/','','']]){
   const h=harness(),req=request('boils','It boils down to one choice.'),id=(await h.queue.submit(req)).task.id;
   await wait(()=>h.calls.length===1);
   const expanded=output('boils down to','boil down to');
-  Object.assign(expanded.data.expression,{kind:'phrase',ipa:'/whole phrase/',ipaUK:'/bɔɪl daʊn tuː/',ipaUS:'/bɔɪl daʊn tu/',components:[part(valid?'boil':'a','/bɔɪl/','','动词'),part('down','/daʊn/','/daʊn/'),part('to','/tuː/','/tu/')]});
+  Object.assign(expanded.data.expression,{kind:'phrase',ipa:'/whole phrase/',ipaUK:'/bɔɪlz daʊn tuː/',ipaUS:'/bɔɪlz daʊn tu/',components:[part(word,ipa,ipa,'动词'),part('down','/daʊn/','/daʊn/'),part('to','/tuː/','/tu/')]});
   h.calls[0].resolve(expanded);await wait(async()=>(await h.queue.get(id)).state==='confirm');
   const {entry}=(await h.queue.confirm(id,true)).data;
   assert.equal(entry.canonical,'boils');assert.equal(entry.kind,'word');assert.deepEqual(entry.components,[]);
-  assert.equal(entry.ipa,'');assert.equal(entry.ipaUS,'');assert.equal(entry.ipaUK,valid?'/bɔɪl/':'');assert.equal(entry.partOfSpeech,valid?'动词':'');
+  assert.equal(entry.ipa,'');assert.equal(entry.ipaUK,expectedIpa);assert.equal(entry.ipaUS,expectedIpa);assert.equal(entry.partOfSpeech,expectedPos);
+  const learn=await wait(()=>h.calls.find(c=>c.kind==='learn'));
+  assert.equal(learn.payload.canonical,'boils');assert.equal(learn.payload.missingPronunciation,!expectedIpa);
+  learn.resolve(expectedIpa?learnOutput:{...learnOutput,data:{...learnOutput.data,ipaUK:'/bɔɪlz/',ipaUS:'/bɔɪlz/'}});
+  await wait(async()=>(await h.queue.get(id)).learning?.state==='done');
+  const saved=(await h.repository.get(entry.id)).entry;
+  assert.equal(saved.ipaUK,'/bɔɪlz/');assert.equal(saved.ipaUS,'/bɔɪlz/');
  }
 });
 
@@ -207,6 +213,16 @@ test('learning requests receive components and backfill just the missing accent 
   const saved=(await h.repository.get(entry.id)).entry;
   assert.equal(saved.ipaUK,entry.ipaUK);assert.equal(saved.ipaUS,present?entry.ipaUS:'/ruːl əv θʌm/');assert.deepEqual(saved.learning,{status:'ready',...learnOutput.data});
  }
+});
+test('a learning result cannot fill an accent the reader cleared while it was running',async()=>{
+ const h=harness(),req=request(),{entry}=await h.repository.saveTerm({...output().data.expression,ipaUK:'/wrong/'},req,'existing',{});
+ const {id}=await h.queue.enrich(entry.id);await wait(()=>h.calls.length===1);
+ await h.repository.edit(entry.id,{ipaUK:''});
+ h.calls[0].resolve({...learnOutput,data:{...learnOutput.data,ipaUK:'/model/',ipaUS:'/hoʊn/'}});
+ await wait(async()=>(await h.queue.get(id)).state==='done');
+ const saved=(await h.repository.get(entry.id)).entry;
+ assert.equal(saved.ipaUK,'');assert.deepEqual(saved.manualIpa,['ipaUK']);
+ assert.equal(saved.ipaUS,'/hoʊn/');assert.deepEqual(saved.learning,{status:'ready',...learnOutput.data});
 });
 
 test('task reads are detached from the zero-clone cache and page anchors accept canonical visible post URLs',async t=>{

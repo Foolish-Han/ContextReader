@@ -229,6 +229,7 @@ function render({preserveScroll=false,focusId}={}){
   if(!init)return;
   if(interactionActive){pendingRender={preserveScroll,focusId:focusId||pendingRender?.focusId};return;}
   const {data,task}=state,entry=data?.entry||init.entry;
+  const passage=state.request?.kind==='passage'||init.mode==='passage';
   let html;
   if(init.mode==='notice')html=header()+`<div class="card-content notice-content"><p>${e(init.message)}</p></div>`;
   else if(state.loading||state.checking&&!entry){
@@ -241,7 +242,7 @@ function render({preserveScroll=false,focusId}={}){
   else if(data?.kind==='passage')html=passageCard(data.snippet);
   else if(data?.entry||init.mode==='known'&&(state.checking||state.readError))html=knownCard(entry,data?.current,data?.contexts||[]);
   else if(state.readError)html=header()+`<div class="card-content">${readRetry()}</div>`;
-  else if(init.mode==='passage'||init.mode==='known')html=header()+`<div class="card-content notice-content"><p>${init.mode==='passage'?'这条句段解释已不存在。':'这个表达已不在知识库。'}</p></div>`;
+  else if(passage||init.mode==='known')html=header()+`<div class="card-content notice-content"><p>${passage?'这条句段解释已不存在。':'这个表达已不在知识库。'}</p></div>`;
   else html=selectionCard(init.request);
 
   root.className='reading-card'+(state.expanded?' is-expanded':'');
@@ -275,8 +276,13 @@ async function refreshCard(){
     // When filling data from another saved occurrence, reopen the actual page
     // context after success, not the context that supplied the backfill.
     const reload=historicalBackfill&&task?.state==='done';
+    const request=state.request||init.request,submittedPassage=state.request?.kind==='passage';
+    const mode=submittedPassage?'passage':init.mode;
+    const entryId=submittedPassage?'':(state.data?.entry?.id||init.entry?.id);
+    const snippetId=submittedPassage?(state.data?.snippet?.id||''):init.snippetId;
+    const savedOnly=submittedPassage?false:init.savedOnly;
     const result=task&&!reload?{task,data:task.data||(task.state==='done'?null:state.data)}
-      :await rpc('CR_CARD_LOAD',{mode:init.mode,entryId:init.entry?.id,snippetId:init.snippetId,request:init.request,savedOnly:init.savedOnly});
+      :await rpc('CR_CARD_LOAD',{mode,entryId,snippetId,request,savedOnly});
     if(revision!==readRevision)return;
     if(!task||reload){trackedTaskId='';historicalBackfill=false;}
     stopPrefetch();applyRead(result);

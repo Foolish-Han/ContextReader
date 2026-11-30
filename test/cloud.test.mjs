@@ -87,6 +87,44 @@ test('a newer manual IPA edit wins over an older manual edit of the same accent'
   assert.deepEqual(entryFields(await envelope(repo)).ipaUK,newer);
  }
 });
+test('an explicitly cleared IPA wins over an unchanged manual correction and newer model output',async t=>{
+ const a=repository(),b=repository(),c=repository(),{entry}=await save(a);
+ await c.mergeCloud([await envelope(a)]); // C goes offline before either manual edit.
+ await a.edit(entry.id,{ipaUK:'/wrong/'});
+ await b.mergeCloud([await envelope(a)]);
+ const stale=await envelope(b),older=entryFields(stale).ipaUK;
+ assert.equal(older.manual,true);
+ assert.equal((await b.snapshot()).entries[0].ipaUK,'/wrong/');
+
+ await a.edit(entry.id,{ipaUK:''});
+ const cleared=entryFields(await envelope(a)).ipaUK;
+ assert.equal(cleared.value,'');assert.equal(cleared.manual,true);assert.ok(cleared.stamp[0]>older.stamp[0]);
+ await a.mergeCloud([stale]);
+ await b.mergeCloud([await envelope(a)]);
+ for(const repo of [a,b]){
+  const [saved]=(await repo.snapshot()).entries;
+  assert.equal(saved.ipaUK,'');assert.deepEqual(saved.manualIpa,['ipaUK']);
+ }
+
+ const regenerate=async(repo,ipaUK)=>{
+  const {entry,current}=await repo.cached('one');
+  await repo.transaction(d=>repo.applyTerm(d,{...expression,ipaUK},request(),'one',current.provider,entry.id,{replace:true,contextId:current.id}));
+ };
+ t.mock.method(Date,'now',()=>cleared.stamp[0]+100);
+ await regenerate(c,'/model/');
+ const offline=await envelope(c),model=entryFields(offline).ipaUK;
+ assert.equal(model.value,'/model/');assert.equal(model.manual,undefined);assert.ok(model.stamp[0]>cleared.stamp[0]);
+ await a.mergeCloud([offline]);
+ assert.deepEqual(entryFields(await envelope(a)).ipaUK,cleared);
+
+ await regenerate(a,'/right/');
+ await a.mergeCloud([stale]);
+ await b.mergeCloud([await envelope(a)]);
+ for(const repo of [a,b]){
+  const [saved]=(await repo.snapshot()).entries;
+  assert.equal(saved.ipaUK,'/right/');assert.deepEqual(saved.manualIpa,['ipaUK']);
+ }
+});
 test('a v0.7.5 echo without manual metadata keeps the original IPA register and flag',async()=>{
  const a=repository(),b=repository(),{entry}=await save(a);
  await a.edit(entry.id,{ipaUK:'/ˈtæsɪtli/'});

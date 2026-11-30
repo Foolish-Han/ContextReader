@@ -379,7 +379,11 @@ async function verifyXReading(library){
   await new Promise(requestAnimationFrame);
   scrollTo(0,40);await new Promise(resolve=>setTimeout(resolve,180));
   const unchanged=scrollY===40&&CSS.highlights.get('context-reader-known')===highlights;
-  scrollTo(0,0);return unchanged;
+  scrollTo(0,0);
+  // A queued scroll can close the next unpinned hover card.
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  window.highlightBeforeIndexRefresh=CSS.highlights.get('context-reader-known');
+  return unchanged;
  });
  report.hover.hitTestsPerTwentyMoves=await inspect(()=>readProbe.hitTests);
  assert.equal(report.hover.hitTestsPerTwentyMoves,1);assert.equal(unchangedOnScroll,true);
@@ -387,6 +391,10 @@ async function verifyXReading(library){
  await library.evaluate(async url=>{
   const [tab]=await chrome.tabs.query({url});await chrome.tabs.sendMessage(tab.id,{type:'CR_INDEX_CHANGED'});
  },status);
+ await x.waitForFunction(()=>{
+  const highlight=CSS.highlights.get('context-reader-known');
+  return highlight!==window.highlightBeforeIndexRefresh&&[...highlight||[]].some(range=>range.toString()==='sinuous');
+ });
  frame=await hover('sinuous');await current(frame);assert.equal((await knownLoads()).length,3,'index changes invalidate the card cache');
  await closeX(frame);frame=await hover('final leg');await frame.getByRole('heading',{name:'这段在说什么'}).waitFor();
  assert.equal(await frame.locator('.original-toggle blockquote').innerText(),passage);
@@ -507,7 +515,10 @@ try{
  card=await hoverRange('context-reader-passage','useful');await card.getByRole('heading',{name:'这段在说什么'}).waitFor();await closeCard();card=await hoverRange('context-reader-known','agnostic');await card.locator('.term-title').filter({hasText:'agnostic'}).waitFor();assert.equal(calls,beforeHover);pass('saved sentence hover survives reload and a model change; an overlapping word opens its own entry without inference');
  card=await select('multi','Read this first paragraph carefully.Then consider this second paragraph.');await card.locator('#run').click();await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===2);pass('passage anchors span separate paragraphs without replacing their DOM');
  card=await select('boundary','fouled');await card.locator('#run').click();await detail.waitForFunction(()=>CSS.highlights.get('context-reader-confirm')?.size===1&&CSS.highlights.get('context-reader-suggestion')?.size===1);await card.locator('.boundary-status').waitFor();assert.equal(await detail.evaluate(()=>[...CSS.highlights.get('context-reader-confirm')][0].toString()),'fouled');assert.equal(await detail.evaluate(()=>[...CSS.highlights.get('context-reader-suggestion')][0].toString()),'fouled up');
- await settleFrame(detail,card);await detail.screenshot({path:join(out,'boundary-confirmation.png'),fullPage:true});report.screenshots.push('boundary-confirmation.png');await clickFrameControl(detail,card,'[data-task-cancel]');await detail.waitForFunction(()=>!CSS.highlights.get('context-reader-confirm')?.size&&!CSS.highlights.get('context-reader-suggestion')?.size);assert.equal((await rpc(library,'CR_SNAPSHOT')).entries.some(e=>e.canonical==='foul up'),false);pass('boundary confirmation visibly marks original and proposed ranges; cancellation removes both without collecting');
+ await settleFrame(detail,card);
+ // Full-page capture can offset clicks in the fixed card iframe on scrolled pages in Windows Chromium.
+ await detail.screenshot({path:join(out,'boundary-confirmation.png')});report.screenshots.push('boundary-confirmation.png');
+ await clickFrameControl(detail,card,'[data-task-cancel]');await detail.waitForFunction(()=>!CSS.highlights.get('context-reader-confirm')?.size&&!CSS.highlights.get('context-reader-suggestion')?.size);assert.equal((await rpc(library,'CR_SNAPSHOT')).entries.some(e=>e.canonical==='foul up'),false);pass('boundary confirmation visibly marks original and proposed ranges; cancellation removes both without collecting');
  card=await select('boundary','up');await card.locator('#run').click();await card.locator('.boundary-status').waitFor();await detail.waitForFunction(()=>[...CSS.highlights.get('context-reader-suggestion')||[]].some(r=>r.toString()==='fouled up'));await clickFrameControl(detail,card,'[data-commit="full"]');await detail.waitForFunction(()=>CSS.highlights.get('context-reader-phrase')?.size===2&&!CSS.highlights.get('context-reader-confirm')?.size);pass('leftward boundary expansion resolves to the selected occurrence, and confirmation changes to saved phrase marks');
  card=await select('uncertain','jack-alls');await card.locator('#run').click();await card.locator('.expression-kind').filter({hasText:'复合词'}).waitFor();await card.locator('.ipa-unavailable').filter({hasText:'读音待确认'}).waitFor();await card.locator('.uncertainty').filter({hasText:'非常规复合表达'}).waitFor();const old=(await rpc(library,'CR_SNAPSHOT')).contexts.find(c=>c.surface==='jack-alls');await clickFrameControl(detail,card,'#regenerate');await detail.waitForFunction(()=>CSS.highlights.get('context-reader-attention')?.size===1);assert.equal((await rpc(library,'CR_SNAPSHOT')).contexts.find(c=>c.id===old.id).meaning,old.meaning);pass('unconfirmed compound pronunciation and uncertainty are visible; a regeneration that changes the lexical identity preserves the old explanation');
  await closeCard();await detail.locator('#sentence').evaluate(el=>el.firstChild.textContent=el.textContent.replace('method','approach'));await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===1);await detail.reload();await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===2);pass('changed original text drops only the affected passage mark; unchanged saved anchors recover after refresh');

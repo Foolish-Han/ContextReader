@@ -117,7 +117,7 @@ function regularInflection(base,word) {
     word===(base.endsWith('e')?base+'d':stem+'ed')||word===(base.endsWith('ie')?base.slice(0,-2)+'ying':base.replace(/[^e]e$/u,s=>s[0])+'ing')||
     !!doubled&&(word===doubled+'ed'||word===doubled+'ing');
 }
-export function matchRetainedTokens(selected,components) {
+export function matchRetainedTokens(selected,components,{allowInflection=true}={}) {
   const tokens=lexicalTokens(selected);if(!tokens.length||!Array.isArray(components))return [];
   const words=components.map(c=>{const parts=lexicalTokens(c?.word);return parts.length===1?parts[0]:'';});
   function spans(splitHyphens){
@@ -135,7 +135,7 @@ export function matchRetainedTokens(selected,components) {
   }
   const exact=spans(false);if(exact.length)return exact.length===1?exact[0]:[];
   const split=spans(true);if(split.length)return split.length===1?split[0]:[];
-  if(tokens.length!==1)return [];
+  if(!allowInflection||tokens.length!==1)return [];
   const inflected=components.filter((_,i)=>regularInflection(words[i],tokens[0])||regularInflection(tokens[0],words[i]));
   return inflected.length===1?inflected:[];
 }

@@ -155,6 +155,14 @@ test('retained token matching requires contiguous lexical boundaries, exact orde
  assert.deepEqual(matched('boils',['boil','down','boil']),[]);
  assert.deepEqual(matched('agnostic',['domain-agnostic']),[]);
 });
+test('exact retained token matching skips inflections but keeps exact and hyphen-split spans',()=>{
+ const exact=(selected,words)=>matchRetainedTokens(selected,words.map(word=>({word})),{allowInflection:false}).map(c=>c.word);
+ assert.deepEqual(exact('boils',['boil','down','to']),[]);
+ assert.deepEqual(exact('boils',['boil','boils','down','to']),['boils']);
+ assert.deepEqual(exact('boil',['boil','down','to']),['boil']);
+ assert.deepEqual(exact('“Great Deal,”',['a','great','deal']),['great','deal']);
+ assert.deepEqual(exact('domain‑agnostic',['domain','agnostic','rules']),['domain','agnostic']);
+});
 
 function bankRequest(context,url,{sentence=context,last=false,...overrides}={}){
  const selected='bank',at=last?context.lastIndexOf(selected):context.indexOf(selected);

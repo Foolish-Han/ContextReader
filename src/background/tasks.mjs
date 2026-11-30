@@ -119,13 +119,14 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
  function finishLearning(d,t,data){
   const e=d.entries.find(e=>e.id===t.entryId);if(!e){t.state='canceled';return;}
   const {ipaUK,ipaUS,...learningOnly}=data;
-  for(const [accent,value] of Object.entries({ipaUK,ipaUS})){const ipa=normalizeIpa(value);if(ipa&&!normalizeIpa(e[accent]))e[accent]=ipa;}
+  for(const [accent,value] of Object.entries({ipaUK,ipaUS})){const ipa=normalizeIpa(value);if(ipa&&!normalizeIpa(e[accent])&&!e.manualIpa?.includes(accent))e[accent]=ipa;}
   if(!e.learning?.edited)e.learning={status:'ready',...learningOnly};t.state='done';delete t.output;t.error='';stamp(t);
  }
  function retainLexicalFields(expression,selected){
-  const components=matchRetainedTokens(selected,expression.components);
-  expression.ipa='';expression.ipaUK=joinComponentIpa(components,'ipaUK');expression.ipaUS=joinComponentIpa(components,'ipaUS');
-  expression.components=components.length>1?components:[];
+  const exact=matchRetainedTokens(selected,expression.components,{allowInflection:false});
+  const components=exact.length?exact:matchRetainedTokens(selected,expression.components);
+  expression.ipa='';expression.ipaUK=joinComponentIpa(exact,'ipaUK');expression.ipaUS=joinComponentIpa(exact,'ipaUS');
+  expression.components=exact.length>1?exact:[];
   expression.partOfSpeech=components.length===1?components[0].partOfSpeech||'':'';
  }
  async function finishQuick(d,t,output,{original=false,confirmed=false}={}){

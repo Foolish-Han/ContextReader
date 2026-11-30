@@ -104,8 +104,10 @@ function buildIndexes(data) {
 const accents=['ipaUK','ipaUS'];
 function backfillExpression(entry,expression,replace=false) {
   for(const accent of accents){
-    const ipa=normalizeIpa(expression[accent]);
-    if(ipa&&(!normalizeIpa(entry[accent])||replace&&!entry.manualIpa?.includes(accent)))entry[accent]=ipa;
+    const ipa=normalizeIpa(expression[accent]),current=normalizeIpa(entry[accent]);
+    // Only explicit regeneration can fill an accent the reader cleared.
+    if(entry.manualIpa?.includes(accent)&&(current||!replace))continue;
+    if(ipa&&(!current||replace))entry[accent]=ipa;
   }
   if(expression.partOfSpeech&&(!entry.partOfSpeech||replace))entry.partOfSpeech=expression.partOfSpeech;
   const components=cleanComponents(expression.components);
@@ -187,8 +189,8 @@ export function createRepository(adapter) {
       for(const accent of accents)if(typeof patch[accent]==='string'){
         const ipa=normalizeIpa(patch[accent]);if(ipa===normalizeIpa(e[accent]))continue;
         e[accent]=ipa;
-        const manual=new Set(e.manualIpa||[]);if(ipa)manual.add(accent);else manual.delete(accent);
-        if(manual.size)e.manualIpa=[...manual];else delete e.manualIpa;
+        const manual=new Set(e.manualIpa||[]);manual.add(accent);
+        e.manualIpa=[...manual];
       }
       e.updatedAt=new Date().toISOString();return e;
     }),

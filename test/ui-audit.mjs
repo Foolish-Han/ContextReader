@@ -297,6 +297,40 @@ try{
  assert.deepEqual(scopes.map(s=>s.text),[partial,wholeSentence]);
  assert.equal(scopes[1].before,'A first sentence ends here.');assert.equal(scopes[1].after,'A third sentence follows.');
  pass('passage primary preserves the exact highlighted clause; the word secondary sends only the sentence, not its neighbors');
+
+ // Count completed card reads so an unchanged heading is checked after the
+ // refresh, not just while the notice is still debouncing.
+ await page.addInitScript(extensionOrigin=>{
+  if(location.origin!==extensionOrigin||location.pathname!=='/card.html')return;
+  window.__auditCardLoads=0;
+  const connect=chrome.runtime.connect.bind(chrome.runtime);
+  chrome.runtime.connect=(...args)=>{
+   const port=connect(...args),loads=new Set();
+   port.onMessage.addListener(message=>{if(loads.delete(message.id))requestAnimationFrame(()=>{window.__auditCardLoads++;});});
+   return {onMessage:port.onMessage,onDisconnect:port.onDisconnect,postMessage(message){
+    if(message.type==='CR_CARD_LOAD')loads.add(message.id);
+    port.postMessage(message);
+   }};
+  };
+ },origin);
+ await closeCard();card=await select('scope','footpath');
+ const beforeCache=quickInputs.length;
+ await card.getByRole('button',{name:'解析所在整句',exact:true}).click();
+ await card.locator('#live-status').filter({hasText:'已读取本地解释。'}).waitFor({state:'attached'});
+ const readsBeforePause=await card.evaluate(()=>window.__auditCardLoads);
+ await rpc(options,'CR_PAUSE',{id:entry.id,paused:true});
+ await card.waitForFunction(before=>window.__auditCardLoads>before,readsBeforePause);
+ assert.equal(await card.getByRole('heading',{name:'这段在说什么',exact:true}).count(),1);
+ assert.equal(await card.locator('blockquote').textContent(),wholeSentence);
+ assert.equal(await card.locator('.selection-footer').count(),0);
+ await screen(page,'reading-cached-sentence.png',{card:true});
+ await rpc(options,'CR_PAUSE',{id:entry.id,paused:false});
+ await rpc(options,'CR_DELETE_SNIPPET',{id:scopes[1].id});
+ await card.getByText('这条句段解释已不存在。',{exact:true}).waitFor();
+ assert.equal(await card.locator('.selection-footer').count(),0);
+ assert.equal(quickInputs.length,beforeCache);
+ pass('a cached expanded sentence survives an unrelated library change without inference and shows a notice if deleted');
+
  await closeCard();card=await select('d','boils');await card.locator('#run').click();await card.getByRole('button',{name:'收录完整表达',exact:true}).waitFor();
  assert.equal(await card.locator('.term-title+.context-meaning').evaluate(el=>getComputedStyle(el).marginTop),'12px');
  const boundary=card.locator('.boundary-status'),statusBackground=()=>boundary.evaluate(el=>getComputedStyle(el).backgroundColor);
