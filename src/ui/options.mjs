@@ -2,8 +2,9 @@ import {rpc,$,brand,flash} from './client.mjs';
 import {escapeHtml as e,validateEndpoint,DEFAULTS} from '../shared/core.mjs';
 import {mountCloudStatus} from './cloud-ui.mjs';
 import {icon} from './icons.mjs';
-import {themeButton,appearanceChoices} from './appearance.mjs';
-let settings=await rpc('CR_GET_SETTINGS'),connection={session:{status:'disconnected',sharing:false},profiles:[]},models=[],attemptId='',pollTimer,working=false;
+import {themeButton,appearanceChoices,appearanceReady} from './appearance.mjs';
+let [settings]=await Promise.all([rpc('CR_GET_SETTINGS'),appearanceReady]);
+let connection={session:{status:'disconnected',sharing:false},profiles:[]},models=[],attemptId='',pollTimer,working=false;
 $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.html" class="inline-meta">${icon('back')}<span>知识库</span></a>${themeButton()}</nav></header>
 <div class="settings-layout"><aside><h1>设置</h1><nav class="settings-nav" aria-label="设置分节"><a href="#settings-form">${icon('plug')}模型连接</a><a href="#cloud">${icon('cloud')}云端同步</a><a href="#appearance">${icon('palette')}外观</a><a href="#data">${icon('shield')}数据</a></nav></aside>
 <div class="settings-main"><form id="settings-form"><h2 class="settings-section-title">模型连接</h2>
@@ -13,7 +14,7 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.
 <section id="oauth-fields"><div class="oauth-account" id="auth-card"></div>
 <label class="field">模型<select name="oauthModel" id="oauth-model" disabled><option value="">登录后读取可用模型</option></select><small>默认 GPT-6 Luna，优先阅读速度。</small></label>
 <div class="plan-usage"><span id="plan-state">尚未启用订阅调用</span><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理用量</a></div>
-<details class="connection-guide oauth-guide"><summary>登录与凭据</summary><p>点击 Continue with ChatGPT，在打开的 OpenAI 页面完成登录和订阅授权即可，无需运行脚本。</p><p>登录凭据加密保存在当前浏览器的扩展资料中，重启后自动保持登录，不进入网页、备份或云端同步。只有主动退出、授权失效或刷新异常时才需重新登录。</p></details></section>
+<details class="connection-guide oauth-guide"><summary>登录与凭据${icon('chevron')}</summary><p>点击 Continue with ChatGPT，在打开的 OpenAI 页面完成登录和订阅授权即可，无需运行脚本。</p><p>登录凭据加密保存在当前浏览器的扩展资料中，重启后自动保持登录，不进入网页、备份或云端同步。只有主动退出、授权失效或刷新异常时才需重新登录。</p></details></section>
 <section id="api-fields"><label class="field">服务地址<input name="baseUrl" type="url" value="${e(settings.baseUrl)}" spellcheck="false" placeholder="https://api.openai.com/v1"></label>
 <label class="field">API Key<input name="apiKey" type="password" autocomplete="off" placeholder="${settings.hasApiKey?'已保存，留空保持不变':'填写 API Key'}"></label>
 <label class="check-field"><input type="checkbox" name="rememberKey" ${settings.rememberKey?'checked':''}>保存在此设备<small>关闭后，密钥仅保留到浏览器退出。</small></label>
@@ -22,7 +23,7 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.
 <div class="settings-actions"><button type="submit" class="button primary">保存连接</button><button type="button" class="button secondary" id="check">保存并检查连接</button></div><p id="status" class="status" aria-live="polite"></p></form>
 <section id="cloud" class="cloud-settings" aria-label="Google 云端同步"></section>
 <section id="appearance" class="appearance-settings"><h2>外观</h2>${appearanceChoices()}</section>
-<section id="data" class="privacy-note"><h2>数据与隐私</h2><details class="connection-guide"><summary>文章、知识库与凭据</summary><p>划选解释与重新生成会发送选区和有限的附近原文。页面标记、悬停和阅读历史不调用模型。</p><p>知识库同步到你自己的 Google Drive，同时保留离线缓存。API Key、ChatGPT 凭据、网站偏好和生成队列不参与同步。</p><p>卸载前可在知识库导出备份。ChatGPT 授权可在上方退出，或到 ChatGPT 设置撤销。</p></details><button type="button" class="text-button danger" id="forget">移除已保存的 API Key</button></section></div></div>`;
+<section id="data" class="privacy-note"><h2>数据与隐私</h2><details class="connection-guide"><summary>文章、知识库与凭据${icon('chevron')}</summary><p>划选解释与重新生成会发送选区和有限的附近原文。页面标记、悬停和阅读历史不调用模型。</p><p>知识库同步到你自己的 Google Drive，同时保留离线缓存。API Key、ChatGPT 凭据、网站偏好和生成队列不参与同步。</p><p>卸载前可在知识库导出备份。ChatGPT 授权可在上方退出，或到 ChatGPT 设置撤销。</p></details><button type="button" class="text-button danger" id="forget">移除已保存的 API Key</button></section></div></div>`;
 function mode(){return new FormData($('#settings-form')).get('mode');}
 function syncKeyField(){const input=$('[name=apiKey]');input.value='';input.placeholder=settings.hasApiKey?'已保存，留空保持不变':'填写 API Key';}
 function syncMode(){const oauth=mode()==='oauth';$('#oauth-fields').hidden=!oauth;$('#api-fields').hidden=oauth;}
@@ -59,6 +60,39 @@ async function save(check=false,quiet=false){
   if(check){const result=await rpc('CR_CHECK_CONNECTION');if(result.provider==='openai-sdk-oauth'){connection=result;models=result.models;renderAuth();renderModels();}flash(result.provider==='openai-sdk-oauth'?'独立 ChatGPT 授权可用，已读取账户模型。':'API 服务可连接，请实际查询验证所选模型。');}
  }catch(error){flash(error.message,true);}
 }
-document.querySelectorAll('[name=mode]').forEach(input=>input.addEventListener('change',()=>{syncMode();if(mode()==='oauth')void refreshAuth();}));$('#settings-form').addEventListener('submit',event=>{event.preventDefault();void save();});$('#check').addEventListener('click',()=>save(true));$('#oauth-model').addEventListener('change',()=>save(false,true));$('#forget').addEventListener('click',async()=>{await rpc('CR_FORGET_KEY');settings=await rpc('CR_GET_SETTINGS');syncKeyField();flash('已移除 API Key。');});
+document.querySelectorAll('[name=mode]').forEach(input=>input.addEventListener('change',()=>{flash('');syncMode();if(mode()==='oauth')void refreshAuth();}));$('#settings-form').addEventListener('submit',event=>{event.preventDefault();void save();});$('#check').addEventListener('click',()=>save(true));$('#oauth-model').addEventListener('change',()=>save(false,true));$('#forget').addEventListener('click',async()=>{await rpc('CR_FORGET_KEY');settings=await rpc('CR_GET_SETTINGS');syncKeyField();flash('已移除 API Key。');});
 syncMode();renderAuth();renderModels();if(settings.mode==='oauth')void refreshAuth();
 mountCloudStatus($('#cloud'));
+
+const sectionLinks=[...document.querySelectorAll('.settings-nav a')];
+const sectionIds=new Map(sectionLinks.map(link=>[$(link.hash),link]));
+const anchoredSection=()=>sectionLinks.find(link=>link.hash===location.hash);
+const visibleSections=new Set();
+let highlighted;
+function highlightSection(link){
+ if(link===highlighted)return;
+ highlighted?.removeAttribute('aria-current');
+ link.setAttribute('aria-current','location');
+ highlighted=link;
+}
+function highlightVisibleSection(){
+ const visible=[...sectionIds].filter(([section])=>visibleSections.has(section));
+ const current=visible.find(([,link])=>link.hash===location.hash)||visible[0];
+ if(current)highlightSection(current[1]);
+}
+highlightSection(anchoredSection()||sectionLinks[0]);
+for(const link of sectionLinks)link.addEventListener('click',()=>highlightSection(link));
+window.addEventListener('hashchange',()=>{
+ const link=anchoredSection();
+ if(link)highlightSection(link);
+ else highlightVisibleSection();
+});
+// Native fragment scrolls can stop at the page bottom before the target reaches the top.
+const sectionObserver=new IntersectionObserver(entries=>{
+ for(const entry of entries){
+  if(entry.isIntersecting)visibleSections.add(entry.target);
+  else visibleSections.delete(entry.target);
+ }
+ highlightVisibleSection();
+});
+for(const section of sectionIds.keys())sectionObserver.observe(section);

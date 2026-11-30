@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {createRepository} from '../src/shared/store.mjs';
 import {createCloudSync} from '../src/background/cloud-sync.mjs';
 import {createGoogleDrive,DRIVE_SCOPE} from '../src/background/google-drive.mjs';
+import {validateCloud} from '../src/shared/cloud.mjs';
 const adapter=()=>{let saved;return {read:async()=>structuredClone(saved),write:async d=>{saved=structuredClone(d);}};};
 const repository=()=>createRepository(adapter());
 const expression={canonical:'tacitly',surface:'tacitly',kind:'word',ipa:'',ipaUK:'/ˈtæs.ɪt.li/',ipaUS:'/ˈtæs.ɪt.li/',partOfSpeech:'副词',baseMeanings:['默示地'],meaning:'隐性地学会',note:'与 explicitly 对照。'};
 const request=(context='It is learned tacitly.')=>({kind:'term',selected:'tacitly',sentence:context,context,before:context.slice(0,context.indexOf('tacitly')).trim(),after:context.slice(context.indexOf('tacitly')+7).trim(),source:{url:'https://example.com/post',title:'Post'}});
 const save=(r,hash='one',context)=>r.saveTerm(expression,request(context),hash,{mode:'api',model:'fast',service:'openai-sdk'});
 const envelope=async r=>(await r.cloudPayload()).envelope;
+const entryFields=payload=>payload.documents.find(doc=>doc.group==='entries').fields;
 test('passage position anchors sync and legacy cloud documents remain readable without invented positions',async()=>{
  const a=repository(),b=repository(),req={...request('Read it. Read it.'),kind:'passage',selected:'Read it.',before:'',after:'Read it.'};
  await a.saveSnippet({meaning:'第一句',explanation:'',uncertainty:'',candidates:[]},req,'passage',{});const current=await envelope(a);await b.mergeCloud([current]);assert.equal((await b.snapshot()).snippets[0].after,'Read it.');
@@ -36,6 +38,111 @@ test('the same context from different device credential references merges once a
 });
 test('manual meaning and independent learning updates survive simultaneous changes',async()=>{
  const a=repository(),b=repository();const {entry}=await save(a);await b.mergeCloud([await envelope(a)]);const remote=(await b.snapshot()).entries[0];await a.edit(entry.id,{base:'人工修订',note:'人工说明'});await b.learning(remote.id,{status:'ready',usage:'在另一台设备补充的用法',memory:'记忆',examples:[]});await exchange(a,b);const left=(await a.snapshot()).entries[0];assert.deepEqual(left.baseMeanings,['人工修订']);assert.equal(left.note,'人工说明');assert.equal(left.learning.usage,'在另一台设备补充的用法');assert.deepEqual((await b.snapshot()).entries[0].baseMeanings,['人工修订']);
+});
+test('offline IPA edits beat a newer model regeneration on either device',async t=>{
+ const a=repository(),b=repository(),{entry}=await save(a);
+ await b.mergeCloud([await envelope(a)]);
+ const edited={ipaUK:'/ˈtæsɪtli/',ipaUS:'/ˈtæsətli/'};
+ await a.edit(entry.id,edited);
+ const manual=entryFields(await envelope(a));
+ t.mock.method(Date,'now',()=>Math.max(manual.ipaUK.stamp[0],manual.ipaUS.stamp[0])+100);
+ const {entry:remote,current}=await b.cached('one');
+ const regenerated={...expression,ipaUK:'/ˈteɪsɪtli/',ipaUS:'/ˈteɪsətli/',meaning:'重新生成的语境'};
+ await b.transaction(d=>b.applyTerm(d,regenerated,request(),'regenerated',{},remote.id,{replace:true,contextId:current.id}));
+ const model=entryFields(await envelope(b));
+ for(const accent of ['ipaUK','ipaUS']){
+  assert.equal(manual[accent].manual,true);
+  assert.equal(model[accent].manual,undefined);
+  assert.equal(model[accent].value,regenerated[accent]);
+  assert.ok(model[accent].stamp[0]>manual[accent].stamp[0]);
+ }
+ await exchange(a,b);
+ for(const repo of [a,b]){
+  const snap=await repo.snapshot(),[saved]=snap.entries,fields=entryFields(await envelope(repo));
+  assert.deepEqual(saved.manualIpa,['ipaUK','ipaUS']);
+  for(const accent of ['ipaUK','ipaUS']){
+   assert.equal(saved[accent],edited[accent]);
+   assert.deepEqual(fields[accent],manual[accent]);
+  }
+  assert.equal(snap.contexts[0].meaning,regenerated.meaning);
+ }
+});
+test('a newer manual IPA edit wins over an older manual edit of the same accent',async t=>{
+ const a=repository(),b=repository(),{entry}=await save(a);
+ await b.mergeCloud([await envelope(a)]);
+ await a.edit(entry.id,{ipaUK:'/ˈtæsɪtli/'});
+ const older=entryFields(await envelope(a)).ipaUK;
+ const [remote]=(await b.snapshot()).entries;
+ t.mock.method(Date,'now',()=>older.stamp[0]+100);
+ await b.edit(remote.id,{ipaUK:'/ˈtæsɪtəli/'});
+ const newer=entryFields(await envelope(b)).ipaUK;
+ assert.equal(older.manual,true);
+ assert.equal(newer.manual,true);
+ assert.ok(newer.stamp[0]>older.stamp[0]);
+ await exchange(a,b);
+ for(const repo of [a,b]){
+  const [saved]=(await repo.snapshot()).entries;
+  assert.equal(saved.ipaUK,newer.value);
+  assert.deepEqual(saved.manualIpa,['ipaUK']);
+  assert.deepEqual(entryFields(await envelope(repo)).ipaUK,newer);
+ }
+});
+test('an explicitly cleared IPA wins over an unchanged manual correction and newer model output',async t=>{
+ const a=repository(),b=repository(),c=repository(),{entry}=await save(a);
+ await c.mergeCloud([await envelope(a)]); // C goes offline before either manual edit.
+ await a.edit(entry.id,{ipaUK:'/wrong/'});
+ await b.mergeCloud([await envelope(a)]);
+ const stale=await envelope(b),older=entryFields(stale).ipaUK;
+ assert.equal(older.manual,true);
+ assert.equal((await b.snapshot()).entries[0].ipaUK,'/wrong/');
+
+ await a.edit(entry.id,{ipaUK:''});
+ const cleared=entryFields(await envelope(a)).ipaUK;
+ assert.equal(cleared.value,'');assert.equal(cleared.manual,true);assert.ok(cleared.stamp[0]>older.stamp[0]);
+ await a.mergeCloud([stale]);
+ await b.mergeCloud([await envelope(a)]);
+ for(const repo of [a,b]){
+  const [saved]=(await repo.snapshot()).entries;
+  assert.equal(saved.ipaUK,'');assert.deepEqual(saved.manualIpa,['ipaUK']);
+ }
+
+ const regenerate=async(repo,ipaUK)=>{
+  const {entry,current}=await repo.cached('one');
+  await repo.transaction(d=>repo.applyTerm(d,{...expression,ipaUK},request(),'one',current.provider,entry.id,{replace:true,contextId:current.id}));
+ };
+ t.mock.method(Date,'now',()=>cleared.stamp[0]+100);
+ await regenerate(c,'/model/');
+ const offline=await envelope(c),model=entryFields(offline).ipaUK;
+ assert.equal(model.value,'/model/');assert.equal(model.manual,undefined);assert.ok(model.stamp[0]>cleared.stamp[0]);
+ await a.mergeCloud([offline]);
+ assert.deepEqual(entryFields(await envelope(a)).ipaUK,cleared);
+
+ await regenerate(a,'/right/');
+ await a.mergeCloud([stale]);
+ await b.mergeCloud([await envelope(a)]);
+ for(const repo of [a,b]){
+  const [saved]=(await repo.snapshot()).entries;
+  assert.equal(saved.ipaUK,'/right/');assert.deepEqual(saved.manualIpa,['ipaUK']);
+ }
+});
+test('a v0.7.5 echo without manual metadata keeps the original IPA register and flag',async()=>{
+ const a=repository(),b=repository(),{entry}=await save(a);
+ await a.edit(entry.id,{ipaUK:'/ˈtæsɪtli/'});
+ const sent=await envelope(a),manual=entryFields(sent).ipaUK;
+ const legacy=structuredClone(sent);
+ delete entryFields(legacy).ipaUK.manual;
+ checkV075(legacy);
+ await b.mergeCloud([legacy]);
+ const echo=await envelope(b);
+ assert.deepEqual(entryFields(echo).ipaUK,{stamp:manual.stamp,value:manual.value});
+ await a.mergeCloud([echo]);
+ await b.mergeCloud([sent]);
+ for(const repo of [a,b]){
+  const [saved]=(await repo.snapshot()).entries;
+  assert.equal(saved.ipaUK,manual.value);
+  assert.deepEqual(saved.manualIpa,['ipaUK']);
+  assert.deepEqual(entryFields(await envelope(repo)).ipaUK,manual);
+ }
 });
 test('deletion wins over a stale offline learning update; explicit later re-add remains possible',async()=>{
  const a=repository(),b=repository();const {entry}=await save(a);await b.mergeCloud([await envelope(a)]);const other=(await b.snapshot()).entries[0];await a.deleteEntry(entry.id);await b.learning(other.id,{status:'ready',usage:'迟到的资料',memory:'',examples:[]});await exchange(a,b);assert.equal((await a.snapshot()).entries.length,0);assert.equal((await b.snapshot()).entries.length,0);await save(b,'new-attempt');await exchange(a,b);assert.equal((await a.snapshot()).entries.length,1);
@@ -89,4 +196,100 @@ test('missing OAuth configuration never opens a login or accesses Google',async(
 test('Drive wire requests use only appDataFolder and keep OAuth tokens out of returned metadata',async()=>{
  const sent=[],tokens=[];const drive=createGoogleDrive({clientId:'1234-public.apps.googleusercontent.com',identity:{getAuthToken:async options=>{tokens.push(options);return {token:'TEST_ONLY_TOKEN',grantedScopes:[DRIVE_SCOPE]};},removeCachedAuthToken:async()=>{}},fetcher:async(url,options)=>{sent.push({url,options});if(url.includes('/about?'))return Response.json({user:{permissionId:'account',displayName:'Test'}});if(url.includes('/files?')&&!url.includes('/upload/'))return Response.json({files:[]});return Response.json({id:'file-1',modifiedTime:'now'});}});
  await drive.authorize(true);assert.equal((await drive.account()).id,'account');await drive.files();const r=repository();await save(r);await drive.write(await envelope(r));assert.deepEqual(tokens[0].scopes,[DRIVE_SCOPE]);assert.equal(new URL(sent[1].url).searchParams.get('spaces'),'appDataFolder');assert.ok(sent[2].options.body.includes('"parents":["appDataFolder"]'));assert.ok(sent.every(s=>s.options.headers.Authorization==='Bearer TEST_ONLY_TOKEN'));
+});
+
+const compound={...expression,canonical:'domain-agnostic',surface:'domain-agnostic',kind:'compound',ipaUK:'/dəʊmeɪn æɡnɒstɪk/',ipaUS:'/doʊmeɪn æɡnɑstɪk/',components:[
+ {word:'domain',ipaUK:'/dəʊmeɪn/',ipaUS:'/doʊmeɪn/',partOfSpeech:'名词',meaning:'领域'},
+ {word:'agnostic',ipaUK:'/æɡnɒstɪk/',ipaUS:'/æɡnɑstɪk/',partOfSpeech:'形容词',meaning:'不依赖特定领域'}
+]};
+const compoundRequest={...request(),selected:compound.surface,sentence:'It is domain-agnostic.',context:'It is domain-agnostic.',before:'It is',after:'.'};
+const entryRegisters=payload=>payload.extensions.entryComponents;
+const snippetResult={meaning:'句意',explanation:'结构',uncertainty:'',candidates:[compound]};
+const snippetRequest={...compoundRequest,kind:'passage',selected:compoundRequest.sentence,before:'',after:''};
+
+// Exact field allowlists shipped in v0.7.5. Its validator looks at version and
+// documents, ignores top-level extras, and rejects unknown document fields.
+const V075_FIELDS={
+ entries:'canonical aliases kind ipa ipaUK ipaUS partOfSpeech baseMeanings note paused edited learning createdAt'.split(' '),
+ contexts:'entryKey hash hashAliases selected surface sentence context before after meaning explanation uncertainty source provider createdAt'.split(' '),
+ snippets:'hash text context sentence before after meaning explanation uncertainty candidates source provider createdAt'.split(' ')
+};
+function checkV075(payload){
+ assert.equal(payload.format,'context-reader-sync');assert.equal(payload.version,1);
+ for(const doc of payload.documents){
+  for(const name of Object.keys(doc.fields))assert.ok(V075_FIELDS[doc.group].includes(name),`${doc.group}.${name}`);
+  if(doc.present.value)for(const name of V075_FIELDS[doc.group])assert.ok(doc.fields[name],`${doc.group}.${name}`);
+ }
+}
+test('v1 cloud wire remains valid for v0.7.5 and v0.8 peers sync breakdowns and candidate data',async()=>{
+ const a=repository(),b=repository();await save(a,'ordinary');await a.saveTerm(compound,compoundRequest,'compound',{});
+ await a.saveSnippet(snippetResult,snippetRequest,'snippet',{});
+ const sent=await envelope(a);assert.doesNotThrow(()=>checkV075(sent));assert.doesNotThrow(()=>validateCloud(sent));
+ const ids=Object.keys(entryRegisters(sent));assert.equal(ids.length,1);assert.equal(sent.documents.find(doc=>doc.id===ids[0]).key,compound.canonical);
+ const legacy=structuredClone(sent);delete legacy.extensions;
+ const legacySnippet=legacy.documents.find(doc=>doc.group==='snippets');
+ for(const candidate of legacySnippet.fields.candidates.value)delete candidate.components;
+ await b.mergeCloud([legacy]);const before=await b.cached('compound');assert.deepEqual(before.entry.components,[]);assert.equal(before.entry.id,(await b.index()).find(e=>e.canonical===compound.canonical).id);
+ assert.equal(await b.mergeCloud([sent]),true);
+ const after=await b.cached('compound');assert.equal(after.entry.id,before.entry.id);assert.deepEqual(after.entry.components,compound.components);
+ assert.deepEqual((await b.index()).find(e=>e.id===after.entry.id).components,compound.components);
+ assert.deepEqual((await b.cached('snippet')).snippet.candidates[0].components,compound.components);
+ await a.mergeCloud([legacy]);assert.deepEqual((await a.cached('compound')).entry.components,compound.components);
+});
+
+test('component registers merge deterministically by Lamport stamp, even with identical base documents',async()=>{
+ const a=repository(),b=repository(),third=repository();await a.saveTerm(compound,compoundRequest,'compound',{});
+ const left=await envelope(a),right=structuredClone(left),low=Object.values(entryRegisters(left))[0],high=Object.values(entryRegisters(right))[0];
+ low.stamp=[low.stamp[0],'a-device'];high.stamp=[low.stamp[0],'z-device'];high.value[0].meaning='由另一台设备更新';
+ await b.mergeCloud([right,left]);await third.mergeCloud([left,right]);
+ assert.equal((await b.cached('compound')).entry.components[0].meaning,'由另一台设备更新');
+ assert.deepEqual((await third.cached('compound')).entry.components,(await b.cached('compound')).entry.components);
+ assert.equal(await b.mergeCloud([left,right]),false);
+});
+
+test('component validation rejects the full cloud batch on bad stamps, references, types, lengths and extra fields',async()=>{
+ const a=repository(),b=repository();await a.saveTerm(compound,compoundRequest,'compound',{});const good=await envelope(a);
+ const badCases=[
+  input=>{input.extensions=[];},input=>{input.extensions.foreign={};},input=>{input.extensions.entryComponents=null;},
+  input=>{entryRegisters(input)['entries:'+'0'.repeat(64)]=Object.values(entryRegisters(input))[0];},
+  (_input,reg)=>{reg.stamp=[-1,'invalid'];},(_input,reg)=>{reg.unexpected=true;},(_input,reg)=>{reg.value=[];},
+  (_input,reg)=>{reg.value=Array(11).fill(reg.value[0]);},(_input,reg)=>{reg.value[0].meaning='义'.repeat(401);},
+  (_input,reg)=>{reg.value[0].extra='no';},(_input,reg)=>{reg.value[0].word={};},(_input,reg)=>{delete reg.value[0].ipaUS;}
+ ];
+ for(const change of badCases){
+  const malformed=structuredClone(good);change(malformed,Object.values(entryRegisters(malformed))[0]);
+  assert.throws(()=>validateCloud(malformed),/拆解字段/);
+  await assert.rejects(b.mergeCloud([good,malformed]),/拆解字段/);
+  assert.equal((await b.snapshot()).entries.length,0);assert.equal((await b.cloudStatus()).version,0);
+ }
+});
+
+test('entry deletion and immediate offline re-add reset obsolete components, even from a later offline field stamp',async()=>{
+ const a=repository(),b=repository(),c=repository();const saved=await a.saveTerm(compound,compoundRequest,'old',{}),before=await envelope(a);
+ await b.mergeCloud([before]);assert.equal((await b.cached('old')).entry.components.length,2);
+ await a.deleteEntry(saved.entry.id);const gone=await envelope(a);
+ assert.equal(gone.extensions,undefined);assert.equal(gone.documents.find(d=>d.group==='entries').present.value,false);
+ await a.saveTerm({...compound,components:[]},compoundRequest,'reborn',{});const reborn=await envelope(a);
+ const entryDoc=reborn.documents.find(d=>d.group==='entries');assert.ok(entryDoc.reset);assert.equal(reborn.extensions,undefined);
+ const stale=structuredClone(before);Object.values(entryRegisters(stale))[0].stamp=[entryDoc.present.stamp[0]+100,'stale-device'];
+ await b.mergeCloud([reborn,stale]);await c.mergeCloud([stale,gone,reborn]);
+ for(const repo of [b,c]){
+  const rebuilt=(await repo.snapshot()).entries[0];assert.equal(rebuilt.canonical,compound.canonical);assert.deepEqual(rebuilt.components,[]);
+  assert.equal((await envelope(repo)).extensions,undefined);
+ }
+});
+
+test('snippet deletion emits a v1 tombstone, invalidates both devices’ indexes and cancels remote target tasks',async()=>{
+ const a=repository(),b=repository(),first=await a.saveSnippet(snippetResult,snippetRequest,'passage',{});
+ await a.saveSnippet(snippetResult,{...snippetRequest,source:{url:'https://example.com/other'}},'keep',{});
+ const before=await envelope(a);await b.mergeCloud([before]);
+ const {snippet:remote}=await b.cached('passage');assert.equal((await b.getSnippet(remote.id)).snippet.meaning,'句意');
+ await b.transaction(d=>{d.tasks=[{id:'replace',replaceContextId:remote.id,state:'running',attempt:3,output:{data:'old'}},{id:'result',snippetId:remote.id,state:'queued',attempt:0}];});
+ await a.deleteSnippet(first.id);const deleted=await envelope(a),tombstone=deleted.documents.find(doc=>doc.group==='snippets'&&!doc.present.value);
+ assert.ok(tombstone?.reset);assert.deepEqual(tombstone.fields,{});assert.doesNotThrow(()=>checkV075(deleted));
+ assert.equal((await a.internal()).deletedCloudSnippets[0].snippetId,first.id);
+ await b.mergeCloud([deleted,before]);await a.mergeCloud([await envelope(b)]);
+ for(const repo of [a,b]){assert.equal(await repo.cached('passage'),null);assert.ok(await repo.cached('keep'));assert.deepEqual(await repo.passageIndex(snippetRequest.source.url),[]);}
+ const tasks=(await b.internal()).tasks;assert.deepEqual(tasks.map(t=>[t.state,t.attempt]),[['canceled',4],['canceled',1]]);assert.ok(!Object.hasOwn(tasks[0],'output'));
+ assert.equal(await b.getSnippet(remote.id),null);
 });

@@ -2,6 +2,7 @@ import {safeUrl} from '../shared/core.mjs';
 import {buildWeReadScopes,selectionFromWeReadRects,requestForWeReadSelection,locateWeReadRequest} from './weread-text.mjs';
 
 const CHANNEL='context-reader-weread',ROOT='context-reader-weread-text';
+const READER_SURFACE='.readerChapterContent,.renderTargetCanvasContainer';
 const TOOLBAR='[data-wr-role="selectionToolbar"],.reader_toolbar_container';
 const WRITER='.reader_float_review_writer,.readerWriteReviewPanel,.readerReviewDetailPanel,.wr_dialog,[role="dialog"]';
 const EDITOR='input,textarea,select,[contenteditable]:not([contenteditable="false"])';
@@ -120,7 +121,7 @@ export function installWeReadAdapter(){
  window.addEventListener('pointerdown',event=>{
   if(!enabled||own(event.target))return;
   if(event.target.closest?.(TOOLBAR+','+WRITER+','+EDITOR)){pendingSelection=false;emit('native');return;}
-  if(event.target.closest?.('.readerChapterContent,.renderTargetCanvasContainer')){dragging=true;pendingSelection=false;lastSelection='';emit('native');}
+  if(event.target.closest?.(READER_SURFACE)){dragging=true;pendingSelection=false;lastSelection='';emit('native');}
  },{capture:true,passive:true});
  window.addEventListener('mouseup',()=>{if(dragging){dragging=false;pendingSelection=true;scheduleNative();}},{capture:true,passive:true});
  window.addEventListener('pointercancel',()=>{dragging=false;pendingSelection=false;},{capture:true,passive:true});
@@ -128,6 +129,11 @@ export function installWeReadAdapter(){
  document.addEventListener('DOMContentLoaded',()=>{if(enabled){observe();if(lastSnapshot)render(lastSnapshot);}} ,{once:true});
  const api={setEnabled,subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},selection:readSelection,requestForRange,
   containsRange:range=>!!range?.startContainer?.parentElement?.closest('#'+ROOT),blocked:isBlocked,
+  containsPoint(x,y){
+   // Read current geometry: scrolling and page turns can move or replace the canvas.
+   const surface=document.elementFromPoint(x,y)?.closest(READER_SURFACE),r=surface?.getBoundingClientRect();
+   return !!r&&r.width>0&&r.height>0&&x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom;
+  },
   locate(request){const match=locateWeReadRequest(scopes,request);return match&&rangeFor(match.scope,match.start,match.end);},
   placeCard(anchor,width,height){
    const vw=document.documentElement.clientWidth,vh=innerHeight,left=Math.max(12,Math.min(anchor.left,vw-width-12));

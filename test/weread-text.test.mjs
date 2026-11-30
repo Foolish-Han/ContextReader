@@ -146,6 +146,14 @@ test('full-paragraph sentence segmentation retains English titles and does not i
   assert.equal(request.context,'only the captured fragment');assert.equal(fragment.fullContext,undefined);
 });
 
+test('selection crossing an exact sentence boundary keeps both sentences and no other paragraph text',()=>{
+  const paragraph='Earlier note. Dr. Ada measured 2.5 miles. Then she compared the routes. A later note.';
+  const [scope]=scopes(['Dr. Ada measured 2.5 miles. Then she compared the routes.'],undefined,[{offset:0,text:paragraph}]);
+  const request=requestForWeReadSelection(scope,range(scope,'miles. Then'));
+  assert.equal(request.sentence,'Dr. Ada measured 2.5 miles. Then she compared the routes.');
+  assert.equal(request.context,paragraph);
+});
+
 test('long full contexts retain bounded surroundings and repeated-word anchor identity',()=>{
   const prefix='A long known context. '.repeat(150),suffix='A second known context. '.repeat(150),paragraph=prefix+'target phrase'+suffix;
   const [scope]=scopes(['target phrase'],undefined,[{offset:0,text:paragraph}]);

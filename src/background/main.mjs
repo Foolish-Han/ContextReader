@@ -1,4 +1,4 @@
-import { DEFAULTS, sanitizeRequest, contextKey, providerIdentity, errorText, validateEndpoint,surroundings,safeUrl,digest } from '../shared/core.mjs';
+import { DEFAULTS, sanitizeRequest, contextKey, providerIdentity, errorText, validateEndpoint,surroundings,safeUrl,digest,canonicalizeSourceUrl } from '../shared/core.mjs';
 import { createRepository, indexedAdapter } from '../shared/store.mjs';
 import {infer,listOAuthModels} from './provider.mjs';
 import {createBrowserOAuth} from './oauth.mjs';
@@ -47,14 +47,30 @@ chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='cr-cloud')void cloud.
 async function commitCandidate(result,request,hash,provider){
  const saved=await repository.saveTerm({...result.expression,meaning:result.meaning,note:result.explanation,uncertainty:result.uncertainty},request,hash,provider);if(saved.created)await tasks.enrich(saved.entry.id);await publish();return {kind:'term',...(await repository.get(saved.entry.id,hash)),cached:false};
 }
+const pageUrls=urls=>Array.isArray(urls)?urls.slice(0,100).filter(url=>typeof url==='string').map(canonicalizeSourceUrl).filter(Boolean):[];
+function cardTask(task){if(!task)return null;const {mode,model,...state}=task;return state;}
+async function loadCard({mode,entryId,snippetId,request,savedOnly}) {
+  const req=request?sanitizeRequest(request):null,id=(typeof entryId==='string'?entryId.slice(0,80):'')||req?.entryId;
+  if(mode==='passage'&&snippetId){
+    const [receipt,data]=await Promise.all([savedOnly!==true&&req?.kind==='passage'?tasks.lookup(req,{pendingOnly:true}):null,repository.getSnippet(snippetId)]);
+    return {task:cardTask(receipt?.task),data};
+  }
+  const hash=req?await requestHash(req):'';
+  // In a match stack, a saved expression is distinct from any task at the same occurrence.
+  if(savedOnly===true&&mode==='known')return {task:null,data:await repository.get(id,hash,req)};
+  const receipt=req?await tasks.lookup(req,{hash}):null;
+  const task=cardTask(receipt?.task),data=receipt?.data||task?.data||null;
+  return {task,data:data||((mode==='known'||id)?await repository.get(id,hash,req):null)};
+}
 export async function dispatch(type,payload,sender,progress=()=>{}){
   await initialize;
   if(type==='CR_GET_INDEX')return repository.index();
-  if(type==='CR_PAGE_PASSAGES')return repository.passageIndex(safeUrl(sender.url));
+  if(type==='CR_PAGE_PASSAGES')return repository.passageIndex(safeUrl(sender.url),{extraUrls:pageUrls(payload.urls),includeOrigin:payload.includeOrigin===true});
   if(type==='CR_GET_PASSAGE')return repository.getSnippet(payload.id);
   if(type==='CR_GET_ENTRY'){const req=payload.request?sanitizeRequest(payload.request):null;return repository.get(payload.id,req?await requestHash(req):'',req);}
-  if(type==='CR_PAGE_TASKS')return tasks.pageTasks(safeUrl(sender.url));
-  if(type==='CR_TASK_ANCHORS')return tasks.observeAnchors(safeUrl(sender.url),payload.found);
+  if(type==='CR_CARD_LOAD')return loadCard(payload);
+  if(type==='CR_PAGE_TASKS')return tasks.pageTasks(safeUrl(sender.url),pageUrls(payload.urls));
+  if(type==='CR_TASK_ANCHORS')return tasks.observeAnchors(safeUrl(sender.url),payload.found,pageUrls(payload.urls));
   if(type==='CR_READING_POLICY')return reading.state(sender.url);
     if(type==='CR_APPEARANCE'){const value=(await chrome.storage.local.get('appearance')).appearance;return ['light','dark'].includes(value)?value:'system';}
   if(!privateUi(sender))throw new Error('此操作只允许从扩展界面发起。');
@@ -119,8 +135,13 @@ export async function dispatch(type,payload,sender,progress=()=>{}){
   if(type==='CR_EDIT'){const r=await repository.edit(payload.id,payload);await publish();return r;}
   if(type==='CR_DELETE_ENTRY'){const r=await repository.deleteEntry(payload.id);await tasks.reconcile();await publish();return r;}
   if(type==='CR_DELETE_CONTEXT'){const r=await repository.deleteContext(payload.id);await publish();return r;}
+  if(type==='CR_DELETE_SNIPPET'){const r=await repository.deleteSnippet(payload.id);await tasks.reconcile();await publish();return r;}
   if(type==='CR_ENRICH')return tasks.enrich(payload.id);
-  if(type==='CR_SAVE_CANDIDATE'){const snapshot=await repository.snapshot(),snippet=snapshot.snippets.find(s=>s.id===payload.snippetId);const candidate=snippet?.candidates[payload.index];if(!candidate)throw new Error('候选表达已不存在。');const request={kind:'term',selected:candidate.surface,sentence:snippet.sentence,context:snippet.context,...(surroundings(snippet.context,candidate.surface)||{before:'[位置未确认]',after:''}),source:snippet.source,entryId:''};const hash=await requestHash(request);const result={expression:candidate,meaning:candidate.meaning,explanation:candidate.note,uncertainty:snippet.uncertainty};return commitCandidate(result,request,hash,snippet.provider);}
+  if(type==='CR_SAVE_CANDIDATE'){
+    const {snippet}=(await repository.getSnippet(payload.snippetId))||{},candidate=snippet?.candidates[payload.index];if(!candidate)throw new Error('候选表达已不存在。');
+    const request={kind:'term',selected:candidate.surface,sentence:snippet.sentence,context:snippet.context,...(surroundings(snippet.context,candidate.surface)||{before:'[位置未确认]',after:''}),source:snippet.source,entryId:''};
+    const hash=await requestHash(request);return commitCandidate({expression:candidate,meaning:candidate.meaning,explanation:candidate.note,uncertainty:snippet.uncertainty},request,hash,snippet.provider);
+  }
   if(type==='CR_ENABLE')return reading.setEnabled(payload.tabId,true);
   if(type==='CR_SITE_STATE')return reading.tabState(payload.tabId);
   if(type==='CR_SET_SITE_ENABLED')return reading.setEnabled(payload.tabId,!!payload.enabled);

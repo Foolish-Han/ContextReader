@@ -1,4 +1,4 @@
-import {norm, safeUrl, locateOccurrence} from '../shared/core.mjs';
+import {norm, safeUrl, locateOccurrence, extractSentence} from '../shared/core.mjs';
 
 // All coordinates entering this module are canvas bitmap coordinates. Returned
 // rectangles use viewport CSS pixels, like WeRead's native .wr_selection boxes.
@@ -252,13 +252,6 @@ export function locateWeReadRequest(scopes,request) {
   return candidates.length===1?candidates[0]:null;
 }
 
-const abbreviation=/(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc)|\b[A-Z]|\be\.g|\bi\.e)\.\s*$/iu;
-function sentenceWindow(text,start,end) {
-  const segments=[...new Intl.Segmenter('en',{granularity:'sentence'}).segment(text)],merged=[];
-  for(const segment of segments){const prior=merged.at(-1);if(prior&&abbreviation.test(prior.segment))prior.segment+=segment.segment;else merged.push({...segment});}
-  const first=merged.find(segment=>segment.index+segment.segment.length>start),last=[...merged].reverse().find(segment=>segment.index<end);
-  return first&&last?{start:first.index,end:last.index+last.segment.length}:{start:0,end:text.length};
-}
 function boundedWindow(text,start,end,limit) {
   if(text.length<=limit)return norm(text);
   const remaining=limit-(end-start),left=Math.min(start,Math.floor(remaining/2)),right=Math.min(text.length-end,remaining-left);
@@ -276,8 +269,9 @@ export function requestForWeReadSelection(scope, range, source=scope?.source) {
   const at=full?.start??norm(prefix).length+(/\s$/u.test(prefix)&&norm(prefix)?1:0),finish=full?.end??at+selected.length;
   if(norm(text.slice(at,finish))!==selected)return null;
   const before=norm(text.slice(0,at)).slice(-400),after=norm(text.slice(finish)).slice(0,400);
-  const sentence=sentenceWindow(text,at,finish);
-  return {kind:selected.length>140||/[.!?]\s+\S/u.test(selected)||/\s/u.test(selected)&&/[.!?]["'’”)]*$/u.test(selected)?'passage':'term',
-    selected,sentence:boundedWindow(text.slice(sentence.start,sentence.end),at-sentence.start,finish-sentence.start,2200),
+  const words=selected.split(/\s+/u).filter(Boolean).length;
+  const passage=selected.length>80||words>=7||/[.!?]\s+\S/u.test(selected)||(/\s/u.test(selected)&&/[.!?]["'’”)]*$/u.test(selected));
+  return {kind:passage?'passage':'term',
+    selected,sentence:extractSentence(text,at,finish,2200)||selected,
     context:boundedWindow(text,at,finish,3200),before,after,source:sourceOf(source)};
 }
