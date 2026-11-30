@@ -1,75 +1,23 @@
-@font-face {
-  font-family: 'Literata Variable';
-  src: url('fonts/literata-latin-wght-normal.woff2') format('woff2');
-  font-weight: 200 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Geist Variable';
-  src: url('fonts/geist-latin-wght-normal.woff2') format('woff2');
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Inter Variable';
-  src: url('fonts/inter-latin-wght-normal.woff2') format('woff2');
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-/* Ink & Vellum editorial palette and four-size typography scale matching Context Reader */
+/* Ink & Vellum: Radix color scales, bundled five-face typography, and 14/16/20/44px scale. */
 :root {
   color-scheme: light dark;
 
-  --canvas-light: #f9f9f8;
-  --canvas-dark: #111110;
-  --paper-light: #fdfdfc;
-  --paper-dark: #191918;
-  --surface-light: #f2f2ef;
-  --surface-dark: #222220;
-  --ink-light: #21201c;
-  --ink-dark: #eeeeec;
-  --muted-light: #63635e;
-  --muted-dark: #b5b3ad;
-  --line-light: #dad9d6;
-  --line-dark: #3b3a37;
-  --accent-light: #007d72;
-  --accent-dark: #0bd8b6;
-  --accent-soft-light: #eef8f6;
-  --accent-soft-dark: #112a26;
-  --accent-line-light: #b6ded7;
-  --accent-line-dark: #20524a;
-  --mark-word-light: #b97d00;
-  --mark-word-dark: #f2be42;
-  --mark-word-bg-light: rgba(255, 200, 0, 0.16);
-  --mark-word-bg-dark: rgba(242, 190, 66, 0.18);
-  --mark-phrase-light: #3451b2;
-  --mark-phrase-dark: #9eb1ff;
-  --mark-phrase-bg-light: rgba(62, 99, 221, 0.1);
-  --mark-phrase-bg-dark: rgba(158, 177, 255, 0.14);
+  --canvas: var(--sand-2);
+  --paper: var(--sand-1);
+  --surface: var(--sand-3);
+  --ink: var(--sand-12);
+  --muted: var(--sand-11);
+  --line: var(--sand-6);
+  --accent: var(--teal-11);
+  --accent-soft: var(--teal-2);
+  --accent-line: var(--teal-6);
+  --mark-word: var(--amber-11);
+  --mark-word-bg: var(--amber-a3);
+  --mark-phrase: var(--indigo-11);
+  --mark-phrase-bg: var(--indigo-a3);
 
-  /* Fallback tokens for browsers without light-dark() support */
-  --canvas: var(--canvas-light);
-  --paper: var(--paper-light);
-  --surface: var(--surface-light);
-  --ink: var(--ink-light);
-  --muted: var(--muted-light);
-  --line: var(--line-light);
-  --accent: var(--accent-light);
-  --accent-soft: var(--accent-soft-light);
-  --accent-line: var(--accent-line-light);
-  --mark-word: var(--mark-word-light);
-  --mark-word-bg: var(--mark-word-bg-light);
-  --mark-phrase: var(--mark-phrase-light);
-  --mark-phrase-bg: var(--mark-phrase-bg-light);
-
-  --sans: 'Geist Variable', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
-  --serif: 'Noto Serif SC', 'Songti SC', 'STSong', Georgia, serif;
+  --sans: 'Geist Variable', 'Noto Sans SC Variable', system-ui, sans-serif;
+  --serif: 'Noto Serif SC Variable', 'Noto Sans SC Variable', Georgia, serif;
   --word: 'Literata Variable', Georgia, serif;
   --ipa: 'Inter Variable', system-ui, sans-serif;
 
@@ -85,37 +33,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: var(--canvas-dark);
-    --paper: var(--paper-dark);
-    --surface: var(--surface-dark);
-    --ink: var(--ink-dark);
-    --muted: var(--muted-dark);
-    --line: var(--line-dark);
-    --accent: var(--accent-dark);
-    --accent-soft: var(--accent-soft-dark);
-    --accent-line: var(--accent-line-dark);
-    --mark-word: var(--mark-word-dark);
-    --mark-word-bg: var(--mark-word-bg-dark);
-    --mark-phrase: var(--mark-phrase-dark);
-    --mark-phrase-bg: var(--mark-phrase-bg-dark);
-  }
-}
-
-@supports (color: light-dark(white, black)) {
-  :root {
-    --canvas: light-dark(var(--canvas-light), var(--canvas-dark));
-    --paper: light-dark(var(--paper-light), var(--paper-dark));
-    --surface: light-dark(var(--surface-light), var(--surface-dark));
-    --ink: light-dark(var(--ink-light), var(--ink-dark));
-    --muted: light-dark(var(--muted-light), var(--muted-dark));
-    --line: light-dark(var(--line-light), var(--line-dark));
-    --accent: light-dark(var(--accent-light), var(--accent-dark));
-    --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
-    --accent-line: light-dark(var(--accent-line-light), var(--accent-line-dark));
-    --mark-word: light-dark(var(--mark-word-light), var(--mark-word-dark));
-    --mark-word-bg: light-dark(var(--mark-word-bg-light), var(--mark-word-bg-dark));
-    --mark-phrase: light-dark(var(--mark-phrase-light), var(--mark-phrase-dark));
-    --mark-phrase-bg: light-dark(var(--mark-phrase-bg-light), var(--mark-phrase-bg-dark));
+    --canvas: var(--sand-1);
+    --paper: var(--sand-2);
   }
 }
 
@@ -133,6 +52,7 @@ body {
   background: var(--canvas);
   color: var(--ink);
   font: 400 var(--text-body)/1.7 var(--sans);
+  font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -148,7 +68,7 @@ a:hover {
 }
 
 :where(a, button, summary):focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--teal-9);
   outline-offset: 3px;
   border-radius: 4px;
 }
@@ -257,6 +177,7 @@ img {
 }
 
 .hero-lead {
+  font-family: var(--serif);
   font-size: var(--text-reading);
   line-height: 1.7;
   color: var(--muted);
@@ -294,17 +215,18 @@ img {
 }
 
 .btn-primary:hover {
-  opacity: 0.88;
+  background: var(--sand-11);
 }
 
 .btn-secondary {
   background: var(--paper);
   color: var(--ink);
-  border-color: var(--line);
+  border-color: var(--sand-7);
 }
 
 .btn-secondary:hover {
   background: var(--surface);
+  border-color: var(--sand-8);
 }
 
 .hero-note {
@@ -523,6 +445,7 @@ img {
 }
 
 .policy-lead {
+  font-family: var(--serif);
   font-size: var(--text-reading);
   line-height: 1.7;
   color: var(--muted);
