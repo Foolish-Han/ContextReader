@@ -15,6 +15,20 @@ const data=learn?{usage:'合成用法',memory:'合成记忆',etymology:'',etymol
 const context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:900},args:['--load-extension='+extension,'--disable-extensions-except='+extension]});
 context.on('page',p=>p.on('pageerror',e=>report.errors.push(e.message)));
 const rpc=(page,type,payload={})=>page.evaluate(async({type,payload})=>{const r=await chrome.runtime.sendMessage({type,payload});if(!r?.ok)throw new Error(r?.error||'No response');return r.data;},{type,payload});
+const isCardFrame=frame=>!frame.isDetached()&&frame.url().startsWith(origin+'/card.html');
+async function waitCardFrame(page,timeoutMs=5000){
+ const deadline=performance.now()+timeoutMs;
+ await page.locator('#context-reader-host').waitFor({state:'attached',timeout:timeoutMs});
+ // The host can attach while the iframe is still about:blank. Recheck after
+ // each matching navigation in case that frame detached before we resumed.
+ for(;;){
+  const frame=page.frames().find(isCardFrame);
+  if(frame)return frame;
+  const remaining=Math.ceil(deadline-performance.now());
+  if(remaining<=0)throw new Error('Card iframe did not navigate to '+origin+'/card.html');
+  await page.waitForEvent('framenavigated',{predicate:isCardFrame,timeout:remaining});
+ }
+}
 async function settleFrame(page,frame){await frame.locator('.loading-text').waitFor({state:'detached'});await frame.evaluate(()=>document.fonts.ready);await page.locator('#context-reader-host').evaluate(async host=>{let last='',stable=0;for(let i=0;i<120;i++){await new Promise(requestAnimationFrame);const r=host.getBoundingClientRect(),next=[r.x,r.y,r.width,r.height].join(',');stable=next===last?stable+1:0;last=next;if(stable>=6)return;}throw new Error('Parent card geometry did not settle');});}
 async function clickFrameControl(page,frame,selector){
  const control=frame.locator(selector),record=async phase=>{const owner=await frame.frameElement();(report.pointerGeometry||=[]).push({selector,phase,parent:await page.evaluate(()=>({scrollY,viewport:{height:innerHeight,pageTop:visualViewport?.pageTop},host:document.querySelector('#context-reader-host').getBoundingClientRect().toJSON()})),iframe:await owner.evaluate(e=>e.getBoundingClientRect().toJSON()),box:await control.boundingBox(),inside:await control.evaluate(e=>{const rect=e.getBoundingClientRect(),hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2),content=document.querySelector('.card-content');return {rect:rect.toJSON(),scrollY,rootScrollTop:document.documentElement.scrollTop,bodyScrollTop:document.body.scrollTop,contentScrollTop:content?.scrollTop,hit:hit?.outerHTML};})});};
@@ -93,7 +107,7 @@ async function verifyXReading(library){
  const reads=()=>inspect(()=>readProbe.records),init=frame=>frame.evaluate(()=>cardMessages.find(message=>message.type==='cr-init'));
  const knownLoads=async()=> (await reads()).filter(r=>r.type==='CR_CARD_LOAD'&&r.payload.mode==='known');
  async function card(){
-  const frame=x.frames().find(f=>f.url().startsWith(origin+'/card.html'))||await x.waitForEvent('framenavigated',{predicate:f=>f.url().startsWith(origin+'/card.html')});
+  const frame=await waitCardFrame(x);
   await frame.locator('#close').waitFor();return frame;
  }
  async function closeX(frame){
@@ -247,7 +261,7 @@ async function verifyXReading(library){
 try{
  const library=await context.newPage();await library.goto(origin+'/library.html');await rpc(library,'CR_SAVE_SETTINGS',{mode:'api',apiKey:'MARKS_FIXTURE_ONLY',baseUrl:site+'/v1',model:'fixture',protocol:'responses',rememberKey:true});
  const page=await context.newPage();await page.goto(site+'/article');const htmlBefore=await page.locator('#compound').innerHTML();await page.evaluate(()=>{const n=document.querySelector('#compound em').firstChild,r=document.createRange();r.selectNodeContents(n);getSelection().removeAllRanges();getSelection().addRange(r);n.parentElement.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));});
- const frame=page.frames().find(f=>f.url().startsWith(origin+'/card.html'))||await page.waitForEvent('framenavigated',{predicate:f=>f.url().startsWith(origin+'/card.html')}).catch(()=>page.frames().find(f=>f.url().startsWith(origin+'/card.html')));
+ const frame=await waitCardFrame(page);
  await frame.locator('#run').waitFor();await settleFrame(page,frame);await frame.locator('#run').click();await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.startContainer.parentElement.closest('#compound')));
  // Poll resolved snapshots in Node: waitForFunction treats a Promise as truthy.
  const learningDeadline=Date.now()+30000;let learningReady=false;
@@ -263,11 +277,11 @@ try{
  const stream=await context.newPage();await stream.goto(site+'/feed');await stream.evaluate(()=>{window.churn=setInterval(()=>document.querySelector('#counter').textContent=String(Date.now()),25);setTimeout(()=>{const row=document.createElement('article');row.innerHTML='<div id="tweet">A domain-<span>agnostic</span> post in the second row.</div>';document.querySelector('main').append(row);},50);});
  await stream.waitForFunction(()=>CSS.highlights.get('context-reader-known')?.size===1,null,{timeout:1600});assert.equal(await stream.evaluate(()=>typeof window.churn),'number');await stream.evaluate(()=>clearInterval(window.churn));pass('a later virtualized feed row marks during continuous DOM updates instead of waiting for an idle gap');
  await stream.evaluate(()=>{document.querySelector('main').outerHTML='<main><article><div>No saved word.</div></article><article><div id="recycled">An agnostic post after client-side navigation.</div></article></main>';history.pushState({},'', '/feed/later');});await stream.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.startContainer.parentElement.id==='recycled'));
- const point=await stream.evaluate(()=>{const r=[...CSS.highlights.get('context-reader-known')][0].getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});await stream.mouse.move(point.x,point.y);await stream.waitForSelector('#context-reader-host');const hover=stream.frames().find(f=>f.url().startsWith(origin+'/card.html'));await hover.locator('.term-title').filter({hasText:'agnostic'}).waitFor();assert.equal(calls,2);pass('recycled feed DOM and client-side navigation preserve hover lookup with no extra inference');
+ const point=await stream.evaluate(()=>{const r=[...CSS.highlights.get('context-reader-known')][0].getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});await stream.mouse.move(point.x,point.y);const hover=await waitCardFrame(stream);await hover.locator('.term-title').filter({hasText:'agnostic'}).waitFor();assert.equal(calls,2);pass('recycled feed DOM and client-side navigation preserve hover lookup with no extra inference');
  await stream.evaluate(()=>{document.querySelector('main').setAttribute('aria-hidden','true');const dialog=document.createElement('div');dialog.setAttribute('role','dialog');dialog.innerHTML='<article><div id="dialog-post">An agnostic post in an overlay outside main.</div></article>';document.body.append(dialog);});await stream.waitForFunction(()=>{const ranges=[...CSS.highlights.get('context-reader-known')||[]];return ranges.length===1&&ranges[0].startContainer.parentElement.id==='dialog-post';});pass('visible overlay posts outside main mark while hidden background posts are excluded');
  const detail=await context.newPage();await detail.goto(site+'/hierarchy');
- const cardFor=async()=>{await detail.waitForSelector('#context-reader-host');for(let i=0;i<100;i++){const f=detail.frames().find(f=>f.url().startsWith(origin+'/card.html'));if(f&&await f.locator('#close').count()){await settleFrame(detail,f);return f;}await detail.waitForTimeout(30);}throw new Error('Card did not load');};
- const closeCard=async()=>{const f=detail.frames().find(f=>f.url().startsWith(origin+'/card.html'));if(f){await settleFrame(detail,f);await f.locator('#close').click();}await detail.mouse.move(1,1);await detail.evaluate(()=>getSelection().removeAllRanges());};
+ const cardFor=async()=>{const frame=await waitCardFrame(detail);await frame.locator('#close').waitFor({state:'attached'});await settleFrame(detail,frame);return frame;};
+ const closeCard=async()=>{const frame=detail.frames().find(isCardFrame);if(frame){await settleFrame(detail,frame);await frame.locator('#close').click();await detail.locator('#context-reader-host').waitFor({state:'detached'});}await detail.mouse.move(1,1);await detail.evaluate(()=>getSelection().removeAllRanges());};
  const select=async(id,text)=>{await closeCard();await detail.locator('#'+id).scrollIntoViewIfNeeded();await detail.evaluate(({id,text})=>{const el=document.getElementById(id),walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),nodes=[];let n,full='';while(n=walker.nextNode()){nodes.push({n,at:full.length});full+=n.textContent;}const at=full.indexOf(text),last=at+text.length;if(at<0)throw new Error('Selection missing');const first=nodes.findLast(x=>x.at<=at),end=nodes.findLast(x=>x.at<last),r=document.createRange();r.setStart(first.n,at-first.at);r.setEnd(end.n,last-end.at);getSelection().removeAllRanges();getSelection().addRange(r);el.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));},{id,text});return cardFor();};
  await rpc(library,'CR_IMPORT',{version:1,entries:[{id:'prior-fixture',canonical:'prior',aliases:['prior'],kind:'word',baseMeanings:['先验'],learning:{status:'empty'}}],contexts:[],snippets:[]});
  await detail.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.startContainer.parentElement.id==='prior-link'));
