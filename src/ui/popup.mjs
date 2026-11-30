@@ -7,6 +7,7 @@ import {themeButton,appearanceReady} from './appearance.mjs';
 
 const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
 const unavailable={supported:false,available:false};
+const isDarkTheme=()=>document.documentElement.classList.contains('dark');
 let page=unavailable,initialError='',stateRevision=0,taskRevision=0,changing=false;
 await appearanceReady;
 if(tab?.id){
@@ -30,7 +31,7 @@ function render(){
       </div>`:''}
       <button type="button" class="button ${page.enabled?'secondary':'primary'} popup-main" id="enable" ${available()?'':'disabled'}>${!available()?'此页面不可用':page.enabled?'停用此网站':'在此网站启用'}</button>
       <details class="mark-legend" ${legendOpen?'open':''}><summary>原文标记说明${icon('chevron')}</summary>
-        <dl>${Object.entries(markTypes).map(([kind,m])=>`<div><dt><span lang="en" style="${markStyle(kind)}">${e(m.sample)}</span></dt><dd>${e(m.label)}</dd></div>`).join('')}</dl>
+        <dl>${Object.entries(markTypes).map(([kind,m])=>`<div><dt><span lang="en" data-mark-kind="${kind}" style="${markStyle(kind,isDarkTheme())}">${e(m.sample)}</span></dt><dd>${e(m.label)}</dd></div>`).join('')}</dl>
         <p class="micro-copy">标记表示已保存的解释或任务状态，不表示已掌握。</p>
       </details>
       <button type="button" id="task-summary" class="popup-task-summary" hidden><span id="task-summary-text"></span><span class="task-view-link">查看任务</span></button>
@@ -106,6 +107,10 @@ async function refreshTasks(){
 }
 chrome.runtime.onMessage.addListener(message=>{
   if(message.type==='CR_TASKS_CHANGED')void refreshTasks();
+});
+document.addEventListener('cr-appearance',()=>{
+  const dark=isDarkTheme();
+  document.querySelectorAll('.mark-legend [data-mark-kind]').forEach(swatch=>{swatch.style.cssText=markStyle(swatch.dataset.markKind,dark);});
 });
 render();
 if(initialError)flash(initialError,true);

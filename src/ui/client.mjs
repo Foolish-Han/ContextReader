@@ -1,5 +1,6 @@
 import { bookIcon } from './components.mjs';
 import {icon} from './icons.mjs';
+import {selectSpeechVoice,speechRateFor} from '../shared/speech.mjs';
 let port;const pending=new Map();
 const disconnected=()=>Object.assign(new Error('扩展连接已中断，请重试。'),{code:'disconnected'});
 function connect(){if(port)return port;port=chrome.runtime.connect({name:'cr-rpc'});port.onMessage.addListener(message=>{const job=pending.get(message.id);if(!job)return;if(message.progress){job.progress?.(message.progress);return;}pending.delete(message.id);clearInterval(job.keepalive);message.ok?job.resolve(message.data):job.reject(new Error(message.error||'操作未完成。'));});port.onDisconnect.addListener(()=>{port=null;for(const job of pending.values()){clearInterval(job.keepalive);job.reject(disconnected());}pending.clear();});return port;}
@@ -12,30 +13,90 @@ export function flash(text,error=false){const node=$('#status');if(node){node.te
 export function brand(){return `<a class="wordmark" href="library.html" target="_blank" rel="noopener"><span class="brand-mark">${bookIcon}</span><span>语境</span><span class="brand-name">Context Reader</span></a>`;}
 export function wireTabs(root,onSelect){const tabs=[...root.querySelectorAll('[data-tab]')];tabs.forEach((button,i)=>{button.id='entry-tab-'+button.dataset.tab;button.tabIndex=button.getAttribute('aria-selected')==='true'?0:-1;button.setAttribute('aria-controls','entry-panel');button.addEventListener('click',()=>onSelect(button.dataset.tab));button.addEventListener('keydown',event=>{const keys=['ArrowLeft','ArrowRight','Home','End'];if(!keys.includes(event.key))return;event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(i+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;const name=tabs[next].dataset.tab;onSelect(name);root.querySelector('[data-tab="'+name+'"]')?.focus();});});}
 
-let speaking;
-export function speakExpression(text,lang,button){
- const synthesis=window.speechSynthesis;
- if(!synthesis||typeof window.SpeechSynthesisUtterance!=='function'){announce('此浏览器无法播放发音。');return;}
- speaking?.finish();
- try{
-  synthesis.cancel();
-  const utterance=new SpeechSynthesisUtterance(text);
-  utterance.lang=lang;
-  const matching=synthesis.getVoices().filter(voice=>voice.lang.toLowerCase()===lang.toLowerCase());
-  const voice=matching.find(voice=>voice.localService)||matching[0];
-  if(voice)utterance.voice=voice;
-  const active={utterance,finish(){
-   if(speaking!==active)return;
-   button.classList.remove('is-speaking');speaking=null;
-  }};
-  speaking=active;button.classList.add('is-speaking');
-  utterance.onend=active.finish;
-  utterance.onerror=()=>{
-   if(speaking!==active)return;
-   active.finish();announce('此设备没有可播放的发音。');
+const unsupportedSpeech='此浏览器无法播放发音。';
+const unavailableSpeech='此设备没有可播放的发音。';
+function waitForSpeechVoices(synthesis,signal){
+ return new Promise(resolve=>{
+  const finish=voices=>{
+   clearTimeout(timer);
+   synthesis.removeEventListener('voiceschanged',onChange);
+   signal.removeEventListener('abort',onAbort);
+   resolve(voices);
   };
-  synthesis.speak(utterance);
- }catch{speaking?.finish();announce('此浏览器无法播放发音。');}
+  const onChange=()=>{const voices=synthesis.getVoices();if(voices.length)finish(voices);};
+  const onAbort=()=>finish([]);
+  const timer=setTimeout(()=>finish(synthesis.getVoices()),220);
+  synthesis.addEventListener('voiceschanged',onChange);
+  signal.addEventListener('abort',onAbort,{once:true});
+ });
+}
+function playUtterance(synthesis,utterance,signal){
+ return new Promise(resolve=>{
+  const finish=played=>{
+   clearTimeout(watchdog);
+   signal.removeEventListener('abort',onAbort);
+   utterance.onstart=utterance.onend=utterance.onerror=null;
+   resolve(played);
+  };
+  const onAbort=()=>finish(false);
+  const watchdog=utterance.voice&&!utterance.voice.localService?setTimeout(()=>finish(false),1200):undefined;
+  utterance.onstart=()=>clearTimeout(watchdog);
+  utterance.onend=()=>finish(true);
+  utterance.onerror=()=>finish(false);
+  signal.addEventListener('abort',onAbort,{once:true});
+  try{synthesis.speak(utterance);}catch{finish(false);}
+ });
+}
+
+let speaking;
+function setSpeaking(button,active){
+ button.classList.toggle('is-speaking',active);
+ button.setAttribute('aria-pressed',String(active));
+}
+export async function speakExpression(text,lang,button){
+ const {speechSynthesis:synthesis,SpeechSynthesisUtterance:Utterance}=window;
+ if(!synthesis||typeof Utterance!=='function'){announce(unsupportedSpeech);return;}
+ const previous=speaking;
+ if(previous){
+  previous.controller.abort();
+  setSpeaking(previous.button,false);
+  speaking=null;
+ }
+ try{synthesis.cancel();}catch{announce(unsupportedSpeech);return;}
+ if(previous?.button===button)return;
+
+ const controller=new AbortController(),{signal}=controller,active=speaking={button,controller};
+ setSpeaking(button,true);
+ const play=voice=>{
+  const utterance=new Utterance(text);
+  utterance.lang=lang==='en'&&!voice?'en-US':lang;
+  utterance.rate=speechRateFor(text);
+  if(voice)utterance.voice=voice;
+  return playUtterance(synthesis,utterance,signal);
+ };
+ try{
+  let voices=synthesis.getVoices();
+  if(!voices.length)voices=await waitForSpeechVoices(synthesis,signal);
+  if(signal.aborted)return;
+  const voice=selectSpeechVoice(voices,lang,{online:window.navigator.onLine!==false});
+  // An unknown voice list can still have a browser default; a known rejected list cannot.
+  if(!voice&&voices.length){announce(unavailableSpeech);return;}
+  let played=await play(voice);
+  if(signal.aborted)return;
+  if(!played&&voice&&!voice.localService){
+   synthesis.cancel();
+   const local=selectSpeechVoice(synthesis.getVoices(),lang,{localOnly:true});
+   if(local)played=await play(local);
+  }
+  if(!played&&!signal.aborted)announce(unavailableSpeech);
+ }catch{
+  if(!signal.aborted)announce(unsupportedSpeech);
+ }finally{
+  if(speaking===active){
+   speaking=null;
+   setSpeaking(button,false);
+  }
+ }
 }
 
 function copySelection(text){
@@ -75,7 +136,7 @@ export function wireReadingTools(root){
  root.addEventListener('click',event=>{
   const button=event.target.closest('button[data-speak],button[data-copy]');
   if(!button)return;
-  if(button.hasAttribute('data-speak'))speakExpression(button.dataset.speak,button.dataset.lang,button);
+  if(button.hasAttribute('data-speak'))void speakExpression(button.dataset.speak,button.dataset.lang,button);
   else void copyText(button.dataset.copy,button);
  });
 }

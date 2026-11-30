@@ -22,11 +22,11 @@ const stampOrder=(a,b)=>a[0]-b[0]||a[1].localeCompare(b[1]);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const accentField=name=>name==='ipaUK'||name==='ipaUS';
 const manualMeaning=name=>name==='baseMeanings'||name==='note';
+const manualProtected=name=>manualMeaning(name)||accentField(name);
 function winner(a,b,name){if(!a)return b;if(!b)return a;
- if(manualMeaning(name)&&!!a.manual!==!!b.manual)return a.manual?a:b;
+ if(manualProtected(name)&&!!a.manual!==!!b.manual)return a.manual?a:b;
  const order=stampOrder(a.stamp,b.stamp),selected=order>=0?a:b;
  // v0.7.5 can echo the same register after dropping newer optional metadata.
- if(!order&&accentField(name)&&a.value===b.value&&(a.manual||b.manual))return a.manual?a:b;
  if(!order&&name==='candidates')return {...a,value:a.value.map((candidate,i)=>{
   const {components,...base}=b.value[i]||{};
   return !candidate.components?.length&&components?.length&&same(candidate,base)?{...candidate,components}:candidate;

@@ -1,8 +1,57 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {learningHtml,termHeading,componentsHtml,needsEnrichBackfill,historyHtml,contextUncertainty} from '../src/ui/components.mjs';
+import {learningHtml,termHeading,componentsHtml,needsEnrichBackfill,historyHtml,contextUncertainty,quote} from '../src/ui/components.mjs';
 import {QUICK_SCHEMA,parseResult,SYSTEM,LEARNING_SYSTEM} from '../src/shared/model.mjs';
+import {markTypes,markPalette,markStyle} from '../src/shared/marks.mjs';
+
+function relativeLuminance(hex){
+ const [r,g,b]=hex.slice(1).match(/../g).map(value=>{
+  const s=parseInt(value,16)/255;
+  return s<=0.04045?s/12.92:((s+0.055)/1.055)**2.4;
+ });
+ return 0.2126*r+0.7152*g+0.0722*b;
+}
+test('all eight editorial marker layers meet WCAG AA text contrast in light and dark',()=>{
+ assert.deepEqual(Object.keys(markTypes),['passage','known','phrase','overlap','pending','suggestion','confirm','attention']);
+ assert.deepEqual(Object.values(markTypes).map(type=>type.priority),[0,1,2,3,4,5,6,6]);
+ for(const dark of [false,true]){
+  for(const [kind,type] of Object.entries(markTypes)){
+   const {background,ink,underline}=markPalette(kind,dark);
+   const l=[relativeLuminance(ink),relativeLuminance(background)];
+   const ratio=(Math.max(...l)+0.05)/(Math.min(...l)+0.05);
+   assert.ok(ratio>=4.5,`${kind} (${dark?'dark':'light'}): ${ratio.toFixed(2)}:1`);
+   if(!dark)assert.deepEqual({background:type.background,ink:type.ink,underline:type.underline},{background,ink,underline});
+  }
+  assert.notEqual(markPalette('known',dark).background,markPalette('phrase',dark).background);
+ }
+});
+test('overlap combines a warm word fill and the phrase’s continuous double underline in both themes',()=>{
+ for(const dark of [false,true]){
+  const overlap=markPalette('overlap',dark),word=markPalette('known',dark),phrase=markPalette('phrase',dark);
+  assert.equal(overlap.ink,word.ink);
+  assert.notEqual(overlap.background,word.background);
+  assert.equal(overlap.underline,phrase.underline);
+  assert.equal(markStyle('overlap',dark),
+   `background-color:${overlap.background};color:${overlap.ink};text-decoration:underline double ${overlap.underline} 2px;text-underline-offset:2px;text-decoration-skip-ink:none;text-shadow:none;`);
+ }
+ assert.equal(markStyle('known'),markStyle('known',false));
+ assert.notEqual(markStyle('known'),markStyle('known',true));
+});
+test('quotes prefer standalone words and keep hyphenated components eligible',()=>{
+ const text='About this change: it will start rolling out tomorrow.';
+ const doc=new JSDOM(quote(text,'out')+quote('A domain-agnostic method.','agnostic')).window.document;
+ const [sentence,compound]=doc.querySelectorAll('blockquote');
+ assert.equal(sentence.textContent,text);
+ assert.equal(sentence.innerHTML,'About this change: it will start rolling <mark>out</mark> tomorrow.');
+ assert.equal(compound.innerHTML,'A domain-<mark>agnostic</mark> method.');
+});
+test('quote matching keeps literal text escaped and preserves substring fallback for partial selections',()=>{
+ const doc=new JSDOM(quote('İn About, Out & a+b.','out')+quote('A <b> tag contains a+b.','a+b')+quote('选中中文片段。','中文')).window.document;
+ assert.deepEqual([...doc.querySelectorAll('mark')].map(mark=>mark.textContent),['Out','a+b','中文']);
+ assert.equal(doc.querySelector('b'),null);
+});
+
 test('learning disclosures default open while remaining user-collapsible',()=>{const document=new JSDOM(learningHtml({learning:{status:'ready',usage:'用法',memory:'联想',examples:[]}})).window.document;assert.equal(document.querySelectorAll('details[open]').length,2);const first=document.querySelector('details');first.open=false;assert.equal(first.open,false);});
 test('British and American IPA are separate; legacy IPA never gets silently relabeled',()=>{const doc=new JSDOM(termHeading({canonical:'hone',ipaUK:'/həʊn/',ipaUS:'/hoʊn/',partOfSpeech:'动词'})).window.document;assert.deepEqual([...doc.querySelectorAll('.ipa-pair')].map(x=>x.textContent),['英/həʊn/','美/hoʊn/']);const old=new JSDOM(termHeading({canonical:'hone',ipa:'/legacy/'})).window.document;assert.ok(old.body.textContent.includes('尚未区分英美'));assert.equal(old.querySelectorAll('.ipa-pair').length,1);assert.ok(QUICK_SCHEMA.properties.expression.required.includes('ipaUK'));assert.ok(QUICK_SCHEMA.properties.expression.required.includes('ipaUS'));assert.ok(SYSTEM.includes('默 tacit地'));});
 test('a hyphenated expression with unconfirmed pronunciation is visibly a compound and retains uncertainty',()=>{

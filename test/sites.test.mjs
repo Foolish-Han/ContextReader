@@ -31,6 +31,16 @@ test('X uses tweet text and the timestamp permalink instead of body links, quote
   assert.ok(text('reply').parentElement.closest(site.extraOutsideSelector));
 });
 
+test('X excludes the right sidebar from reading blocks, not the adjacent timeline',()=>{
+  const {site,text}=fixture('https://x.com/home',`
+    <main><article data-testid="tweet"><div data-testid="tweetText"><span id="timeline">A reading post.</span></div></article></main>
+    <div data-testid="sidebarColumn"><p id="trends">What's happening</p><div><p id="follow">Who to follow</p></div></div>`);
+  assert.ok(site.extraOutsideSelector.split(',').includes('[data-testid="sidebarColumn"]'));
+  const blocks=['timeline','trends','follow'].map(text).filter(node=>!node.parentElement.closest(site.extraOutsideSelector))
+    .map(node=>site.readingBlock(node,fallback));
+  assert.deepEqual(blocks.map(block=>block.textContent),['A reading post.']);
+});
+
 for(const wrapper of ['data-testid="quoteTweet"','role="link"','data-testid="card.wrapper"']){
   test('X isolates and discovers quote permalinks for '+wrapper,()=>{
     const {site,text}=fixture('https://x.com/home',`

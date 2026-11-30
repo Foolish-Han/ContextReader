@@ -14,7 +14,7 @@ const manifest={manifest_version:3,name:'语境 Context Reader',version,descript
 try{const google=JSON.parse(await readFile(join(root,'extension','google-oauth.json'),'utf8'));if(!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(google.clientId||''))throw new Error('Invalid Google OAuth Client ID');manifest.oauth2={client_id:google.clientId,scopes:['https://www.googleapis.com/auth/drive.appdata']};}catch(error){if(error.code!=='ENOENT')throw error;}
 await writeFile(join(out,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
 await cp(join(root,'extension'),out,{recursive:true,filter:src=>!src.endsWith('public-key.json')&&!src.endsWith('google-oauth.json')});
-const scales=['sand','teal','amber','jade','orange','red'];
+const scales=['sand','teal','amber','indigo','jade','orange','red'];
 let palette='/* Radix Colors 3.0.0, MIT. Original light and dark scales. */\n';
 for(const scale of scales)for(const suffix of ['','-alpha','-dark','-dark-alpha'])palette+=await readFile(join(root,'node_modules','@radix-ui','colors',scale+suffix+'.css'),'utf8');
 for(const scale of ['black-alpha','white-alpha'])palette+=await readFile(join(root,'node_modules','@radix-ui','colors',scale+'.css'),'utf8');

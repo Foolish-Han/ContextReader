@@ -176,23 +176,57 @@ export function locateOccurrence(text,request){
 export function expandSelection(request,surface){const context=norm(request.context),selected=norm(surface),original=locateOccurrence(context,request);if(!selected||!original)return null;const positions=[];let at=-1;while((at=context.toLowerCase().indexOf(selected.toLowerCase(),at+1))>=0)if(at<=original.start&&at+selected.length>=original.end||at>=original.start&&at+selected.length<=original.end&&/^[\s\p{P}]*$/u.test(context.slice(original.start,at)+context.slice(at+selected.length,original.end)))positions.push(at);if(positions.length!==1)return null;const start=positions[0];return {...request,selected,before:norm(context.slice(0,start)).slice(-400),after:norm(context.slice(start+selected.length)).slice(0,400)};}
 
 // Hyphens separate exact lexical components; they do not license guessed inflections.
-const wordChar = c => !!c && /[\p{L}\p{N}_'’]/u.test(c);
+export const WORD_CHAR = /[\p{L}\p{N}_'’]/u;
+const wordChar = c => !!c && WORD_CHAR.test(c);
+const invisible = /[\u00ad\u200b\ufeff]/u;
+const invisibles = new RegExp(invisible.source, 'gu');
 const matchChar=c=>/[\u2010-\u2015]/u.test(c)?'-':c.toLowerCase();
 export function makeMatcher(entries) {
   const root = new Map();
-  for (const entry of entries) { if (entry.paused) continue; for (const alias of new Set([entry.canonical, ...(entry.aliases || [])].map(keyOf).filter(Boolean))) {
-    if (alias.length > 150) continue; let node = root;
-    for (const original of alias) { if (/[\u00ad\u200b\ufeff]/u.test(original)) continue; const c=matchChar(original); if (!node.has(c)) node.set(c, new Map()); node = node.get(c); }
-    if (!node.has(null)) node.set(null, entry);
-  } }
-  return text => {
-    const clean = [], offsets = []; let inSpace = false;
-    for (let i = 0; i < text.length; i++) { const c = text[i]; if (/[\u00ad\u200b\ufeff]/u.test(c)) continue; if (/\s/u.test(c)) { if (!inSpace) { clean.push(' '); offsets.push(i); } inSpace = true; } else { inSpace = false; clean.push(matchChar(c)); offsets.push(i); } }
-    const haystack = clean.join(''), matches = [];
-    for (let i = 0; i < haystack.length; i++) { if (wordChar(haystack[i - 1])) continue; let node = root, best = null;
-      for (let j = i; j < haystack.length && node.has(haystack[j]); j++) { node = node.get(haystack[j]); if (node.has(null) && !wordChar(haystack[j + 1])) best = { start: offsets[i], end: offsets[j] + 1, entry: node.get(null), next: j + 1 }; }
-      if (best) { matches.push({ start: best.start, end: best.end, entry: best.entry }); i = best.next - 1; }
+  for (const entry of entries) {
+    if (entry.paused) continue;
+    const aliases = new Set([entry.canonical, ...(entry.aliases || [])].map(value => norm(String(value ?? '').replace(invisibles, ''))));
+    for (const alias of aliases) {
+      if (!alias || alias.length > 150) continue;
+      let node = root;
+      for (const original of alias) {
+        const c = matchChar(original);
+        if (!node.has(c)) node.set(c, new Map());
+        node = node.get(c);
+      }
+      if (!node.has(null)) node.set(null, []);
+      const terminal = node.get(null);
+      if (!terminal.some(other => other.id === entry.id)) terminal.push(entry);
     }
-    return matches;
+  }
+  return text => {
+    // Keep normalized characters separate from their original UTF-16 DOM offsets.
+    const haystack = [], offsets = [], matches = [];
+    let offset = 0, inSpace = false;
+    for (const c of text) {
+      const start = offset;
+      offset += c.length;
+      if (invisible.test(c)) continue;
+      const space = /\s/u.test(c);
+      if (!space || !inSpace) {
+        haystack.push(space ? ' ' : matchChar(c));
+        offsets.push(start);
+      }
+      inSpace = space;
+    }
+    for (let i = 0; i < haystack.length; i++) {
+      if (wordChar(haystack[i - 1])) continue;
+      let node = root;
+      for (let j = i; j < haystack.length; j++) {
+        node = node.get(haystack[j]);
+        if (!node) break;
+        const terminal = node.get(null);
+        if (!terminal || wordChar(haystack[j + 1])) continue;
+        const last = offsets[j], end = last + (text.codePointAt(last) > 0xffff ? 2 : 1);
+        for (const entry of terminal) matches.push({start:offsets[i],end,entry});
+      }
+    }
+    // The stable sort keeps the original entry order for identical ranges.
+    return matches.sort((a,b) => a.start-b.start || b.end-a.end);
   };
 }

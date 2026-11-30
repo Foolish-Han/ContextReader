@@ -49,13 +49,16 @@ async function commitCandidate(result,request,hash,provider){
 }
 const pageUrls=urls=>Array.isArray(urls)?urls.slice(0,100).filter(url=>typeof url==='string').map(canonicalizeSourceUrl).filter(Boolean):[];
 function cardTask(task){if(!task)return null;const {mode,model,...state}=task;return state;}
-async function loadCard({mode,entryId,snippetId,request}) {
+async function loadCard({mode,entryId,snippetId,request,savedOnly}) {
   const req=request?sanitizeRequest(request):null,id=(typeof entryId==='string'?entryId.slice(0,80):'')||req?.entryId;
   if(mode==='passage'&&snippetId){
-    const [receipt,data]=await Promise.all([req?.kind==='passage'?tasks.lookup(req,{pendingOnly:true}):null,repository.getSnippet(snippetId)]);
+    const [receipt,data]=await Promise.all([savedOnly!==true&&req?.kind==='passage'?tasks.lookup(req,{pendingOnly:true}):null,repository.getSnippet(snippetId)]);
     return {task:cardTask(receipt?.task),data};
   }
-  const hash=req?await requestHash(req):'',receipt=req?await tasks.lookup(req,{hash}):null;
+  const hash=req?await requestHash(req):'';
+  // In a match stack, a saved expression is distinct from any task at the same occurrence.
+  if(savedOnly===true&&mode==='known')return {task:null,data:await repository.get(id,hash,req)};
+  const receipt=req?await tasks.lookup(req,{hash}):null;
   const task=cardTask(receipt?.task),data=receipt?.data||task?.data||null;
   return {task,data:data||((mode==='known'||id)?await repository.get(id,hash,req):null)};
 }

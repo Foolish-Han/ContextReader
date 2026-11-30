@@ -54,11 +54,12 @@ context.on('console',message=>{if(message.type()==='error')report.errors.push(me
 await context.addInitScript(extensionOrigin=>{
  if(location.origin!==extensionOrigin)return;
  const played=[],cancels=[];
- let utterance;
- window.__auditSpeech={played,cancels,finish:()=>utterance?.onend?.()};
+ const localVoices=[{lang:'en-GB',name:'Fixture UK',localService:true},{lang:'en-US',name:'Fixture US',localService:true}];
+ let utterance,voices=localVoices;
+ window.__auditSpeech={played,cancels,finish:()=>utterance?.onend?.(),fail:()=>utterance?.onerror?.({error:'network'}),setVoices:value=>{voices=value||localVoices;}};
  Object.defineProperty(window,'SpeechSynthesisUtterance',{value:class {constructor(text){this.text=text;}}});
  Object.defineProperty(window,'speechSynthesis',{value:{
-  getVoices:()=>[{lang:'en-GB',name:'Fixture UK',localService:true},{lang:'en-US',name:'Fixture US',localService:true}],
+  getVoices:()=>voices,
   speak(next){utterance=next;played.push([next.text,next.lang,next.voice?.name]);},
   cancel(){cancels.push(true);utterance?.onerror?.({error:'canceled'});utterance=null;},
  }});
@@ -86,7 +87,7 @@ async function assertFit(target,label){
  const metrics=await target.evaluate(()=>{
   const visible=element=>element.getClientRects().length&&getComputedStyle(element).visibility==='visible'&&!element.closest('.sr-only');
   return {width:innerWidth,scroll:document.documentElement.scrollWidth,sizes:[...new Set([document.body,...document.querySelectorAll('body *')].filter(visible).map(e=>getComputedStyle(e).fontSize))],
-   paneOverflow:[...document.querySelectorAll('.card-content,.library-main,#list,.library-detail,.settings-main,.popup-content')].filter(e=>visible(e)&&e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.id)};
+   paneOverflow:[...document.querySelectorAll('.card-content,.layer-switcher,.boundary-status,.library-main,#list,.library-detail,.settings-main,.popup-content')].filter(e=>visible(e)&&e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.id)};
  });
  assert.ok(metrics.scroll<=metrics.width+1,label+' overflows '+JSON.stringify(metrics));
  assert.deepEqual(metrics.paneOverflow,[],label+' has horizontal overflow in a pane');
@@ -123,15 +124,27 @@ try{
  assert.equal(await card.locator('.ipa-pair.is-speaking').getAttribute('data-lang'),'en-US');
  assert.equal(await card.evaluate(()=>__auditSpeech.cancels.length),2);
  await card.evaluate(()=>__auditSpeech.finish());assert.equal(await card.locator('.is-speaking').count(),0);
+ await card.evaluate(()=>__auditSpeech.setVoices([
+  {lang:'en-US',name:'Fred',default:true,localService:true},
+  {lang:'en-US',name:'Samantha',localService:true},
+  {lang:'en-US',name:'Google US English',localService:false},
+ ]));
+ await card.locator('.ipa-pair[data-lang="en-US"]').click();
+ assert.deepEqual(await card.evaluate(()=>__auditSpeech.played.at(-1)),['tacitly','en-US','Google US English']);
+ await card.evaluate(()=>__auditSpeech.fail());
+ await card.waitForFunction(()=>__auditSpeech.played.at(-1)[2]==='Samantha');
+ await card.evaluate(()=>{__auditSpeech.finish();__auditSpeech.setVoices();});
  await card.getByRole('button',{name:'复制表达',exact:true}).click();await card.locator('[data-copied="true"]').waitFor();
  assert.deepEqual(await card.evaluate(()=>__auditCopies),['tacitly']);assert.equal(await card.locator('#live-status').textContent(),'已复制');
+ await page.mouse.move(2,2);await page.waitForTimeout(240);
+ assert.equal(card.isDetached(),false,'reading-tool clicks pin the hover card');
  const fonts=await card.evaluate(async()=>{
   const faces=[['Geist Variable','Notes'],['Inter Variable','/həʊn/'],['Noto Sans SC Variable','语境'],['Literata Variable','tacitly'],['Noto Serif SC Variable','释义']];
   const loaded=await Promise.all(faces.map(async([family,text])=>[family,(await document.fonts.load('16px "'+family+'"',text)).length]));
   return {loaded,styles:[...document.styleSheets].map(sheet=>new URL(sheet.href).pathname)};
  });
  assert.deepEqual(fonts.styles,['/ui.css']);assert.ok(fonts.loaded.every(([,count])=>count>0));report.fonts=fonts;
- pass('British and American audio chips select their accent, cancel playback, and card copy works with one bundled stylesheet and five loaded faces');
+ pass('UK/US audio selects natural voices and falls back locally; pronunciation and copy pin the card with one stylesheet and five loaded faces');
  await card.locator('#expand').click();await card.locator('.entry-detail .learning-block').first().waitFor();assert.equal(await card.locator('details.learning-block:not([open])').count(),0);await card.evaluate(()=>document.fonts.ready);await screen(page,'reading-expanded-light.png',{card:true});
  for(const details of await card.locator('details.learning-block').all()){await details.locator('summary').click();assert.equal(await details.getAttribute('open'),null);await details.locator('summary').click();}
  await card.getByRole('tab',{name:/历史/}).click();await card.locator('.history-record').waitFor();await screen(page,'reading-history-light.png',{card:true});await card.getByRole('tab',{name:/历史/}).press('Home');await card.locator('.learning-block').first().waitFor();
@@ -286,6 +299,17 @@ try{
  pass('passage primary preserves the exact highlighted clause; the word secondary sends only the sentence, not its neighbors');
  await closeCard();card=await select('d','boils');await card.locator('#run').click();await card.getByRole('button',{name:'收录完整表达',exact:true}).waitFor();
  assert.equal(await card.locator('.term-title+.context-meaning').evaluate(el=>getComputedStyle(el).marginTop),'12px');
+ const boundary=card.locator('.boundary-status'),statusBackground=()=>boundary.evaluate(el=>getComputedStyle(el).backgroundColor);
+ const lightBoundary=await statusBackground();
+ await options.getByRole('button',{name:'深色',exact:true}).click();await card.locator('html.dark').waitFor();
+ assert.notEqual(await statusBackground(),lightBoundary);
+ await page.setViewportSize({width:320,height:390});await settleCard(card);
+ await assertFit(card,'boundary dark 320');
+ await screen(page,'reading-boundary-dark-320.png',{card:true});
+ await page.setViewportSize({width:1440,height:1000});
+ await options.getByRole('button',{name:'浅色',exact:true}).click();await card.locator('html.light').waitFor();
+ assert.equal(await statusBackground(),lightBoundary);
+ await assertFit(card,'boundary light 1440');
  await settleCard(card);await screen(page,'reading-boundary.png',{card:true});await card.evaluate(()=>{window.__boundaryClicks=0;document.addEventListener('click',()=>window.__boundaryClicks++,{capture:true});});await card.getByRole('button',{name:'收录完整表达',exact:true}).click();assert.ok(await card.evaluate(()=>window.__boundaryClicks)>0,'Native click must reach the confirmation frame');await card.locator('.term-title').filter({hasText:'boil down to'}).waitFor();pass('incomplete phrase confirmation remains an explicit choice before collection');
  mode='fail';await closeCard();card=await select('failure','recoverable');await card.locator('#run').click();await card.locator('[data-task-retry]').waitFor();await screen(page,'reading-failed.png',{card:true});await library.locator('[data-view=tasks]').click();await library.locator('[data-filter=attention]').click();await until(async()=>await library.locator('[data-task]').count()===1);await library.locator('[data-task]').click();await screen(library,'library-task-failed.png');mode='success';await library.locator('[data-task-retry]').click();await library.locator('[data-filter=done]').click();await until(async()=>await library.locator('[data-task]').count()>0);await library.locator('[data-filter=active]').click();await library.locator('[data-filter=all]').click();pass('failed generation, attention filter, task retry and completed/active filters are interactive');
  await until(async()=>(await rpc(options,'CR_TASK_LIST')).every(t=>!['running','queued','preparing'].includes(t.state)&&!['running','queued','preparing'].includes(t.learning?.state)),'all test generation');
@@ -316,17 +340,23 @@ try{
  await popup.locator('#page-count').filter({hasText:'本页已识别 '+(initialMarkCount+1)+' 处'}).waitFor();
  await screen(popup,'toolbar-popup.png');
  await popup.getByRole('button',{name:'暂隐本页标记',exact:true}).click();await popup.locator('#toggle-marks[aria-pressed="true"]').waitFor();
- await page.waitForFunction(()=>!CSS.highlights.get('context-reader-known')?.size&&!CSS.highlights.get('context-reader-passage')?.size);
+ await page.waitForFunction(()=>![...CSS.highlights.keys()].some(key=>key.startsWith('context-reader-')));
  await popup.getByRole('button',{name:'显示本页标记',exact:true}).click();await popup.locator('#toggle-marks[aria-pressed="false"]').waitFor();
  await page.waitForFunction(()=>CSS.highlights.get('context-reader-known')?.size>0);
  assert.equal((await rpc(options,'CR_SITE_STATE',{tabId:pageId})).enabled,true);
  await popup.locator('#enable').click();assert.equal((await rpc(options,'CR_SITE_STATE',{tabId:pageId})).enabled,false);
  await popup.locator('#enable').click();assert.equal((await rpc(options,'CR_SITE_STATE',{tabId:pageId})).enabled,true);
  await popup.locator('#page-count').filter({hasText:'本页已识别 '+(initialMarkCount+1)+' 处'}).waitFor();
- await popup.locator('[data-theme-toggle]').click();await popup.locator('html.light').waitFor();await screen(popup,'toolbar-popup-light.png');
- await popup.locator('.mark-legend summary').click();assert.equal(await popup.locator('.mark-legend dd').count(),7);
+ await popup.locator('.mark-legend summary').click();
+ const backgrounds=()=>popup.locator('.mark-legend [data-mark-kind]').evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).backgroundColor));
+ const darkSwatches=await backgrounds();
+ await popup.locator('[data-theme-toggle]').click();await popup.locator('html.light').waitFor();
+ assert.equal(await popup.locator('.mark-legend[open] dd').count(),8);
+ const lightSwatches=await backgrounds();
+ assert.ok(lightSwatches.every((bg,index)=>bg!==darkSwatches[index]));
+ await screen(popup,'toolbar-popup-light.png');
  for(const width of widths){await popup.setViewportSize({width,height:620});await assertFit(popup,'toolbar '+width);}
- pass('toolbar toggles mark visibility without opting out, updates its pressed state and fits every width including the full legend');
+ pass('toolbar toggles all eight marks without opting out; the open legend recolors with the theme and fits every width');
  await library.setViewportSize({width:1440,height:1000});await options.setViewportSize({width:1440,height:1000});await library.locator('[data-tab=history]').click();await library.locator('[data-tab=history]').press('Home');await library.emulateMedia({reducedMotion:'reduce'});await library.locator('[data-tab=usage]').focus();assert.notEqual(await library.locator('[data-tab=usage]').evaluate(e=>getComputedStyle(e).outlineStyle),'none');
  for(const p of [library,options]){const sizes=await p.evaluate(()=>[...new Set([...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length&&!e.classList.contains('sr-only')).map(e=>getComputedStyle(e).fontSize))]);report.metrics.push({surface:p===library?'library':'settings',sizes});assert.ok(sizes.every(n=>['14px','16px','20px','44px'].includes(n)),JSON.stringify(sizes));}
  await page.bringToFront();await closeCard();page=await context.newPage();await page.goto(site+'/context-search');card=await select('out-first','out');await card.locator('#run').scrollIntoViewIfNeeded();await settleCard(card);await card.evaluate(()=>{window.__outEvents=[];for(const type of ['pointerdown','pointerup','click'])document.addEventListener(type,event=>window.__outEvents.push({type,id:event.target.id}),{capture:true});});report.outGeometry={button:await card.locator('#run').boundingBox(),frame:await (await card.frameElement()).boundingBox(),page:await page.evaluate(()=>({scrollY,innerHeight,host:document.querySelector('#context-reader-host')?.getBoundingClientRect().toJSON()}))};await card.locator('#run').click({scroll:'none'});report.outEvents=await card.evaluate(()=>window.__outEvents);assert.ok(report.outEvents.some(event=>event.type==='click'&&event.id==='run'),'selection action must receive a native click: '+JSON.stringify({events:report.outEvents,geometry:report.outGeometry}));await until(async()=>(await rpc(options,'CR_SNAPSHOT')).entries.some(e=>e.canonical==='out'),'first out saved');await until(async()=>(await rpc(options,'CR_SNAPSHOT')).entries.find(e=>e.canonical==='out')?.learning.status==='ready','out learning saved');
@@ -338,6 +368,30 @@ try{
  assert.equal(await library.evaluate(()=>document.activeElement.dataset.task),await taskRows.nth(1).getAttribute('data-task'));
  await taskRows.nth(1).press('ArrowUp');
  assert.equal(await library.evaluate(()=>document.activeElement.dataset.task),await taskRows.first().getAttribute('data-task'));
+ await page.bringToFront();await closeCard();
+ await rpc(options,'CR_IMPORT',{version:1,entries:[{canonical:'agnostic',kind:'word',baseMeanings:['不依赖特定条件']}],contexts:[],snippets:[]});
+ await page.waitForFunction(()=>CSS.highlights.get('context-reader-overlap')?.size===1);
+ await page.setViewportSize({width:320,height:390});
+ card=await hover('agnostic');await settleCard(card);
+ const layerPills=card.locator('.layer-pill');
+ assert.deepEqual(await layerPills.locator('.layer-kind').allTextContents(),['单词','复合词']);
+ assert.equal(await layerPills.first().getAttribute('aria-pressed'),'true');
+ await layerPills.first().press('ArrowRight');assert.equal(await card.evaluate(()=>document.activeElement.dataset.layer),'1');
+ await layerPills.nth(1).press('ArrowLeft');assert.equal(await card.evaluate(()=>document.activeElement.dataset.layer),'0');
+ await layerPills.first().press('End');assert.equal(await card.evaluate(()=>document.activeElement.dataset.layer),'1');
+ await layerPills.nth(1).press('Home');assert.equal(await card.evaluate(()=>document.activeElement.dataset.layer),'0');
+ assert.equal(await layerPills.first().getAttribute('aria-pressed'),'true','moving focus must not switch layers');
+ await layerPills.first().press('End');await layerPills.nth(1).press('Enter');
+ await card.getByRole('heading',{name:'domain-agnostic',exact:true}).waitFor();
+ await settleCard(card);
+ await assertFit(card,'layer switcher 320');
+ assert.deepEqual(await card.locator('.layer-switcher, .layer-switcher *').evaluateAll(nodes=>[...new Set(nodes.map(el=>getComputedStyle(el).fontSize))]),['14px']);
+ const scrollers=await card.evaluate(()=>[...document.querySelectorAll('*')].filter(el=>['auto','scroll'].includes(getComputedStyle(el).overflowY)).map(el=>el.className));
+ assert.deepEqual(scrollers,['card-content']);
+ assert.equal(await card.evaluate(()=>document.activeElement.dataset.layer),'1');
+ assert.notEqual(await layerPills.nth(1).evaluate(el=>getComputedStyle(el).outlineStyle),'none');
+ await screen(page,'reading-layer-switcher-320.png',{card:true});
+ pass('the 14px layer switcher keeps a visible focus ring, selects by keyboard, and fits a 320px card with one scroll area');
  await options.locator('#forget').click();await options.locator('#status').filter({hasText:'已移除 API Key'}).waitFor();assert.equal((await rpc(options,'CR_GET_SETTINGS')).hasApiKey,false);assert.equal(await options.locator('[name=apiKey]').getAttribute('placeholder'),'填写 API Key');pass('removing the API key updates stored state and the visible field immediately');assert.equal(await worker.evaluate(()=>globalThis.__auditUnexpected),0);assert.equal(report.errors.length,0);report.modelFixtureCalls=modelCalls;report.passed=true;pass('keyboard focus, reduced motion, four-size typography and absence of real service calls are verified');
 }catch(error){report.passed=false;report.failure=error.stack;report.tasks=await rpc(options,'CR_TASK_LIST').catch(()=>[]);console.error(error.stack);for(const [name,p] of [['options',options],['library',library],['article',page]])if(p)await p.screenshot({path:join(out,'failure-'+name+'.png'),fullPage:true}).catch(()=>{});process.exitCode=1;}
 finally{await writeFile(join(out,'report.json'),JSON.stringify(report,null,2));console.log('REPORT '+out);await context.close();await new Promise(r=>server.close(r));}

@@ -81,6 +81,18 @@ html.card-document {background:transparent;overflow:hidden}
 .card-logo {display:inline-flex;align-items:center;color:var(--accent)}
 .card-logo svg {width:18px;height:18px}
 .card-label {color:var(--muted);font-weight:400;font-size:var(--text-small);border-inline-start:.5px solid var(--line);padding-inline-start:9px}
+.layer-switcher {display:flex;flex:none;flex-wrap:wrap;gap:6px;padding:8px var(--card-gutter);border-bottom:.5px solid var(--line);font-size:var(--text-small)}
+.layer-pill {display:inline-flex;align-items:center;gap:6px;min-inline-size:0;max-inline-size:100%;min-block-size:28px;padding:3px 9px;border:.5px solid var(--sand-7);border-radius:999px;background:var(--paper);color:var(--ink);font-size:inherit;line-height:1.4}
+.layer-pill:hover {background:var(--sand-3);border-color:var(--sand-8)}
+.layer-pill[aria-pressed="true"] {background:var(--teal-3);border-color:var(--teal-9);font-weight:650}
+.layer-pill:active {background:var(--teal-4)}
+.layer-pill:focus-visible {outline-color:var(--teal-11)}
+.layer-kind {flex:none;color:var(--muted);font-weight:500;white-space:nowrap}
+.layer-kind.is-known,.layer-kind.is-confirm,.layer-kind.is-suggestion,.layer-kind.is-attention {color:var(--amber-11)}
+.layer-kind.is-phrase {color:var(--indigo-11)}
+.layer-kind.is-passage {color:var(--teal-11)}
+.layer-label {min-inline-size:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.layer-kind.is-passage + .layer-label {max-inline-size:14ch}
 .card-content {min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:16px var(--card-gutter) 19px;flex:1 1 auto;scrollbar-gutter:stable}
 .term-lockup,.heading-tools {display:flex;align-items:center;gap:8px;min-width:0}
 .term-title {font:550 var(--text-title)/1.12 var(--word);letter-spacing:-.035em;overflow-wrap:anywhere;color:var(--ink);margin:0;min-width:0}
@@ -464,7 +476,7 @@ details:not([open])::details-content {block-size:0}
 }
 
 /* Annotation meaning is repeated in text, not left to color alone. */
-.boundary-status {display:flex;align-items:center;gap:8px;width:fit-content;padding:6px 10px;border-radius:var(--radius-inner);font-size:var(--text-small);font-weight:600;margin:0 0 16px}
+.boundary-status {display:flex;align-items:center;gap:8px;width:fit-content;padding:6px 10px;border-radius:var(--radius-inner);background:var(--orange-5);color:var(--orange-12);font-size:var(--text-small);font-weight:600;margin:0 0 16px}
 .boundary-status svg {width:18px;height:18px;flex-shrink:0}
 .mark-legend {margin-top:12px;border-top:.5px solid var(--line);font-size:var(--text-small)}
 .mark-legend>summary {padding-block:9px}

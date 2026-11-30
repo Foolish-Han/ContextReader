@@ -6,7 +6,7 @@ import { parseResult } from '../src/shared/model.mjs';
 const request=sanitizeRequest({kind:'term',selected:'honed',sentence:'Her skills can be honed.',context:'Her skills can be honed.',source:{url:'https://example.com/post?utm_source=test',title:'Example'}});
 const expression={canonical:'hone',surface:'honed',kind:'word',ipa:'/hoʊn/',partOfSpeech:'动词',baseMeanings:['磨利','磨练'],meaning:'磨练技能',note:'此处为技能被磨练。'};
 function memoryAdapter(){let saved;return {read:async()=>structuredClone(saved),write:async value=>{saved=structuredClone(value);}};}
-test('exact hyphen components match while word boundaries and longest phrases prevent misleading marks',()=>{const matcher=makeMatcher([{id:'art',canonical:'art',aliases:[]},{id:'agnostic',canonical:'agnostic',aliases:[]},{id:'boil',canonical:'boil',aliases:[]},{id:'phrase',canonical:'boil down to',aliases:['boils down to']}]);const text='partial art domain-agnostic agnostic boils down to';const found=matcher(text);assert.deepEqual(found.map(m=>m.entry.id),['art','agnostic','agnostic','phrase']);assert.deepEqual(found.map(m=>text.slice(m.start,m.end)),['art','agnostic','agnostic','boils down to']);});
+test('exact word boundaries exclude lookalikes inside a word and unknown inflections',()=>{const matcher=makeMatcher([{id:'art',canonical:'art',aliases:[]},{id:'agnostic',canonical:'agnostic',aliases:[]},{id:'boil',canonical:'boil',aliases:[]},{id:'phrase',canonical:'boil down to',aliases:['boils down to']}]);const text='partial art domain-agnostic agnostic boils down to';const found=matcher(text);assert.deepEqual(found.map(m=>m.entry.id),['art','agnostic','agnostic','phrase']);assert.deepEqual(found.map(m=>text.slice(m.start,m.end)),['art','agnostic','agnostic','boils down to']);});
 test('confirmed aliases and whitespace work; unknown inflections do not get guessed',()=>{const matcher=makeMatcher([{id:'hone',canonical:'hone',aliases:['honed']},{id:'phrase',canonical:'boil down to',aliases:[]}]);const t='Honed honing boil\n down  to';assert.deepEqual(matcher(t).map(m=>[m.entry.id,t.slice(m.start,m.end)]),[['hone','Honed'],['phrase','boil\n down  to']]);});
 test('paused entries are retained but excluded from page matches',()=>assert.equal(makeMatcher([{id:'1',canonical:'hone',aliases:['honed'],paused:true}])('honed').length,0));
 test('context identity changes with meaning context, source or provider',async()=>{const a=await contextKey(request,'one');assert.equal(a,await contextKey({...request,context:'Her  skills can be honed.'},'one'));assert.notEqual(a,await contextKey({...request,context:'She honed the blade.'},'one'));assert.notEqual(a,await contextKey({...request,source:{...request.source,url:'https://example.com/other'}},'one'));assert.notEqual(a,await contextKey(request,'two'));});
@@ -20,11 +20,48 @@ test('backup merge is idempotent and rejects unsupported input without modifying
 test('deleting one occurrence keeps the other; deleting an entry removes its occurrences',async()=>{const repo=createRepository(memoryAdapter());const {entry}=await repo.saveTerm(expression,request,'one',{});await repo.saveTerm(expression,request,'two',{});const d=await repo.snapshot();await repo.deleteContext(d.contexts[0].id);assert.equal((await repo.get(entry.id)).contexts.length,1);await repo.deleteEntry(entry.id);assert.deepEqual(await repo.snapshot(),emptyLibrary());});
 test('model validation refuses malformed results and unverified etymology',()=>{assert.throws(()=>parseResult('not JSON','quick'),/结构化/);assert.throws(()=>parseResult('{}','quick'),/类型/);const l=parseResult(JSON.stringify({usage:'用法',memory:'联想',etymology:'编造',etymologySource:'',examples:[]}),'learn');assert.equal(l.etymology,'');});
 
-test('an exact saved compound wins over its separately saved components across typographic hyphens',()=>{
- const matcher=makeMatcher([{id:'word',canonical:'agnostic',aliases:[]},{id:'compound',canonical:'domain-agnostic',aliases:[]}]);const text='domain-agnostic domain‑agnostic agnostically';assert.deepEqual(matcher(text).map(m=>[m.entry.id,text.slice(m.start,m.end)]),[['compound','domain-agnostic'],['compound','domain‑agnostic']]);
+const lexicalMatches=(entries,text)=>makeMatcher(entries)(text).map(({entry,start,end})=>[entry.id,start,end,text.slice(start,end)]);
+test('a saved compound and both saved components match across ASCII and typographic hyphens',()=>{
+ const entries=[{id:'agnostic',canonical:'agnostic'},{id:'domain',canonical:'domain'},{id:'compound',canonical:'domain-agnostic'}];
+ assert.deepEqual(lexicalMatches(entries,'domain-agnostic domain‑agnostic agnostically diagnostic'),[
+  ['compound',0,15,'domain-agnostic'],['domain',0,6,'domain'],['agnostic',7,15,'agnostic'],
+  ['compound',16,31,'domain‑agnostic'],['domain',16,22,'domain'],['agnostic',23,31,'agnostic'],
+ ]);
+});
+test('a lexical phrase does not swallow a saved word nested inside it',()=>{
+ const entries=[{id:'word',canonical:'out'},{id:'phrase',canonical:'rolling out'}];
+ assert.deepEqual(lexicalMatches(entries,'Start rolling out tomorrow.'),[
+  ['phrase',6,17,'rolling out'],['word',14,17,'out'],
+ ]);
+});
+test('partially overlapping phrases both match',()=>{
+ const entries=[{id:'inner',canonical:'out of'},{id:'outer',canonical:'rolling out'}];
+ assert.deepEqual(lexicalMatches(entries,'rolling out of control'),[
+  ['outer',0,11,'rolling out'],['inner',8,14,'out of'],
+ ]);
+});
+test('same-start matches put the longer phrase first and preserve entry order for alias collisions',()=>{
+ const entries=[
+  {id:'word',canonical:'roll'},
+  {id:'first',canonical:'start',aliases:['roll out','ROLL OUT','roll\u00ad out']},
+  {id:'second',canonical:'roll out'},
+  {id:'first',canonical:'roll out'},
+  {id:'paused',canonical:'roll out',paused:true},
+ ];
+ assert.deepEqual(lexicalMatches(entries,'roll out'),[
+  ['first',0,8,'roll out'],['second',0,8,'roll out'],['word',0,4,'roll'],
+ ]);
 });
 test('invisible formatting inside a saved word preserves the original DOM offsets',()=>{
- const matcher=makeMatcher([{id:'word',canonical:'agnostic',aliases:[]}]),text='A domain-ag\u200bnostic and ag\u00adnostic method.';assert.deepEqual(matcher(text).map(m=>text.slice(m.start,m.end)),['ag\u200bnostic','ag\u00adnostic']);assert.deepEqual(matcher("diagnostic agnostically can't_agnostic"),[]);
+ const entries=[{id:'word',canonical:'agnostic'}],text='A domain-ag\u200bnostic and ag\u00adno\ufeffstic method.';
+ assert.deepEqual(lexicalMatches(entries,text),[['word',9,18,'ag\u200bnostic'],['word',23,33,'ag\u00adno\ufeffstic']]);
+ assert.deepEqual(lexicalMatches(entries,"diagnostic agnostically can't_agnostic"),[]);
+});
+test('case folding and Unicode letters before matches preserve UTF-16 boundaries and offsets',()=>{
+ const entries=[{id:'out',canonical:'out'},{id:'letter',canonical:'\u{10400}'}];
+ assert.deepEqual(lexicalMatches(entries,'İ \u{10400}out OUT \u{10428}'),[
+  ['out',8,11,'OUT'],['letter',12,14,'\u{10428}'],
+ ]);
 });
 
 test('IPA normalization preserves phones and spaces but rejects refusals and punctuation-only or oversized output',()=>{

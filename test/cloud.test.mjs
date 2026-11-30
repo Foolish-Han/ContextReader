@@ -10,6 +10,7 @@ const expression={canonical:'tacitly',surface:'tacitly',kind:'word',ipa:'',ipaUK
 const request=(context='It is learned tacitly.')=>({kind:'term',selected:'tacitly',sentence:context,context,before:context.slice(0,context.indexOf('tacitly')).trim(),after:context.slice(context.indexOf('tacitly')+7).trim(),source:{url:'https://example.com/post',title:'Post'}});
 const save=(r,hash='one',context)=>r.saveTerm(expression,request(context),hash,{mode:'api',model:'fast',service:'openai-sdk'});
 const envelope=async r=>(await r.cloudPayload()).envelope;
+const entryFields=payload=>payload.documents.find(doc=>doc.group==='entries').fields;
 test('passage position anchors sync and legacy cloud documents remain readable without invented positions',async()=>{
  const a=repository(),b=repository(),req={...request('Read it. Read it.'),kind:'passage',selected:'Read it.',before:'',after:'Read it.'};
  await a.saveSnippet({meaning:'第一句',explanation:'',uncertainty:'',candidates:[]},req,'passage',{});const current=await envelope(a);await b.mergeCloud([current]);assert.equal((await b.snapshot()).snippets[0].after,'Read it.');
@@ -37,6 +38,73 @@ test('the same context from different device credential references merges once a
 });
 test('manual meaning and independent learning updates survive simultaneous changes',async()=>{
  const a=repository(),b=repository();const {entry}=await save(a);await b.mergeCloud([await envelope(a)]);const remote=(await b.snapshot()).entries[0];await a.edit(entry.id,{base:'人工修订',note:'人工说明'});await b.learning(remote.id,{status:'ready',usage:'在另一台设备补充的用法',memory:'记忆',examples:[]});await exchange(a,b);const left=(await a.snapshot()).entries[0];assert.deepEqual(left.baseMeanings,['人工修订']);assert.equal(left.note,'人工说明');assert.equal(left.learning.usage,'在另一台设备补充的用法');assert.deepEqual((await b.snapshot()).entries[0].baseMeanings,['人工修订']);
+});
+test('offline IPA edits beat a newer model regeneration on either device',async t=>{
+ const a=repository(),b=repository(),{entry}=await save(a);
+ await b.mergeCloud([await envelope(a)]);
+ const edited={ipaUK:'/ˈtæsɪtli/',ipaUS:'/ˈtæsətli/'};
+ await a.edit(entry.id,edited);
+ const manual=entryFields(await envelope(a));
+ t.mock.method(Date,'now',()=>Math.max(manual.ipaUK.stamp[0],manual.ipaUS.stamp[0])+100);
+ const {entry:remote,current}=await b.cached('one');
+ const regenerated={...expression,ipaUK:'/ˈteɪsɪtli/',ipaUS:'/ˈteɪsətli/',meaning:'重新生成的语境'};
+ await b.transaction(d=>b.applyTerm(d,regenerated,request(),'regenerated',{},remote.id,{replace:true,contextId:current.id}));
+ const model=entryFields(await envelope(b));
+ for(const accent of ['ipaUK','ipaUS']){
+  assert.equal(manual[accent].manual,true);
+  assert.equal(model[accent].manual,undefined);
+  assert.equal(model[accent].value,regenerated[accent]);
+  assert.ok(model[accent].stamp[0]>manual[accent].stamp[0]);
+ }
+ await exchange(a,b);
+ for(const repo of [a,b]){
+  const snap=await repo.snapshot(),[saved]=snap.entries,fields=entryFields(await envelope(repo));
+  assert.deepEqual(saved.manualIpa,['ipaUK','ipaUS']);
+  for(const accent of ['ipaUK','ipaUS']){
+   assert.equal(saved[accent],edited[accent]);
+   assert.deepEqual(fields[accent],manual[accent]);
+  }
+  assert.equal(snap.contexts[0].meaning,regenerated.meaning);
+ }
+});
+test('a newer manual IPA edit wins over an older manual edit of the same accent',async t=>{
+ const a=repository(),b=repository(),{entry}=await save(a);
+ await b.mergeCloud([await envelope(a)]);
+ await a.edit(entry.id,{ipaUK:'/ˈtæsɪtli/'});
+ const older=entryFields(await envelope(a)).ipaUK;
+ const [remote]=(await b.snapshot()).entries;
+ t.mock.method(Date,'now',()=>older.stamp[0]+100);
+ await b.edit(remote.id,{ipaUK:'/ˈtæsɪtəli/'});
+ const newer=entryFields(await envelope(b)).ipaUK;
+ assert.equal(older.manual,true);
+ assert.equal(newer.manual,true);
+ assert.ok(newer.stamp[0]>older.stamp[0]);
+ await exchange(a,b);
+ for(const repo of [a,b]){
+  const [saved]=(await repo.snapshot()).entries;
+  assert.equal(saved.ipaUK,newer.value);
+  assert.deepEqual(saved.manualIpa,['ipaUK']);
+  assert.deepEqual(entryFields(await envelope(repo)).ipaUK,newer);
+ }
+});
+test('a v0.7.5 echo without manual metadata keeps the original IPA register and flag',async()=>{
+ const a=repository(),b=repository(),{entry}=await save(a);
+ await a.edit(entry.id,{ipaUK:'/ˈtæsɪtli/'});
+ const sent=await envelope(a),manual=entryFields(sent).ipaUK;
+ const legacy=structuredClone(sent);
+ delete entryFields(legacy).ipaUK.manual;
+ checkV075(legacy);
+ await b.mergeCloud([legacy]);
+ const echo=await envelope(b);
+ assert.deepEqual(entryFields(echo).ipaUK,{stamp:manual.stamp,value:manual.value});
+ await a.mergeCloud([echo]);
+ await b.mergeCloud([sent]);
+ for(const repo of [a,b]){
+  const [saved]=(await repo.snapshot()).entries;
+  assert.equal(saved.ipaUK,manual.value);
+  assert.deepEqual(saved.manualIpa,['ipaUK']);
+  assert.deepEqual(entryFields(await envelope(repo)).ipaUK,manual);
+ }
 });
 test('deletion wins over a stale offline learning update; explicit later re-add remains possible',async()=>{
  const a=repository(),b=repository();const {entry}=await save(a);await b.mergeCloud([await envelope(a)]);const other=(await b.snapshot()).entries[0];await a.deleteEntry(entry.id);await b.learning(other.id,{status:'ready',usage:'迟到的资料',memory:'',examples:[]});await exchange(a,b);assert.equal((await a.snapshot()).entries.length,0);assert.equal((await b.snapshot()).entries.length,0);await save(b,'new-attempt');await exchange(a,b);assert.equal((await a.snapshot()).entries.length,1);

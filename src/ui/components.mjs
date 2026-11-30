@@ -1,5 +1,5 @@
 import {
-  escapeHtml as e, expressionKind, safeUrl, canonicalizeSourceUrl, sourceLabel, cleanPronunciationUncertainty,
+  escapeHtml as e, expressionKind, safeUrl, canonicalizeSourceUrl, sourceLabel, cleanPronunciationUncertainty, WORD_CHAR,
 } from '../shared/core.mjs';
 import {icon} from './icons.mjs';
 
@@ -8,8 +8,10 @@ export const bookIcon=icon('book');
 export const expandIcon=icon('expand');
 
 export function quote(text='',surface=''){
-  const i=surface?text.toLowerCase().indexOf(surface.toLowerCase()):-1;
-  const content=i<0?e(text):e(text.slice(0,i))+'<mark>'+e(text.slice(i,i+surface.length))+'</mark>'+e(text.slice(i+surface.length));
+  const needle=surface&&surface.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const match=needle&&(new RegExp('(?<!'+WORD_CHAR.source+')'+needle+'(?!'+WORD_CHAR.source+')','iu').exec(text)||
+    new RegExp(needle,'iu').exec(text));
+  const content=match?e(text.slice(0,match.index))+'<mark>'+e(match[0])+'</mark>'+e(text.slice(match.index+match[0].length)):e(text);
   return `<blockquote class="source-quote" lang="en">${content}</blockquote>`;
 }
 export function sourceLink(source={}){
@@ -57,7 +59,7 @@ const accents=[
 ];
 function ipaChip(word,value,{tag,name,lang},compact=false){
   const label='播放'+name+'发音';
-  return `<button type="button" class="ipa-chip ${compact?'ipa-mini':'ipa-pair'}" data-speak="${e(word)}" data-lang="${lang}" aria-label="${label}：${e(word)}" title="${label}"><span class="ipa-label">${tag}</span><span ${value?'lang="en"':'class="ipa-unavailable"'}>${e(value||'读音待确认')}</span>${icon('volume')}</button>`;
+  return `<button type="button" class="ipa-chip ${compact?'ipa-mini':'ipa-pair'}" data-speak="${e(word)}" data-lang="${lang}" aria-label="${label}：${e(word)}" aria-pressed="false" title="${label}"><span class="ipa-label">${tag}</span><span ${value?'lang="en"':'class="ipa-unavailable"'}>${e(value||'读音待确认')}</span>${icon('volume')}</button>`;
 }
 function miniPronunciation(entry,word){
   const chips=accents.filter(accent=>entry[accent.key]).map(accent=>ipaChip(word,entry[accent.key],accent,true)).join('');

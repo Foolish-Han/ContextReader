@@ -7,7 +7,6 @@ import {
   componentsHtml,backfillStrip,contextUncertainty,copyButton,candidatesHtml,
 } from './components.mjs';
 import {taskLabel,taskActions,liveStates} from './tasks.mjs';
-import {markTypes} from '../shared/marks.mjs';
 import {icon} from './icons.mjs';
 import './appearance.mjs';
 
@@ -20,8 +19,13 @@ const candidates=candidateCollection({
   reportError:message=>{state.actionError=message;announce(message);},
 });
 const parentMessage=(type,payload={})=>parent.postMessage({type,nonce,...payload},'*');
-let init,busy=false,lastHeight=0,lastExpanded=false,readRevision=0,lastMarkup='';
+let init,busy=false,lastHeight=0,lastExpanded=false,readRevision=0,lastMarkup='',renderedLayer,readingPinned=false;
 let prefetchPending=false,fallbackTimer,refreshTimer,trackedTaskId='',historicalBackfill=false;
+function pinReading(){readingPinned=true;parentMessage('cr-pin');}
+
+// Pointer events inside a browsing context don't reach the embedding host.
+document.documentElement.addEventListener('pointerenter',()=>parentMessage('cr-pointer',{inside:true}));
+document.documentElement.addEventListener('pointerleave',()=>parentMessage('cr-pointer',{inside:false}));
 
 // Keep controls mounted between pointer/key down and their native click event.
 let interactionActive=false,pendingRender=null,interactionTimer;
@@ -55,30 +59,61 @@ document.addEventListener('keydown',event=>{
     if(runButton){event.preventDefault();runButton.click();}
   }
 });
+root.addEventListener('click',event=>{
+  const tool=event.target.closest('button[data-speak],button[data-copy],details > summary,.layer-pill,[data-tab]');
+  if(!tool)return;
+  pinReading();
+  if(tool.matches('.layer-pill')&&!busy)parentMessage('cr-switch-layer',{index:Number(tool.dataset.layer)});
+},{capture:true});
+root.addEventListener('keydown',event=>{
+  const pill=event.target.closest('.layer-pill');
+  if(!pill||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+  const buttons=[...pill.parentElement.querySelectorAll('.layer-pill')],i=buttons.indexOf(pill);
+  const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(i+(event.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;
+  event.preventDefault();buttons[next].focus({preventScroll:true});
+});
 wireReadingTools(root);
 narrowCard.addEventListener('change',()=>render({preserveScroll:true}));
 const viewport=maxHeight=>document.documentElement.style.setProperty('--card-max',Math.max(100,maxHeight||700)+'px');
 function stopPrefetch(){prefetchPending=false;clearTimeout(fallbackTimer);}
+function loadLayer(prefetched,focusId){
+  if(prefetched!==undefined){applyRead(prefetched,{preserveScroll:false,focusId});return;}
+  prefetchPending=true;
+  render({focusId});
+  fallbackTimer=setTimeout(()=>void refreshCard(),180);
+}
 window.addEventListener('message',event=>{
   if(event.source!==parent||!event.isTrusted||event.data?.nonce!==nonce)return;
   const message=event.data;
   if(message.type==='cr-viewport'&&init){viewport(message.maxHeight);return;}
   if(message.type==='cr-data'&&prefetchPending){
+    if(message.layerIndex!==undefined&&message.layerIndex!==init?.activeLayer)return;
     stopPrefetch();readRevision++;
     applyRead(message.result);
+    return;
+  }
+  if(message.type==='cr-layer'&&init){
+    stopPrefetch();clearTimeout(refreshTimer);readRevision++;
+    readingPinned=true;
+    init={...init,...message.payload,activeLayer:message.index};
+    Object.assign(state,{expanded:false,tab:'usage',checking:message.prefetched===undefined,data:null,task:null,request:null,readError:'',submitError:'',actionError:''});
+    trackedTaskId='';historicalBackfill=false;
+    loadLayer(message.prefetched,document.activeElement?.closest('.layer-pill')?.id);
     return;
   }
   if(message.type!=='cr-init'||init)return;
   init=message.payload;viewport(init.maxHeight);
   if(init.mode==='notice'){state.checking=false;render();return;}
-  if(init.prefetched!==undefined){applyRead(init.prefetched,{preserveScroll:false});return;}
-  prefetchPending=true;
-  render();
-  fallbackTimer=setTimeout(()=>void refreshCard(),180);
+  loadLayer(init.prefetched);
 });
 parentMessage('cr-ready');
 
-const header=(label='阅读注释')=>`<header class="card-header"><span class="card-brand"><span class="card-logo">${bookIcon}</span><span>语境</span><span class="card-label">${e(label)}</span></span><button type="button" class="icon-button" id="close" aria-label="关闭">${closeIcon}</button></header>`;
+function layerSwitcher(){
+  if(!(init?.layers?.length>1))return '';
+  return `<nav class="layer-switcher" aria-label="同处命中表达">${init.layers.map(({kind,badge,label},i)=>
+    `<button type="button" class="layer-pill" id="layer-pill-${i}" data-layer="${i}" aria-pressed="${i===init.activeLayer}"><span class="layer-kind is-${e(kind)}">${e(badge)}</span><span class="layer-label" lang="en">${e(label)}</span></button>`).join('')}</nav>`;
+}
+const header=(label='阅读注释')=>`<header class="card-header"><span class="card-brand"><span class="card-logo">${bookIcon}</span><span>语境</span><span class="card-label">${e(label)}</span></span><button type="button" class="icon-button" id="close" aria-label="关闭">${closeIcon}</button></header>`+layerSwitcher();
 const preview=text=>`<div class="selection-preview" lang="en">${e(text)}</div>`;
 const selectionLabel=r=>r.kind==='passage'?'句段选区':'词条选区';
 function sentenceChoice(r){
@@ -109,7 +144,7 @@ function bind(){
   click('#close',()=>parentMessage('cr-close'));
   click('#run',()=>submit(init.request));
   click('#sentence',expandToSentence);
-  click('#expand',()=>{state.expanded=true;parentMessage('cr-pin');render({focusId:'entry-tab-usage'});});
+  click('#expand',()=>{state.expanded=true;pinReading();render({focusId:'entry-tab-usage'});});
   click('#collapse',()=>{state.expanded=false;render({focusId:'expand'});});
   click('#settings',()=>rpc('CR_OPEN_SETTINGS').catch(showActionError));
   click('#library',()=>rpc('CR_OPEN_LIBRARY',{id:state.data?.entry?.id}).catch(showActionError));
@@ -182,7 +217,7 @@ function taskCard(task,entry){
 function boundaryCard(data){
   const word=data.result.expression.surface;
   return header('确认表达')+`<div class="card-content">
-    <p class="boundary-status" style="background-color:${markTypes.confirm.background};color:${markTypes.confirm.ink}" role="status">${icon('help')}待确认，尚未收录</p>
+    <p class="boundary-status" role="status">${icon('help')}待确认，尚未收录</p>
     <div class="selection-caption">所选 ${e(data.request.selected)}</div><h1 class="term-title${word.length>18?' is-long':''}" lang="en">${e(word)}</h1>
     <p class="context-meaning">${e(data.result.meaning)}</p><p class="explanation">橙色双线是原选区，虚线是建议补全的范围。请选择要收录的边界。</p>
     <div class="action-row"><button type="button" class="button primary" data-commit="full">收录完整表达</button><button type="button" class="text-button" data-commit="original">保留原选区</button><button type="button" class="text-button" data-task-cancel="${e(data.pendingId)}">取消</button></div>
@@ -213,7 +248,9 @@ function render({preserveScroll=false,focusId}={}){
   if(html===lastMarkup)return;
   const focus=focusId||(preserveScroll?document.activeElement?.id:'');
   const scroll=preserveScroll?root.querySelector('.card-content')?.scrollTop||0:0;
-  rememberDisclosures(root,disclosures);
+  if(renderedLayer===init.activeLayer)rememberDisclosures(root,disclosures);
+  else disclosures.clear();
+  renderedLayer=init.activeLayer;
   lastMarkup=html;root.innerHTML=html;
   restoreDisclosures(root,disclosures);
   bind();
@@ -221,13 +258,13 @@ function render({preserveScroll=false,focusId}={}){
   if(focus)root.querySelector('#'+CSS.escape(focus))?.focus({preventScroll:true});
 }
 
-function applyRead(result,{preserveScroll=true}={}){
+function applyRead(result,{preserveScroll=true,focusId}={}){
   const task=result?.task||null,data=result?.data||task?.data||null;
   if(data?.kind==='boundary'&&state.data?.kind!=='boundary')parentMessage('cr-pin');
   Object.assign(state,{task,data,checking:false,readError:''});
   if(data?.kind==='passage'&&(!task||task.state==='done'))state.expanded=true;
-  render({preserveScroll});
-  if(liveStates.has(task?.state))parentMessage('cr-background');
+  render({preserveScroll,focusId});
+  if(!readingPinned&&liveStates.has(task?.state))parentMessage('cr-background');
 }
 async function refreshCard(){
   if(!init||init.mode==='notice'||state.loading)return;
@@ -239,7 +276,7 @@ async function refreshCard(){
     // context after success, not the context that supplied the backfill.
     const reload=historicalBackfill&&task?.state==='done';
     const result=task&&!reload?{task,data:task.data||(task.state==='done'?null:state.data)}
-      :await rpc('CR_CARD_LOAD',{mode:init.mode,entryId:init.entry?.id,snippetId:init.snippetId,request:init.request});
+      :await rpc('CR_CARD_LOAD',{mode:init.mode,entryId:init.entry?.id,snippetId:init.snippetId,request:init.request,savedOnly:init.savedOnly});
     if(revision!==readRevision)return;
     if(!task||reload){trackedTaskId='';historicalBackfill=false;}
     stopPrefetch();applyRead(result);
@@ -293,6 +330,7 @@ async function regenerate(backfill){
     const receipt=await rpc('CR_REGENERATE',{request,contextId:saved?.id||snippet?.id||''});
     state.expanded=false;
     acceptReceipt(receipt,{historical});
+    readingPinned=false;
     parentMessage('cr-background');
   }catch(error){state.loading=false;showActionError(error);}
   finally{busy=false;}

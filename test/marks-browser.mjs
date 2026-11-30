@@ -4,12 +4,17 @@ import {resolve,join} from 'node:path';
 import http from 'node:http';import assert from 'node:assert/strict';
 import {extensionId} from '../src/shared/extension-id.mjs';
 import {locateOccurrence} from '../src/shared/core.mjs';
+import {markTypes,markPalette} from '../src/shared/marks.mjs';
 const out=resolve('test-results/marks-'+Date.now()),extension=join(out,'extension');await mkdir(out,{recursive:true});await cp('dist',extension,{recursive:true});
 const manifest=JSON.parse(await readFile(join(extension,'manifest.json'),'utf8')),origin='chrome-extension://'+extensionId(manifest.key);
 const report={realBrowser:true,realX:false,realLlm:false,checks:[],screenshots:[],errors:[]},pass=name=>{report.checks.push(name);console.log('PASS '+name);};let calls=0,jackCalls=0;
 const article='<!doctype html><meta charset="utf-8"><title>Reading marks</title><style>body{margin:0;background:#fafafa;color:#242424;font:24px/1.9 Georgia}main{max-width:800px;margin:50px auto;padding:24px}article{margin:24px 0}h1{font-size:36px}a{color:#ed7d00;text-decoration:underline}.hidden{display:none}</style><nav>agnostic</nav><main><article id="first"><h1>A reading note</h1><p>Skills can be honed.</p></article><article><p id="compound">This method is domain-<em>agnostic</em> and works across fields.</p><p id="split">An ag<span>nos</span>tic reader asks questions.</p><p><a id="linked" href="#linked-result">A saved agnostic expression is still a working link.</a></p><p id="excluded"><code>agnostic</code><span contenteditable>agnostic</span><button>agnostic</button></p><p id="hidden" class="hidden">A hidden agnostic expression.</p></article><article><p id="prior"><a id="prior-link" href="#prior-result">prior</a> and prior</p><p id="sentence">An agnostic method can still be useful. An agnostic method can still be useful.</p><p id="boundary">It was fouled <span>up</span> yesterday. Another fouled up event.</p><p id="uncertain">Check jack-alls before possible data loss.</p><div id="multi"><p>Read this first paragraph carefully.</p><p>Then consider this second paragraph.</p></div></article></main>';
 const feed='<!doctype html><meta charset="utf-8"><title>Virtual feed fixture</title><style>body{margin:0;background:#fff;color:#171717;font:22px/1.7 system-ui}main{max-width:650px;margin:auto}article{padding:20px;border-bottom:1px solid #ddd}</style><main><article><div>Unrelated first post.</div></article></main><div id="counter" aria-hidden="true"></div>';
-const server=http.createServer(async(req,res)=>{if(req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});res.end(req.url==='/feed'?feed:article);return;}let body='';for await(const part of req)body+=part;const input=JSON.parse(body),learn=input.text?.format?.type==='json_object',payload=JSON.parse(input.input.slice(input.input.indexOf('{')));calls++;const selected=payload.selected||'',surface=['fouled','up'].includes(selected)?'fouled up':selected,canonical=surface==='fouled up'?'foul up':selected==='jack-alls'?(++jackCalls===1?'jack-all':'jack'):selected;
+const overlapSentence='This change will start rolling out tomorrow.',overlapTail='Also rolling out of control.';
+const layeredArticle=`<!doctype html><html lang="en"><meta charset="utf-8"><title>Release note</title>
+<style>body{margin:0;background:#fafafa;color:#242424;font:24px/1.8 Georgia}main{max-width:800px;margin:64px auto;padding:24px}h1{font-size:36px}</style>
+<main><article><h1>Release note</h1><p id="overlap-text">This change will start rolling <span>out</span> tomorrow. Also <span>rolling</span> out of control.</p></article></main>`;
+const server=http.createServer(async(req,res)=>{if(req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});res.end(req.url==='/feed'?feed:req.url==='/layered'?layeredArticle:article);return;}let body='';for await(const part of req)body+=part;const input=JSON.parse(body),learn=input.text?.format?.type==='json_object',payload=JSON.parse(input.input.slice(input.input.indexOf('{')));calls++;const selected=payload.selected||'',surface=['fouled','up'].includes(selected)?'fouled up':selected,canonical=surface==='fouled up'?'foul up':selected==='jack-alls'?(++jackCalls===1?'jack-all':'jack'):selected;
 const expression={canonical,surface,kind:surface.includes(' ')?'phrase':'word',ipaUK:selected==='agnostic'?'/æɡˈnɒstɪk/':'',ipaUS:selected==='agnostic'?'/æɡˈnɑːstɪk/':'',partOfSpeech:'形容词',baseMeanings:['合成测试释义'],meaning:'合成测试语境义',note:'这是合成服务返回的说明。'};
 const data=learn?{usage:'合成用法',memory:'合成记忆',etymology:'',etymologySource:'',examples:[{english:'The approach is domain-agnostic.',chinese:'该方法不依赖具体领域。'},{english:'The tool is platform-agnostic.',chinese:'这个工具不依赖具体平台。'}]}:{kind:payload.kind,expression:payload.kind==='passage'?{...expression,canonical:'',surface:'',kind:'phrase'}:expression,meaning:'这里是保存的语境解释。',explanation:'结合完整原文理解。',uncertainty:selected==='jack-alls'?'非常规复合表达，所给语境不足以确定含义。':'',candidates:[]};res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: '+JSON.stringify({type:'response.output_text.delta',delta:JSON.stringify(data)})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:1,output_tokens:1}}})+'\n\n');});await new Promise(r=>server.listen(0,'127.0.0.1',r));const site='http://127.0.0.1:'+server.address().port;
 const context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:900},args:['--load-extension='+extension,'--disable-extensions-except='+extension]});
@@ -41,6 +46,176 @@ async function clickFrameControl(page,frame,selector){
  await settleFrame(page,frame);await record('after-scroll-and-settle');await control.click({scroll:'none'});
 }
 const marked=()=>[...CSS.highlights.get('context-reader-known')||[]].map(r=>({text:r.toString(),parent:r.commonAncestorContainer.nodeType===3?r.commonAncestorContainer.parentElement.id:r.commonAncestorContainer.id}));
+const kinds=Object.keys(markTypes);
+const cssRgb=hex=>'rgb('+hex.slice(1).match(/../gu).map(channel=>parseInt(channel,16)).join(', ')+')';
+const luminance=value=>{
+ const [r,g,b]=value.match(/[\d.]+/gu).slice(0,3).map(v=>{v=Number(v)/255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});
+ return .2126*r+.7152*g+.0722*b;
+};
+function assertAA({foreground,background},label){
+ const [high,low]=[luminance(foreground),luminance(background)].sort((a,b)=>b-a);
+ assert.ok((high+.05)/(low+.05)>=4.5,`${label} fails AA: ${foreground} on ${background}`);
+}
+async function pagePalette(page,dark){
+ const expected=cssRgb(markPalette('known',dark).background);
+ await page.waitForFunction(value=>getComputedStyle(document.body,'::highlight(context-reader-known)').backgroundColor===value,expected);
+ const styles=await page.evaluate(kinds=>Object.fromEntries(kinds.map(kind=>{
+  const s=getComputedStyle(document.body,`::highlight(context-reader-${kind})`);
+  return [kind,{foreground:s.color,background:s.backgroundColor}];
+ })),kinds);
+ for(const [kind,style] of Object.entries(styles))assertAA(style,`${dark?'dark':'light'} page ${kind}`);
+ assert.notEqual(styles.known.background,styles.phrase.background);
+ return styles;
+}
+async function verifyLayeredReading(library){
+ const source={url:site+'/layered',title:'Release note'},text=overlapSentence+' '+overlapTail;
+ await rpc(library,'CR_IMPORT',{version:1,entries:[
+  {canonical:'roll out',aliases:['rolling out'],kind:'phrase',baseMeanings:['推出']},
+  {canonical:'out',kind:'word',baseMeanings:['向外']},
+  {canonical:'out of',kind:'phrase',baseMeanings:['超出']},
+ ],contexts:[],snippets:[{hash:'layered-fixture',text:overlapSentence,context:text,sentence:overlapSentence,before:'',after:overlapTail,meaning:'这项改动将于明天开始推出。',source}]});
+ const page=await context.newPage();
+ await page.setViewportSize({width:1000,height:750});
+ await page.goto(source.url);
+ await page.waitForFunction(()=>CSS.highlights.get('context-reader-overlap')?.size===2&&CSS.highlights.get('context-reader-passage')?.size===1);
+ const painted=await page.evaluate(kinds=>Object.fromEntries(kinds.map(kind=>{
+  const highlight=CSS.highlights.get('context-reader-'+kind);
+  return [kind,{priority:highlight.priority,texts:[...highlight].map(range=>range.toString())}];
+ })),kinds);
+ assert.deepEqual(kinds.map(kind=>painted[kind].priority),[0,1,2,3,4,5,6,6]);
+ assert.deepEqual(painted.overlap.texts,['out','out']);
+ assert.deepEqual(painted.phrase.texts,['rolling out','rolling out','out of']);
+ assert.deepEqual(painted.known.texts,['rolling out','out','rolling out','out of','out']);
+ assert.deepEqual(painted.passage.texts,[overlapSentence]);
+ pass('eight paint priorities preserve both lexical registries and merge only the exact two lexical overlap intersections');
+
+ const callsBefore=calls;
+ async function point(needle,occurrence=0,edge=false){
+  return page.locator('#overlap-text').evaluate((el,{needle,occurrence,edge})=>{
+   const full=el.textContent;let at=-1;
+   for(let i=0;i<=occurrence;i++)at=full.indexOf(needle,at+1);
+   const r=document.createRange(),walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+   let offset=0,node;
+   while(node=walker.nextNode()){
+    const end=offset+node.length;
+    if(at>=offset&&at<end){r.setStart(node,at-offset);r.setEnd(node,at-offset+needle.length);break;}
+    offset=end;
+   }
+   const rect=r.getClientRects()[0];
+   return {x:rect.x+rect.width/2,y:edge?rect.bottom-2:rect.y+rect.height/2};
+  },{needle,occurrence,edge});
+ }
+ async function hover(needle,occurrence=0){
+  const {x,y}=await point(needle,occurrence);
+  await page.mouse.move(x,y);
+  const frame=await waitCardFrame(page);await frame.locator('#close').waitFor();
+  return frame;
+ }
+ async function close(frame){
+  await settleFrame(page,frame);
+  await frame.locator('#close').click({scroll:'none'});
+  await page.locator('#context-reader-host').waitFor({state:'detached'});await page.mouse.move(2,2);
+ }
+ const pills=frame=>frame.locator('.layer-pill');
+ const labels=frame=>pills(frame).evaluateAll(nodes=>nodes.map(p=>[p.querySelector('.layer-kind').textContent,p.querySelector('.layer-label').textContent]));
+ const shot=async frame=>{
+  await settleFrame(page,frame);
+  const theme=await frame.locator('html').getAttribute('data-theme'),name=`layered-overlap-${theme}.png`;
+  await page.screenshot({path:join(out,name)});report.screenshots.push(name);
+ };
+ await library.evaluate(()=>chrome.storage.local.set({appearance:'light'}));
+ let frame=await hover('out');
+ await frame.getByRole('heading',{name:'out',exact:true}).waitFor();
+ assert.deepEqual((await labels(frame)).slice(0,2),[['单词','out'],['短语','roll out']]);
+ const [passageBadge,passageLabel]=(await labels(frame))[2];
+ assert.equal(passageBadge,'句段');assert.ok(overlapSentence.startsWith(passageLabel.replace(/…$/u,'')));
+ assert.equal(await frame.locator('.card-header + .layer-switcher + .card-content').count(),1);
+ await shot(frame);
+ const frameUrl=frame.url();
+ await pills(frame).nth(1).click();
+ await frame.getByRole('heading',{name:'roll out',exact:true}).waitFor();
+ assert.equal(await pills(frame).nth(1).getAttribute('aria-pressed'),'true');
+ assert.equal(await frame.evaluate(()=>document.activeElement.dataset.layer),'1');
+ await pills(frame).nth(2).click();
+ await frame.getByRole('heading',{name:'这段在说什么'}).waitFor();
+ assert.equal(await frame.locator('blockquote').innerText(),overlapSentence);
+ assert.equal(await pills(frame).nth(2).getAttribute('aria-pressed'),'true');
+ assert.equal(frame.url(),frameUrl);
+ assert.equal(calls,callsBefore);
+ await page.mouse.move(2,2);await page.waitForTimeout(240);
+ assert.equal(await page.locator('#context-reader-host').count(),1,'switching layers pins the original iframe');
+ await close(frame);
+ pass('out opens first; phrase and passage switches reuse the iframe, keep focus, and make zero model requests');
+
+ await page.setViewportSize({width:1000,height:650});
+ frame=await hover('rolling');
+ await frame.getByRole('heading',{name:'roll out',exact:true}).waitFor();
+ assert.deepEqual(await labels(frame),[['短语','roll out'],['单词','out'],[passageBadge,passageLabel]]);
+ // Briefly cross the nested word en route to the card; the neighbor should not take over.
+ await settleFrame(page,frame);
+ const cross=await point('out',0,true),host=await page.locator('#context-reader-host').boundingBox();
+ assert.ok(host.y>cross.y&&host.y+host.height<=650,'the tall card fits below the anchor instead of covering the overlap');
+ await page.mouse.move(cross.x,cross.y);await page.waitForTimeout(110);
+ assert.equal(frame.isDetached(),false);
+ await page.mouse.move(host.x+host.width/2,host.y+16);
+ await page.waitForTimeout(100);
+ assert.equal(frame.isDetached(),false,'entering the iframe cancels the pending hover switch');
+ await frame.getByRole('heading',{name:'roll out',exact:true}).waitFor();
+ await close(frame);
+ frame=await hover('rolling');
+ await frame.getByRole('heading',{name:'roll out',exact:true}).waitFor();
+ const replaced=page.waitForEvent('framenavigated',{predicate:f=>isCardFrame(f)&&f!==frame});
+ const wordPoint=await point('out');await page.mouse.move(wordPoint.x,wordPoint.y);
+ await replaced;
+ frame=await waitCardFrame(page);await frame.getByRole('heading',{name:'out',exact:true}).waitFor();
+ assert.equal(await pills(frame).first().getAttribute('aria-pressed'),'true');
+ await close(frame);
+ frame=await hover('change');
+ await frame.getByRole('heading',{name:'这段在说什么'}).waitFor();
+ assert.equal(await pills(frame).count(),0,'a passage alone does not search for unrelated lexical marks');
+ await close(frame);
+ pass('hovering rolling exposes its out companion, a direct out hit becomes active, and the pointer corridor preserves the card on approach');
+
+ await page.setViewportSize({width:1000,height:750});
+ // Change only the reading surface while the browser prefers light and body is still light.
+ await page.emulateMedia({colorScheme:'light'});
+ await page.locator('main').evaluate(el=>el.style.backgroundColor='color(srgb .063 .067 .071 / .8)');
+ await pagePalette(page,true);
+ await page.locator('main').evaluate(el=>el.style.backgroundColor='color(srgb .063 .067 .071 / .19)');
+ await pagePalette(page,false);
+ await page.locator('main').evaluate(el=>el.style.backgroundColor='color(srgb .063 .067 .071 / .8)');
+ await pagePalette(page,true);
+ await page.evaluate(()=>{
+  window.originalHighlightStyles=document.querySelector('style[data-context-reader="highlights"]').firstChild;
+  document.body.style.cssText='background:#101112;color:#ecebea';
+  document.querySelector('main').style.backgroundColor='transparent';
+ });
+ await library.evaluate(()=>chrome.storage.local.set({appearance:'dark'}));
+ frame=await hover('out',1);
+ await frame.locator('html.dark').waitFor();
+ await frame.getByRole('heading',{name:'out',exact:true}).waitFor();
+ assert.deepEqual(await labels(frame),[['单词','out'],['短语','out of'],['短语','roll out']]);
+ await shot(frame);
+ assert.equal(await page.evaluate(()=>document.querySelector('style[data-context-reader="highlights"]').firstChild===window.originalHighlightStyles),true,
+  'an appearance change or same-polarity rescan must not rewrite highlight styles');
+ await close(frame);
+ frame=await hover('rolling',1);
+ await frame.getByRole('heading',{name:'roll out',exact:true}).waitFor();
+ assert.deepEqual(await labels(frame),[['短语','roll out'],['单词','out'],['短语','out of']]);
+ await close(frame);
+ await page.evaluate(()=>{document.body.style.backgroundColor='transparent';document.documentElement.style.backgroundColor='transparent';});
+ await pagePalette(page,true);
+ await page.evaluate(()=>document.body.style.color='#242424');
+ await pagePalette(page,false);
+ // An ink format the luminance parser cannot read leaves the OS as the fallback.
+ await page.evaluate(()=>document.body.style.color='oklch(25% 0 0)');
+ await page.emulateMedia({colorScheme:'dark'});
+ await pagePalette(page,true);
+ assert.equal(calls,callsBefore);
+ pass('crossing phrases join the second stack, and real surface, transparent ink, and system fallback drive the page palette independently');
+ await library.evaluate(()=>chrome.storage.local.set({appearance:'light'}));
+ await page.close();
+}
 async function verifyXReading(library){
  const status='https://x.com/alice/status/1234567890',home='https://x.com/home';
  const second='The sinuous coastline made the final leg memorable.';
@@ -49,7 +224,7 @@ async function verifyXReading(library){
  const post=(id,text,url)=>`<article data-testid="tweet"><div data-testid="User-Name">agnostic <a href="${url}"><time>2h</time></a></div><div data-testid="tweetText"><span id="${id}">${text}</span><span data-testid="tweet-text-show-more-link"> Show more agnostic</span></div><div data-testid="like">agnostic likes</div></article>`;
  const preview=post('x-text',original,status+'?utm_source=timeline');
  const detail=`<article data-testid="tweet"><header>Different author layout</header><section><div data-testid="tweetText"><span id="x-text">${original}</span></div></section><time>10:30 AM</time><div data-testid="retweet">agnostic</div></article>`;
- await context.route('https://x.com/**',route=>route.fulfill({status:200,contentType:'text/html;charset=utf-8',body:`<!doctype html><meta charset="utf-8"><title>X reading fixture</title><style>body{margin:0;min-height:1200px;font:22px/1.6 Georgia;color:#e2e2e2;background:#101112}main{max-width:800px;margin:50px auto}article{padding:20px 0}a{color:inherit} [data-testid="User-Name"],[data-testid="like"],[data-testid="retweet"]{font-size:14px}</style><main>${preview}</main>`}));
+ await context.route('https://x.com/**',route=>route.fulfill({status:200,contentType:'text/html;charset=utf-8',body:`<!doctype html><meta charset="utf-8"><title>X reading fixture</title><style>body{margin:0;min-height:1200px;font:22px/1.6 Georgia;color:#e2e2e2;background:#101112}main{max-width:800px;margin:50px auto}article{padding:20px 0}a{color:inherit} [data-testid="User-Name"],[data-testid="like"],[data-testid="retweet"]{font-size:14px}</style><main>${preview}</main><div data-testid="sidebarColumn"><p id="x-sidebar">What's happening: agnostic</p></div>`}));
  const x=await context.newPage();
  await x.emulateMedia({colorScheme:'dark'});await library.evaluate(()=>chrome.storage.local.set({appearance:'system'}));
  await x.addInitScript(extensionOrigin=>{
@@ -70,7 +245,7 @@ async function verifyXReading(library){
     first.disconnect();
    });
    first.observe(document,{subtree:true,childList:true});
-   window.addEventListener('message',event=>{const data=event.data;if(event.source===parent&&event.isTrusted&&data?.nonce===location.hash.slice(1)&&['cr-init','cr-data'].includes(data.type))cardMessages.push(data);});
+   window.addEventListener('message',event=>{const data=event.data;if(event.source===parent&&event.isTrusted&&data?.nonce===location.hash.slice(1)&&['cr-init','cr-layer','cr-data'].includes(data.type))cardMessages.push(data);});
   }else if(location.hostname==='x.com'){
    window.hoverTiming={};const now=()=>performance.timeOrigin+performance.now();
    document.addEventListener('pointermove',event=>{if(event.isTrusted)hoverTiming.pointerAt=now();},true);
@@ -145,7 +320,7 @@ async function verifyXReading(library){
  }
  assert.ok(saved);assert.equal(saved.sentence,second);assert.equal(saved.context,original);assert.equal(saved.source.url,status);
  await x.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].map(r=>r.toString()).join()==='sinuous');
- await closeX(frame);pass('X preview saves the canonical status and isolates the selected second sentence and tweet body from chrome');
+ await closeX(frame);pass('X preview saves the canonical status and second sentence, excluding chrome and the right sidebar from reading');
 
  frame=await select(passage);
  assert.equal((await init(frame)).payload.request.kind,'passage','seven words without punctuation are a passage');
@@ -254,8 +429,28 @@ async function verifyXReading(library){
  const beforeConfirmHover=calls;
  for(let i=0;i<2;i++){frame=await hover('fouled','x-task');await frame.locator('.boundary-status').waitFor();await closeX(frame);}
  assert.equal((await reads()).filter(r=>r.type==='CR_CARD_LOAD'&&r.payload.request.source.url===taskSource).length,2,'a confirmation task is never cached');
+ await rpc(library,'CR_IMPORT',{version:1,entries:[{canonical:'fouled',kind:'word',baseMeanings:['弄脏']}],contexts:[],snippets:[]});
+ await x.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')].some(r=>r.toString()==='fouled'));
+ frame=await hover('fouled','x-task');await frame.locator('.boundary-status').waitFor();
+ const taskPill=frame.getByRole('button',{name:'待确认 fouled',exact:true}),savedPill=frame.getByRole('button',{name:'单词 fouled',exact:true});
+ assert.equal(await taskPill.getAttribute('aria-pressed'),'true');
+ await inspect(()=>readProbe.hold());
+ await savedPill.click();
+ await savedPill.and(frame.locator('[aria-pressed="true"]')).waitFor();
+ const wordIndex=Number(await savedPill.getAttribute('data-layer'));
+ await taskPill.click();
+ await frame.locator('.boundary-status').waitFor();
+ await inspect(()=>readProbe.resume());
+ await inspect(async()=>{for(let i=0;i<60;i++){if(readProbe.records.some(r=>r.type==='CR_CARD_LOAD'&&r.payload.savedOnly&&r.payload.request.selected==='fouled'&&r.settled))return;await new Promise(requestAnimationFrame);}throw new Error('The held layer read did not settle');});
+ await frame.evaluate(()=>new Promise(requestAnimationFrame));
+ assert.equal(await frame.evaluate(index=>cardMessages.some(m=>m.type==='cr-data'&&m.layerIndex===index),wordIndex),false,'the prior layer cannot post stale data into the task layer');
+ await savedPill.click();
+ await frame.locator('.context-status').filter({hasText:'这处用法尚未解释'}).waitFor();
+ assert.equal(await frame.locator('.term-title').innerText(),'fouled');
+ assert.equal(await frame.evaluate(index=>cardMessages.findLast(m=>m.type==='cr-layer'&&m.index===index).prefetched?.data?.entry?.canonical,wordIndex),'fouled');
+ await closeX(frame);
  assert.equal(calls,beforeConfirmHover);await rpc(library,'CR_TASK_CANCEL',{id:task.id});
- pass('an X feed row restores its cross-URL confirmation task and reports the right anchor without caching or inference on hover');
+ pass('an X feed row restores its uncached confirmation; its saved-word layer reads separately, caches, and drops stale responses without inference');
  await cdp.detach();
 }
 try{
@@ -271,14 +466,33 @@ try{
  await settleFrame(page,frame);await frame.locator('#close').click();await page.mouse.move(2,2);await page.evaluate(()=>getSelection().removeAllRanges());await page.waitForSelector('#context-reader-host',{state:'detached'});
  const words=await page.evaluate(marked);assert.equal(words.length,5);assert.ok(words.some(r=>r.parent==='split'));assert.ok(words.some(r=>r.parent==='linked'));assert.equal(words.some(r=>r.parent==='excluded'),false);pass('all article blocks, inline-split words and reading links mark; navigation, code and editors remain excluded');
  await page.locator('#linked').click();assert.ok(page.url().endsWith('#linked-result'));await page.locator('#hidden').evaluate(el=>el.classList.remove('hidden'));await page.waitForFunction(()=>CSS.highlights.get('context-reader-known').size===6);pass('link navigation and CSS-only visibility changes retain marking behavior');
- for(const dark of [false,true]){await page.evaluate(dark=>{document.body.style.background=dark?'#101112':'#fafafa';document.body.style.color=dark?'#efefef':'#242424';},dark);await page.emulateMedia({colorScheme:dark?'dark':'light'});await library.evaluate(appearance=>chrome.storage.local.set({appearance}),dark?'light':'dark');for(const width of [1280,390]){await page.setViewportSize({width,height:900});await page.screenshot({path:join(out,`marks-${dark?'dark':'light'}-${width}.png`),fullPage:true});report.screenshots.push(`marks-${dark?'dark':'light'}-${width}.png`);}}
- const colors=await page.locator('#compound em').evaluate(el=>{const s=getComputedStyle(el,'::highlight(context-reader-known)');return {foreground:s.color,background:s.backgroundColor};});
- const luminance=value=>{const rgb=value.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;};const l=[luminance(colors.foreground),luminance(colors.background)].sort((a,b)=>b-a);assert.ok((l[0]+.05)/(l[1]+.05)>=4.5);pass('opaque gold marker and dark ink keep readable contrast on light/dark pages and narrow screens');
+ const pageBackgrounds=[];
+ for(const dark of [false,true]){
+  await page.evaluate(dark=>{document.body.style.background=dark?'#101112':'#fafafa';document.body.style.color=dark?'#efefef':'#242424';},dark);
+  await page.emulateMedia({colorScheme:dark?'light':'dark'});
+  await library.evaluate(appearance=>chrome.storage.local.set({appearance}),dark?'light':'dark');
+  pageBackgrounds.push((await pagePalette(page,dark)).known.background);
+  for(const width of [1280,390]){
+   const name=`marks-${dark?'dark':'light'}-${width}.png`;
+   await page.setViewportSize({width,height:900});
+   await page.screenshot({path:join(out,name),fullPage:true});report.screenshots.push(name);
+  }
+ }
+ assert.notEqual(...pageBackgrounds);
+ pass('all eight rendered page styles meet 4.5:1 in both palettes, even opposite to the browser and extension themes');
+ await page.route(site+'/plain',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Plain reading fixture</title><body style="color:#242424"><p id="plain-word">An agnostic reader asks questions.</p>'}));
+ await page.emulateMedia({colorScheme:'dark'});
+ await page.goto(site+'/plain');
+ await page.waitForFunction(()=>CSS.highlights.get('context-reader-known')?.size===1);
+ const plainBackground=await page.locator('#plain-word').evaluate(el=>getComputedStyle(el,'::highlight(context-reader-known)').backgroundColor);
+ assert.equal(plainBackground,cssRgb(markPalette('known',false).background),'a transparent page with dark text uses the light highlight palette under dark OS');
+ pass('plain reading pages with dark text use light-page highlights under dark OS');
  const stream=await context.newPage();await stream.goto(site+'/feed');await stream.evaluate(()=>{window.churn=setInterval(()=>document.querySelector('#counter').textContent=String(Date.now()),25);setTimeout(()=>{const row=document.createElement('article');row.innerHTML='<div id="tweet">A domain-<span>agnostic</span> post in the second row.</div>';document.querySelector('main').append(row);},50);});
  await stream.waitForFunction(()=>CSS.highlights.get('context-reader-known')?.size===1,null,{timeout:1600});assert.equal(await stream.evaluate(()=>typeof window.churn),'number');await stream.evaluate(()=>clearInterval(window.churn));pass('a later virtualized feed row marks during continuous DOM updates instead of waiting for an idle gap');
  await stream.evaluate(()=>{document.querySelector('main').outerHTML='<main><article><div>No saved word.</div></article><article><div id="recycled">An agnostic post after client-side navigation.</div></article></main>';history.pushState({},'', '/feed/later');});await stream.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.startContainer.parentElement.id==='recycled'));
  const point=await stream.evaluate(()=>{const r=[...CSS.highlights.get('context-reader-known')][0].getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});await stream.mouse.move(point.x,point.y);const hover=await waitCardFrame(stream);await hover.locator('.term-title').filter({hasText:'agnostic'}).waitFor();assert.equal(calls,2);pass('recycled feed DOM and client-side navigation preserve hover lookup with no extra inference');
  await stream.evaluate(()=>{document.querySelector('main').setAttribute('aria-hidden','true');const dialog=document.createElement('div');dialog.setAttribute('role','dialog');dialog.innerHTML='<article><div id="dialog-post">An agnostic post in an overlay outside main.</div></article>';document.body.append(dialog);});await stream.waitForFunction(()=>{const ranges=[...CSS.highlights.get('context-reader-known')||[]];return ranges.length===1&&ranges[0].startContainer.parentElement.id==='dialog-post';});pass('visible overlay posts outside main mark while hidden background posts are excluded');
+ await verifyLayeredReading(library);
  const detail=await context.newPage();await detail.goto(site+'/hierarchy');
  const cardFor=async()=>{const frame=await waitCardFrame(detail);await frame.locator('#close').waitFor({state:'attached'});await settleFrame(detail,frame);return frame;};
  const closeCard=async()=>{const frame=detail.frames().find(isCardFrame);if(frame){await settleFrame(detail,frame);await frame.locator('#close').click();await detail.locator('#context-reader-host').waitFor({state:'detached'});}await detail.mouse.move(1,1);await detail.evaluate(()=>getSelection().removeAllRanges());};
@@ -287,7 +501,7 @@ try{
  await detail.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.startContainer.parentElement.id==='prior-link'));
  const originalLink=await detail.locator('#prior-link').getAttribute('href');await detail.locator('#prior-link').focus();await detail.keyboard.press('Enter');assert.ok(detail.url().endsWith('#prior-result'));assert.equal(await detail.locator('#prior-link').getAttribute('href'),originalLink);pass('orange hyperlink text receives the same saved marker while keyboard navigation keeps the original link');
  const sentence='An agnostic method can still be useful.';let card=await select('sentence',sentence);await card.locator('#run').click();await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===1);
- assert.equal(await detail.evaluate(()=>[...CSS.highlights.get('context-reader-passage')][0].toString()),sentence);assert.equal((await rpc(library,'CR_SNAPSHOT')).snippets.length,1);pass('quick sentence explanations mark the exact selected occurrence, not the identical sentence later in the paragraph');
+ assert.equal(await detail.evaluate(()=>[...CSS.highlights.get('context-reader-passage')][0].toString()),sentence);assert.equal((await rpc(library,'CR_SNAPSHOT')).snippets.filter(s=>s.source.url===site+'/hierarchy').length,1);pass('quick sentence explanations mark the exact selected occurrence, not the identical sentence later in the paragraph');
  await closeCard();const beforeHover=calls;await rpc(library,'CR_SAVE_SETTINGS',{mode:'api',baseUrl:site+'/v1',model:'another-fixture',protocol:'responses',rememberKey:true});await detail.reload();await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===1);
  const hoverRange=async(name,substring)=>{await closeCard();const point=await detail.evaluate(({name,substring})=>{const source=[...CSS.highlights.get(name)].find(r=>r.toString().includes(substring)),r=source.cloneRange();if(substring){const walker=document.createTreeWalker(source.commonAncestorContainer.nodeType===3?source.commonAncestorContainer.parentElement:source.commonAncestorContainer,NodeFilter.SHOW_TEXT);let n;while(n=walker.nextNode()){const at=n.textContent.indexOf(substring);if(at>=0){r.setStart(n,at);r.setEnd(n,at+substring.length);break;}}}const rect=r.getClientRects()[0];return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};},{name,substring});await detail.mouse.move(point.x,point.y);return cardFor();};
  card=await hoverRange('context-reader-passage','useful');await card.getByRole('heading',{name:'这段在说什么'}).waitFor();await closeCard();card=await hoverRange('context-reader-known','agnostic');await card.locator('.term-title').filter({hasText:'agnostic'}).waitFor();assert.equal(calls,beforeHover);pass('saved sentence hover survives reload and a model change; an overlapping word opens its own entry without inference');
@@ -300,11 +514,23 @@ try{
  await detail.evaluate(()=>{const p=document.createElement('p');p.id='long-repeat';p.textContent='FIRST needle early. '+('ordinary filler '.repeat(300))+'UNIQUE second needle near the end.';document.querySelector('article').append(p);});await detail.evaluate(()=>{const p=document.querySelector('#long-repeat'),n=p.firstChild,at=n.textContent.lastIndexOf('needle'),r=document.createRange();r.setStart(n,at);r.setEnd(n,at+6);getSelection().removeAllRanges();getSelection().addRange(r);scrollBy(0,r.getBoundingClientRect().top-innerHeight/2);p.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));});card=await cardFor();await clickFrameControl(detail,card,'#run');let longTask;for(let i=0;i<200;i++){const task=(await rpc(library,'CR_TASK_LIST')).find(t=>t.selected==='needle');if(task){longTask=await rpc(library,'CR_TASK_GET',{id:task.id});break;}await detail.waitForTimeout(20);}assert.ok(longTask);const longText=await detail.locator('#long-repeat').innerText();assert.equal(locateOccurrence(longText,longTask.request)?.start,longText.lastIndexOf('needle'));assert.ok(longTask.request.context.includes('UNIQUE second needle'));assert.ok(longTask.request.sentence.includes('UNIQUE second needle'));assert.equal(longTask.request.context.includes('FIRST needle'),false);await closeCard();await detail.locator('#long-repeat').evaluate(el=>el.remove());pass('a repeated selection in a long block uses the actual occurrence for both its model context and anchor');
  for(const dark of [false,true])for(const width of [1280,390]){await detail.setViewportSize({width,height:1000});await detail.emulateMedia({colorScheme:dark?'dark':'light'});await detail.evaluate(dark=>{document.body.style.background=dark?'#101112':'#fafafa';document.body.style.color=dark?'#efefef':'#242424';},dark);await detail.screenshot({path:join(out,`hierarchy-${dark?'dark':'light'}-${width}.png`),fullPage:true});report.screenshots.push(`hierarchy-${dark?'dark':'light'}-${width}.png`);}
  await verifyXReading(library);
- const popup=await context.newPage();await popup.goto(origin+'/popup.html');await popup.locator('.mark-legend summary').click();assert.equal(await popup.locator('.mark-legend dd').count(),7);
- const samples=await popup.locator('.mark-legend dt span').evaluateAll(nodes=>nodes.map(node=>{const style=getComputedStyle(node);return {text:node.textContent,foreground:style.color,background:style.backgroundColor};}));
- for(const {text,foreground,background} of samples){const values=[luminance(foreground),luminance(background)].sort((a,b)=>b-a);assert.ok((values[0]+.05)/(values[1]+.05)>=4.5,text+' meets AA');}
- pass('all seven rendered marker styles retain at least 4.5:1 text contrast');
- await popup.screenshot({path:join(out,'marker-legend.png')});report.screenshots.push('marker-legend.png');
+ await library.evaluate(()=>chrome.storage.local.set({appearance:'light'}));
+ const popup=await context.newPage();await popup.goto(origin+'/popup.html');await popup.locator('.mark-legend summary').click();
+ const swatches=popup.locator('.mark-legend dt span');
+ for(const theme of ['light','dark']){
+  if(theme==='dark')await popup.locator('[data-theme-toggle]').click();
+  await popup.locator('html.'+theme).waitFor();
+  assert.equal(await popup.locator('.mark-legend[open] dd').count(),8);
+  const samples=await swatches.evaluateAll(nodes=>nodes.map(node=>{
+   const style=getComputedStyle(node);return {kind:node.dataset.markKind,foreground:style.color,background:style.backgroundColor};
+  }));
+  for(const sample of samples){
+   assert.equal(sample.background,cssRgb(markPalette(sample.kind,theme==='dark').background));
+   assertAA(sample,theme+' toolbar '+sample.kind);
+  }
+  const name=`marker-legend-${theme}.png`;await popup.screenshot({path:join(out,name)});report.screenshots.push(name);
+ }
+ pass('all eight toolbar swatches update in place and meet 4.5:1 after toggling from light to dark');
  assert.deepEqual(report.errors,[]);report.modelRequests=calls;report.passed=true;
 }catch(error){report.passed=false;report.failure=error.stack;const ui=context.pages().find(p=>p.url().startsWith(origin));if(ui)report.library=await rpc(ui,'CR_SNAPSHOT').catch(()=>null);report.pages=await Promise.all(context.pages().filter(p=>p.url().startsWith(site)).map(async p=>({url:p.url(),marks:await p.evaluate(()=>[...CSS.highlights].map(([key,h])=>[key,[...h].map(r=>r.toString())])).catch(()=>null)})));console.error(error.stack);await context.pages().at(-1)?.screenshot({path:join(out,'failure.png')}).catch(()=>{});process.exitCode=1;}
 finally{await writeFile(join(out,'report.json'),JSON.stringify(report,null,2));await context.close();await new Promise(r=>server.close(r));console.log('REPORT '+out);}

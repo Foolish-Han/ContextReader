@@ -11,7 +11,7 @@ const X_OUTSIDE = [
   '[data-testid="User-Name"]', '[data-testid="app-text-transition-container"]', '[data-testid="reply"]',
   '[data-testid="retweet"]', '[data-testid="like"]', '[data-testid="bookmark"]', '[data-testid="caret"]',
   '[data-testid="SideNav_AccountSwitcher_Button"]', '[role="tablist"]', '[data-testid="tweet-text-show-more-link"]',
-  TWEET + ' time'
+  '[data-testid="sidebarColumn"]', TWEET + ' time'
 ].join(',');
 const STATUS_PATH = /^\/([a-z0-9_]+)\/status\/(\d+)\/?$/iu;
 const STATUS_SOURCE = /^https:\/\/x\.com\/([a-z0-9_]+)\/status\/(\d+)$/u;
