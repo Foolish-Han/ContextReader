@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="语境 Context Reader 是一款本机优先的英文阅读 Chrome 扩展，帮助你在原文中理解词句、查看英美音标与逐词拆解，并保留个人语境库与可选 Google Drive 同步。">
+  <title>语境 Context Reader — 在原文中理解英文的 Chrome 扩展</title>
+  <link rel="icon" href="icon.png" type="image/png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./">
+        <img src="icon.png" alt="语境 Context Reader 图标" width="30" height="30">
+        <span>语境</span>
+        <span class="brand-en" lang="en">Context Reader</span>
+      </a>
+      <nav class="site-nav" aria-label="站点导航">
+        <a href="./" aria-current="page">产品主页</a>
+        <a href="privacy.html">隐私政策</a>
+        <a href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">Chrome 商店</a>
+        <a href="https://github.com/Foolish-Han/ContextReader">GitHub</a>
+        <a href="#english">English</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="hero-kicker">Chrome 英文阅读扩展 v{{VERSION}}</p>
+          <h1>在原文里，<br>理解英文。</h1>
+          <p class="hero-lead">遇到不熟悉的单词、短语或长句，划选后在原处获得贴合当前语境的中文解释。把有用的表达、英美音标和历史语境留在自己的知识库里，继续读下去。</p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">安装 Chrome 扩展</a>
+            <a class="btn btn-secondary" href="https://github.com/Foolish-Han/ContextReader/releases/latest">GitHub 手动安装包</a>
+          </div>
+          <p class="hero-note">免费开源（自有代码 MIT 许可），支持自定义 API Key 与 ChatGPT 订阅连接，可选 Google Drive 私有同步。</p>
+          <div class="specimen" aria-label="原文标记示例">
+            <p class="specimen-text" lang="en">Many troubleshooting habits are learned <span class="mark-word">tacitly</span> as teams <span class="mark-phrase">roll out</span> new systems in production.</p>
+            <p class="specimen-ipa">英 /ˈtæs.ɪt.li/  美 /ˈtæs.ɪt.li/  单词金黄实线，短语靛蓝双线，重叠处同卡切换</p>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <figure class="frame frame-card">
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="assets/reading-expanded-dark.png">
+              <img src="assets/reading-expanded-light.png" alt="语境 Context Reader v{{VERSION}} 在英文文章中的阅读解释卡片，展示单词 tacitly 的英美音标、常用释义、此处含义和用法说明" width="479" height="820" fetchpriority="high">
+            </picture>
+            <figcaption>阅读注释卡片：常用释义与此处含义分层展示，不打断原文章阅读。</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="capabilities-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="capabilities-heading">围绕真实阅读流程设计</h2>
+          <p>只在你主动划选并请求解释时调用所选模型；日常打开页面匹配、悬停回看、切换叠层与翻阅历史均读取本机资料，不额外消耗模型额度。</p>
+        </div>
+        <div class="pillars">
+          <div class="pillar">
+            <h3>区分查词、句段与整句</h3>
+            <p>单词、专名、短语与复合词统一提供独立的英式、美式 IPA 音标、自然语音播放与多词逐词拆解；划选段落时可按原范围解析或扩至所在整句，并逐项收录其中的候选表达。</p>
+          </div>
+          <div class="pillar">
+            <h3>分层标记与站点适配</h3>
+            <p>八种标记随网页底色自动切换浅深配色。单词金黄实线、短语与复合词靛蓝双线、重叠处叠加显示并支持卡片内切换。适配普通英文网页、X（Twitter）以及微信读书网页版。</p>
+          </div>
+          <div class="pillar">
+            <h3>异步队列与个人知识库</h3>
+            <p>已提交的解释任务在关闭卡片或标签页后继续在后台完成。知识库支持搜索、类型与待补音标筛选、人工修订释义与音标、单条历史语境删除，以及本地备份导出与导入。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="preview-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="preview-heading">界面预览</h2>
+          <p>截图来自 v{{VERSION}} 版本，示例内容使用测试原文与模拟服务，不包含真实用户数据。</p>
+        </div>
+        <div class="gallery-grid">
+          <figure class="frame">
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="assets/library-dark.png">
+              <img src="assets/library-light.png" alt="语境 Context Reader 知识库界面，左侧为表达列表，右侧展示完整笔记、英美音标、用法与例句" width="1440" height="1000" loading="lazy">
+            </picture>
+            <figcaption>知识库：搜索、筛选与人工修订表达笔记，左侧可查看或管理 Google Drive 同步状态。</figcaption>
+          </figure>
+          <div class="gallery-stack">
+            <figure class="frame">
+              <img src="assets/toolbar-popup-light.png" alt="扩展工具栏弹窗，显示当前网站启用开关、本页识别数、暂隐标记按钮与八种标记图例" width="360" height="712" loading="lazy">
+              <figcaption>工具栏弹窗：实时查看本页识别数与标记图例，按需暂隐本页标记或按网站停用。</figcaption>
+            </figure>
+          </div>
+        </div>
+        <div class="gallery-sub">
+          <figure class="frame">
+            <img src="assets/reading-passage.png" alt="句段解析卡片，展示整句中文解释与可逐项收录的候选表达" width="478" height="820" loading="lazy">
+            <figcaption>句段解析：解释所选句段或整句，并列出值得单独收录的关键词组。</figcaption>
+          </figure>
+          <figure class="frame">
+            <img src="assets/library-breakdown-light.png" alt="知识库中的多词表达逐词拆解面板，显示各词音标、词性与作用" width="1440" height="1000" loading="lazy">
+            <figcaption>多词拆解：为短语和复合词提供逐词音标、词性与语境作用说明。</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="data-heading">
+      <div class="wrap">
+        <div class="data-panel">
+          <h2 id="data-heading">数据归属与可选 Google Drive 同步</h2>
+          <p>语境 Context Reader 采用本机优先架构，没有开发者运营的云端服务器，也不会收集、出售或向第三方广告方传输你的阅读记录。</p>
+          <p>如果你在扩展设置中主动连接 Google Drive，扩展仅申请 <code>https://www.googleapis.com/auth/drive.appdata</code> 权限，只用于在你的 Google 账号专属隐藏应用数据目录（<code>appDataFolder</code>）中同步你自己保存的表达、语境历史和句段笔记，不会访问你 Google Drive 中的任何其他文件。API Key、ChatGPT 登录凭据、站点开关与外观设置不参与同步。</p>
+          <p class="muted-note">模型连接支持你自行配置的 API Key，或通过浏览器内 OAuth 连接符合要求的 ChatGPT 订阅账号（内含的 ChatGPT 登录组件保留原有非商业许可，详见项目仓库 THIRD_PARTY_NOTICES.md）。</p>
+          <div class="data-links">
+            <a href="privacy.html">阅读完整隐私政策（含 Google API Limited Use 说明）</a>
+            <a href="https://github.com/Foolish-Han/ContextReader/issues">问题反馈与支持</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="english" lang="en" aria-labelledby="en-heading">
+      <div class="wrap">
+        <div class="en-summary">
+          <h2 id="en-heading">About Context Reader</h2>
+          <p><strong>Context Reader</strong> (语境 Context Reader) is a local-first Chrome extension that helps readers understand English words, phrases, and passages in context while reading web pages. Users select text to request contextual explanations using their own configured AI model service or ChatGPT account, and save expressions, UK/US IPA pronunciations, word-by-word breakdowns, and reading history to a personal library stored locally in Chrome.</p>
+          <p><strong>Why Context Reader requests Google Drive access:</strong> Google Drive integration is strictly optional and only initiated when the user explicitly clicks “Connect Google Drive” in the extension settings. Context Reader requests only the non-sensitive <code>https://www.googleapis.com/auth/drive.appdata</code> scope to store and synchronize the user's own vocabulary library and reading context snapshots inside the extension's private hidden application data folder. It cannot list, read, or modify any other files in Google Drive, and never transmits user data to developer-operated servers.</p>
+          <p><strong>Links:</strong> <a href="privacy.html#en">Privacy Policy (English)</a> &nbsp; <a href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">Chrome Web Store</a> &nbsp; <a href="https://github.com/Foolish-Han/ContextReader">Source Code on GitHub</a> &nbsp; <a href="https://github.com/Foolish-Han/ContextReader/issues">Support</a></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>语境 Context Reader v{{VERSION}}</span>
+      <div class="footer-links">
+        <a href="https://foolish-han.cn/">foolish-han.cn</a>
+        <a href="privacy.html">隐私政策</a>
+        <a href="https://github.com/Foolish-Han/ContextReader">GitHub</a>
+        <a href="https://github.com/Foolish-Han/ContextReader/issues">反馈问题</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

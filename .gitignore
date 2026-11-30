@@ -3,6 +3,7 @@ node_modules/
 test-results/
 release/
 dist/
+dist-site/
 auth/siwc-runtime.mjs
 vendor/siwc-local/dist/
 coverage/

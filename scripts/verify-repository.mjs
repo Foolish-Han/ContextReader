@@ -10,9 +10,10 @@ if(!files.length)throw new Error('No tracked publication files. Stage the intend
 const tracked=new Set(files),texts=new Set(['.md','.json','.js','.mjs','.ts','.txt','.ps1','.cmd','.html','.yml','.yaml','.css','.svg','.tap']);
 for(const file of files){const p=join(root,file);if((await lstat(p)).isSymbolicLink())throw new Error('Symlinks need explicit publication review: '+file);if(texts.has(extname(file))||['LICENSE','.gitignore','.gitattributes'].includes(file))assertNoSecrets(file,await readFile(p,'utf8'));}
 for(const file of ['README.md','LICENSE','THIRD_PARTY_NOTICES.md','CONTRIBUTING.md','SECURITY.md','CHANGELOG.md','.github/workflows/ci.yml','.github/workflows/release.yml'])if(!tracked.has(file))throw new Error('Required project file not tracked: '+file);
-const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8')),lock=JSON.parse(await readFile(join(root,'package-lock.json'),'utf8')),manifest=JSON.parse(await readFile(join(root,'dist/manifest.json'),'utf8')),google=JSON.parse(await readFile(join(root,'extension/google-oauth.json'),'utf8'));
+const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8')),lock=JSON.parse(await readFile(join(root,'package-lock.json'),'utf8')),manifest=JSON.parse(await readFile(join(root,'dist/manifest.json'),'utf8')),google=JSON.parse(await readFile(join(root,'extension/google-oauth.json'),'utf8')),googleStore=JSON.parse(await readFile(join(root,'extension/google-oauth-store.json'),'utf8'));
 if(pkg.version!==lock.version||pkg.version!==lock.packages[''].version||pkg.version!==manifest.version)throw new Error('Package, lockfile and build versions differ');
 validateGoogleRelease(manifest,google.clientId);
+if(!/^[a-p]{32}$/.test(googleStore.extensionId||'')||!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(googleStore.clientId||''))throw new Error('Invalid extension/google-oauth-store.json');
 if(process.env.GITHUB_REF_TYPE==='tag'&&process.env.GITHUB_REF_NAME!=='v'+pkg.version)throw new Error('Release tag does not match the package version');
 const upstream=JSON.parse(await readFile(join(root,'vendor/siwc-local/UPSTREAM.json'),'utf8'));
 for(const item of upstream.files){const p=join(root,'vendor/siwc-local',item.path);if(sha256(await readFile(p))!==item.sha256)throw new Error('Pinned upstream file changed: '+item.path);}

@@ -29,11 +29,17 @@
 3. 合并并确认 main 的 CI 为绿色。对该提交创建 `vX.Y.Z` 标签并推送。
 4. `release.yml` 会重新调用 CI，核对标签与版本，构建发行包和 SHA-256，并发布 GitHub Release。
 5. 检查 Release 的 tag、提交、ZIP 内容、校验值与下载结果。安装说明应让普通用户选择 `dist`，而不是配置开发者 OAuth 项目。
+6. 同步更新 Chrome 网上应用店与官网：
+   - 运行 `npm run package:store`，生成 `release/context-reader-store-X.Y.Z.zip`（移除手动版 `key`，写入 `extension/google-oauth-store.json` 对应的商店 OAuth Client ID，`manifest.json` 位于 ZIP 根目录），上传到 Chrome 网上应用店开发者后台并同步更新简介、截图与隐私政策链接。
+   - 同步更新 `site/contextreader/` 页面内容与截图，运行 `npm run deploy:site`（经阿里云 Workbench CLI 原子部署至 `https://foolish-han.cn/products/contextreader/`），并确认主页与 `privacy.html` 均返回 `200 OK`。
 
 ## 本地打包
 
 ```sh
-npm run package
+npm run package        # GitHub 手动安装包（含源码、固定公钥与手动版 Client ID）
+npm run package:store  # Chrome 网上应用店上传包（无 key、使用商店版 Client ID、manifest 位于根目录）
+npm run build:site     # 构建官网静态包到 dist-site/
+npm run deploy:site    # 构建并部署官网至 https://foolish-han.cn/products/contextreader/
 ```
 
 打包只从 Git 受控且未修改的源文件与生成的根目录 `dist`收录资料。私人文档、旧截图、测试 profiles、浏览器二进制、日志、密钥和旧 ZIP 不会因为存在于工作目录就被复制进发行包。

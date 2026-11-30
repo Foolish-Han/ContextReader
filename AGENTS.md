@@ -12,7 +12,7 @@
 ## Boundaries
 
 - UI: `src/ui/`; page matching/anchoring: `src/content/`; inference/tasks/sync: `src/background/`; knowledge persistence/merge: `src/shared/`.
-- `dist/`, generated auth runtimes, browser profiles, test-results and release archives are ignored build/runtime artifacts.
+- `dist/`, `dist-site/`, generated auth runtimes, browser profiles, test-results and release archives are ignored build/runtime artifacts.
 - Use the root `dist` for daily development. Run `npm run build`, reload the extension, and refresh articles. Do not copy builds into historical release folders.
 - Keep `extension/public-key.json` stable: it fixes extension ID `hndhiknbifkbmpebjflifdecfpcliddd` and its storage/OAuth origins. A public extension key and Google client ID are application identifiers, not secrets.
 - Google appDataFolder sync excludes credentials, tasks, appearance and site settings. Never claim a successful upload before Google acknowledges it.
@@ -38,3 +38,4 @@
 - Run the narrow checks the change needs; then the required CI gates. Browser tests use isolated profiles and synthetic services. Keep human-confirmed service behavior separate from mocks.
 - Run `npm run verify:repo` before publication. Never stage private discovery notes, historical personal screenshots, credentials, browser profiles or exports.
 - GitHub Releases are built from clean tracked source plus generated distribution files, with a checksum and version/client-ID checks. Never upload a historical local ZIP without re-auditing it.
+- On every release, keep all three distribution surfaces synchronized: (1) GitHub Release (`vX.Y.Z` tag and archive), (2) Chrome Web Store (`npm run package:store`, item `banjmjolcpgknnlnkkbghnegkenohofp`, listing copy/screenshots/privacy URL), and (3) the official product site (`site/contextreader/`, deployed via `npm run deploy:site` to `https://foolish-han.cn/products/contextreader/`).
