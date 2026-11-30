@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeMatcher,contextKey,sanitizeRequest,providerIdentity,safeUrl,validateEndpoint,escapeHtml,emptyLibrary,surroundings } from '../src/shared/core.mjs';
+import { makeMatcher,contextKey,sanitizeRequest,providerIdentity,safeUrl,validateEndpoint,escapeHtml,emptyLibrary,surroundings,normalizeIpa,cleanPronunciationUncertainty,extractSentence,canonicalizeSourceUrl,equivalentOrigin,matchRetainedTokens } from '../src/shared/core.mjs';
 import { createRepository } from '../src/shared/store.mjs';
 import { parseResult } from '../src/shared/model.mjs';
 const request=sanitizeRequest({kind:'term',selected:'honed',sentence:'Her skills can be honed.',context:'Her skills can be honed.',source:{url:'https://example.com/post?utm_source=test',title:'Example'}});
@@ -25,4 +25,176 @@ test('an exact saved compound wins over its separately saved components across t
 });
 test('invisible formatting inside a saved word preserves the original DOM offsets',()=>{
  const matcher=makeMatcher([{id:'word',canonical:'agnostic',aliases:[]}]),text='A domain-ag\u200bnostic and ag\u00adnostic method.';assert.deepEqual(matcher(text).map(m=>text.slice(m.start,m.end)),['ag\u200bnostic','ag\u00adnostic']);assert.deepEqual(matcher("diagnostic agnostically can't_agnostic"),[]);
+});
+
+test('IPA normalization preserves phones and spaces but rejects refusals and punctuation-only or oversized output',()=>{
+ assert.equal(normalizeIpa(' [ ˈɡəʊld.mən\n  sæks ] '),'/ˈɡəʊld.mən sæks/');
+ assert.equal(normalizeIpa('/ n̩  ˈɹuːl /'),'/n̩ ˈɹuːl/');
+ assert.equal(normalizeIpa('a'.repeat(156)).length,158);
+ for(const v of [null,5,{},'','   ','待确认','[读音待确认]','［暂无］','(未知)','无','略','不适用','无法确定','未提供','没有提供音标','n/a','N / A','na','None','null','Unknown','unavailable','Varies','TBD','not provided','-','—','?','/ /','[…]','/ˈ ˌ/','a'.repeat(157)])assert.equal(normalizeIpa(v),'',JSON.stringify(v));
+});
+
+test('removing IPA refusals preserves every independent spelling and semantic caveat',()=>{
+ for(const clause of ['未提供音标','未确认此表达的读音','音标留空','公司名称的 IPA 未填写','读音可能因说话者习惯而异','No IPA provided','Pronunciation could not be verified'])assert.equal(cleanPronunciationUncertainty(clause,true),'',clause);
+ const caveats=new Map([
+  ['模型未确认此表达的读音；非常规拼写和含义需结合原文核对。','非常规拼写和含义需结合原文核对。'],
+  ['可能是作者自造词，含义仅为语境推测，未提供音标。','可能是作者自造词，含义仅为语境推测。'],
+  ['词形可能有误，音标留空；也可能是专名。','词形可能有误，也可能是专名。'],
+  ['拼写少见（音标未标注），释义需核对，但是未提供音标。','拼写少见，释义需核对。'],
+  ['IPA not provided. Meaning may be figurative.','Meaning may be figurative.'],
+  ['Meaning is inferred from context and no IPA is available.','Meaning is inferred from context.'],
+  ['可能是临时造词，并未提供英式和美式音标。','可能是临时造词。'],
+  ['音标、拼写和含义都未确认。','音标、拼写和含义都未确认。'],
+  ['Pronunciation could be verified.','Pronunciation could be verified.'],
+  ['此处可能借用了品牌名的读音作双关。','此处可能借用了品牌名的读音作双关。']
+ ]);
+ for(const [original,expected] of caveats)assert.equal(cleanPronunciationUncertainty(original,true),expected,original);
+ assert.equal(cleanPronunciationUncertainty('  未提供音标。\n  ',false),'未提供音标。');
+});
+
+test('sentence selection merges abbreviations, initials and numbers without swallowing adjacent sentences',()=>{
+ const sentences=[
+  'Dr. I. K. Miller met Prof. Smith and Mr. Jones in the U.S. Senate.',
+  'Mrs. Chan and Ms. Lee met Bob Jr. Miller near St. John and the U.K. embassy.',
+  'The staff of Acme Inc. Finance and Sales Co. Research, Ltd. Personnel, and H. Q. Corp. Media arrived.',
+  'Compare results from No. 3 vs. No. 4, e.g. Fig. 2 and Fig. 3, etc.',
+  'After that, use v0.8.2 and 3.14, i.e. the requested versions.'
+ ];
+ for(const sentence of sentences){
+  const text=`Earlier sentence. ${sentence} Next comes a new point.`;
+  for(const pick of ['Dr.','Miller','Smith','Senate','Chan','Lee','John','embassy','Finance','Research','Personnel','Media','No.','Fig.','v0.8.2','3.14'].filter(word=>sentence.includes(word))){
+   const start=text.indexOf(pick);assert.equal(extractSentence(text,start,start+pick.length),sentence,pick);
+  }
+  const next=text.indexOf('Next');assert.equal(extractSentence(text,next,next+4),'Next comes a new point.');
+ }
+ const text='They signed with Acme Inc. Its team responded. Next.';
+ assert.equal(extractSentence(text,text.indexOf('team'),text.indexOf('team')+4),'Its team responded.');
+ const paragraph='Earlier. Dr.\n\nNext paragraph.';
+ assert.equal(extractSentence(paragraph,paragraph.indexOf('Next'),paragraph.length),'Next paragraph.');
+});
+
+test('sentence selection spans exactly the touched sentences and bounds long text around the actual selection',()=>{
+ const block='First sentence. A second claim is here. Now the third! The fourth ends.';
+ const start=block.indexOf('claim'),end=block.indexOf('third')+5;
+ assert.equal(extractSentence(block,start,end),'A second claim is here. Now the third!');
+ assert.equal(extractSentence(block,-50,6),'First sentence.');
+ assert.equal(extractSentence(block,block.length+3,Infinity),'The fourth ends.');
+ assert.equal(extractSentence(block,2,3,0),'');
+ const long=`Earlier sentence. ${'x'.repeat(2000)}TARGET${'y'.repeat(2000)}. Next sentence.`;
+ const at=long.indexOf('TARGET');
+ assert.equal(extractSentence(long,at,at+6,30),'x'.repeat(12)+'TARGET'+'y'.repeat(12));
+ assert.equal(extractSentence(long,at,at+6,3),'TAR');
+});
+
+test('source URLs canonicalize X post identity without changing existing cache or origin rules',()=>{
+ for(const host of ['x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com'])for(const suffix of ['','/','/photo/1','/video/2/','/analytics','/quotes','/likes','/retweets']){
+  assert.equal(canonicalizeSourceUrl(`https://${host}/Alice/status/123${suffix}?s=20&t=share#media`),'https://x.com/alice/status/123');
+  assert.ok(equivalentOrigin(`https://${host}/home`,'https://x.com/alice/status/123'));
+ }
+ assert.equal(canonicalizeSourceUrl('https://mobile.twitter.com/MixedCase?utm_campaign=demo'),'https://x.com/MixedCase');
+ assert.equal(safeUrl('https://twitter.com/Alice/status/123/photo/1?s=20'),'https://twitter.com/Alice/status/123/photo/1?s=20');
+ assert.equal(canonicalizeSourceUrl('https://example.com/Alice/status/123?s=20'),'https://example.com/Alice/status/123?s=20');
+ assert.ok(equivalentOrigin('http://example.com/a','http://example.com/b'));
+ assert.ok(!equivalentOrigin('http://x.com/home','http://twitter.com/post'));
+ assert.ok(!equivalentOrigin('http://x.com/home','https://x.com/home'));
+ assert.ok(!equivalentOrigin('https://x.com.evil.invalid/home','https://x.com/home'));
+ assert.ok(!equivalentOrigin('file:///one','file:///two'));
+ assert.equal(canonicalizeSourceUrl('javascript:void 0'),'');
+ assert.ok(providerIdentity({mode:'api'}).includes('explanation-v2'));
+});
+
+test('retained token matching requires contiguous lexical boundaries, exact order and unique simple inflections',()=>{
+ const components=(...words)=>words.map(word=>({word})),matched=(selected,words)=>matchRetainedTokens(selected,components(...words)).map(c=>c.word);
+ assert.deepEqual(matched('“Great Deal,”',['a','great','deal']),['great','deal']);
+ assert.deepEqual(matched('domain‑agnostic rules',['a','domain','agnostic','rules']),['domain','agnostic','rules']);
+ assert.deepEqual(matched('DOMAIN-AGNOSTIC',[ 'domain-agnostic','domain','agnostic']),['domain-agnostic']);
+ assert.deepEqual(matched('“don’t”',['do','don\'t']),["don't"]);
+ assert.deepEqual(matched('boils',['boil','down','to']),['boil']);
+ assert.deepEqual(matched('boils',['boil','boils','down','to']),['boils']);
+ assert.deepEqual(matched('studies',['study','later']),['study']);
+ assert.deepEqual(matched('great deal',['great','big','deal']),[]);
+ assert.deepEqual(matched('great',['a']),[]);
+ assert.deepEqual(matched('can',["can't"]),[]);
+ assert.deepEqual(matched('boils',['boil','down','boil']),[]);
+ assert.deepEqual(matched('agnostic',['domain-agnostic']),[]);
+});
+
+function bankRequest(context,url,{sentence=context,last=false,...overrides}={}){
+ const selected='bank',at=last?context.lastIndexOf(selected):context.indexOf(selected);
+ return sanitizeRequest({kind:'term',selected,sentence,context,before:context.slice(0,at),after:context.slice(at+selected.length),source:{url},...overrides});
+}
+const bank={...expression,canonical:'bank',surface:'bank'};
+const feed='https://x.com/home',tweet='https://x.com/alice/status/123';
+test('context lookup prefers a hash or alias, then canonical URL, then exact same-site occurrence',async()=>{
+ const repo=createRepository(memoryAdapter()),context='Investors watch the bank when the market falls.';
+ const onFeed=bankRequest(context,feed),onTweet=bankRequest(context,'https://www.twitter.com/Alice/status/123/photo/1?s=20');
+ const {entry}=await repo.saveTerm(bank,onFeed,'feed',{model:'one'});
+ await repo.saveTerm(bank,onTweet,'tweet',{model:'two'});
+ await repo.transaction(d=>{d.contexts.find(c=>c.hash==='feed').hashAliases=['older-feed'];});
+ const canonical=bankRequest(context,tweet,{selected:'BANK'});
+ assert.equal((await repo.get(entry.id,'older-feed',canonical)).current.hash,'feed');
+ assert.equal((await repo.get(entry.id,'',canonical)).current.hash,'tweet');
+ assert.equal((await repo.get(entry.id,'',bankRequest(context,'https://mobile.twitter.com/home'))).current.hash,'feed');
+ assert.ok((await repo.get(entry.id,'',bankRequest(context,'https://x.com/notifications'))).current);
+ assert.equal((await repo.get(entry.id,'',bankRequest(context,'https://example.com/home'))).current,null);
+});
+
+test('resilient same-site matching recognizes trimmed previews in both directions and verified sentence anchors',async()=>{
+ const truncated='Investors watch the bank carefully before adjusting their plans',full=`Market desk: ${truncated} if rates change.`,preview=truncated+'… Show more';
+ const a=createRepository(memoryAdapter()),{entry}=await a.saveTerm(bank,bankRequest(preview,feed),'preview',{});
+ assert.equal((await a.get(entry.id,'',bankRequest(full,tweet))).current.hash,'preview');
+ const b=createRepository(memoryAdapter()),saved=await b.saveTerm(bank,bankRequest(full,tweet),'detail',{});
+ assert.equal((await b.get(saved.entry.id,'',bankRequest(truncated+'... show more',feed))).current.hash,'detail');
+ const sentence='A careful investor tracks the bank for credible signs.';
+ const other=createRepository(memoryAdapter()),onArticle=await other.saveTerm(bank,bankRequest(`Long intro. ${sentence}`,feed,{sentence}),'article',{});
+ assert.equal((await other.get(onArticle.entry.id,'',bankRequest(`${sentence} A footnote follows.`,tweet,{sentence}))).current.hash,'article');
+ const bounded='The bank remained open to visitors.';
+ const first=await other.saveTerm(bank,bankRequest(`A different wrapper. ${bounded}`,feed,{before:'',after:'',sentence:bounded}),'no-anchors',{});
+ const detail=bankRequest(`${bounded} A closing footnote.`,tweet,{before:'',after:'',sentence:bounded});
+ assert.equal((await other.get(first.entry.id,'',detail)).current.hash,'no-anchors');
+ const ambiguous=bankRequest(`Two notices. ${bounded} ${bounded}`,tweet,{before:'',after:'',sentence:bounded});
+ assert.equal((await other.get(first.entry.id,'',ambiguous)).current,null);
+});
+
+test('repeated text and distinct known post identities never inherit a different occurrence',async()=>{
+ const repo=createRepository(memoryAdapter()),context='The bank is near the river bank.';
+ const {entry}=await repo.saveTerm(bank,bankRequest(context,feed),'first',{});
+ assert.equal((await repo.get(entry.id,'',bankRequest(context,tweet,{last:true}))).current,null);
+ const preview='Readers talk about the bank near the bridge',full=`${preview} and ${preview} each morning.`;
+ const repeat=createRepository(memoryAdapter()),saved=await repeat.saveTerm(bank,bankRequest(preview+'…',feed),'preview',{});
+ assert.equal((await repeat.get(saved.entry.id,'',bankRequest(full,tweet,{last:true}))).current,null);
+ const postRepo=createRepository(memoryAdapter()),line='Investors compared what the bank reported.',otherTweet='https://x.com/bob/status/456';
+ const first=await postRepo.saveTerm(bank,bankRequest(line,tweet),'one',{model:'one'});
+ await postRepo.saveTerm(bank,bankRequest(line,otherTweet),'other',{model:'one'});
+ assert.equal((await postRepo.get(first.entry.id,'',bankRequest(line,feed))).current,null);
+ assert.equal((await postRepo.get(first.entry.id,'',bankRequest(line,tweet+'/video/1'))).current.hash,'one');
+});
+
+test('equivalent cross-page histories choose the newest context only for the same occurrence',async()=>{
+ const repo=createRepository(memoryAdapter()),context='The main bank raised its lending rates again.';
+ const {entry}=await repo.saveTerm(bank,bankRequest(context,tweet),'early',{model:'one'});
+ await repo.saveTerm(bank,bankRequest(context,tweet),'later',{model:'two'});
+ await repo.transaction(d=>{d.contexts[0].createdAt='2025-01-01';d.contexts[1].createdAt='2025-01-02';});
+ const match=await repo.get(entry.id,'',bankRequest(context,feed));
+ assert.deepEqual(match.contexts.map(c=>c.hash),['later','early']);assert.equal(match.current.hash,'later');
+});
+
+test('read indexes clone only returned data, then reflect edits, aliases and deletions',async t=>{
+ const repo=createRepository(memoryAdapter()),{entry}=await repo.saveTerm({...expression,components:[{word:'hone'}]},request,'hash',{});
+ const snippet=await repo.saveSnippet({meaning:'句意',candidates:[]},request,'snippet',{});
+ await repo.transaction(d=>{d.contexts[0].hashAliases=['alias'];d.snippets[0].hashAliases=['snippet-alias'];});
+ const internal=await repo.internalPeek(),clone=structuredClone,inputs=[];
+ assert.equal(await repo.internalPeek(),internal);
+ t.mock.method(globalThis,'structuredClone',value=>{inputs.push(value);return clone(value);});
+ const index=await repo.index(),term=await repo.get(entry.id,'alias'),cached=await repo.cached('alias');
+ const passage=await repo.getSnippet(snippet.id),passageCache=await repo.cached('snippet-alias'),passages=await repo.passageIndex(request.source.url);
+ await repo.cloudStatus();
+ assert.equal(inputs.some(value=>value===internal||value?.entries&&value?.contexts&&value?.snippets),false);
+ assert.equal(term.current.hash,'hash');assert.equal(cached.current.hash,'hash');assert.equal(passageCache.snippet.id,snippet.id);
+ index[0].components[0].word='changed';term.entry.aliases.push('changed');cached.current.source.title='changed';passage.snippet.meaning='changed';passages[0].request.source.title='changed';
+ assert.equal((await repo.index())[0].components[0].word,'hone');assert.equal((await repo.cached('alias')).current.source.title,'Example');assert.equal((await repo.getSnippet(snippet.id)).snippet.meaning,'句意');
+ const snapshot=await repo.snapshot(),copy=await repo.internal();snapshot.entries.length=0;copy.contexts.length=0;
+ await repo.edit(entry.id,{ipaUK:' [həʊn] '});assert.notEqual(await repo.internalPeek(),internal);assert.equal((await repo.get(entry.id)).entry.ipaUK,'/həʊn/');
+ await repo.deleteContext(term.current.id);await repo.deleteSnippet(snippet.id);
+ assert.equal(await repo.cached('alias'),null);assert.equal(await repo.cached('snippet-alias'),null);assert.deepEqual(await repo.passageIndex(request.source.url),[]);
 });

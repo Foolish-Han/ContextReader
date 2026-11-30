@@ -155,3 +155,150 @@ test('only the latest task marks an occurrence; successful regeneration retires 
  const h=harness(),req=request(),first=(await h.queue.submit(req)).task.id;await wait(()=>h.calls.length===1);h.calls[0].reject(new Error('old failure'));await wait(async()=>(await h.queue.get(first)).state==='failed');const newer=(await h.queue.regenerate({request:req})).task.id;await wait(()=>h.calls.length===2);assert.deepEqual((await h.queue.pageTasks(req.source.url)).map(t=>t.id),[newer]);h.calls[1].resolve(output());await wait(async()=>(await h.queue.get(newer)).state==='done');assert.deepEqual(await h.queue.pageTasks(req.source.url),[]);assert.equal((await h.queue.get(first)).state,'failed');assert.equal(h.disk().tasks.find(t=>t.id===first).supersededBy,newer);
  await h.queue.retry(first);await wait(()=>h.calls.filter(c=>c.kind==='quick').length===3);assert.deepEqual((await h.queue.pageTasks(req.source.url)).map(t=>t.id),[first]);await h.queue.cancel(first);assert.deepEqual(await h.queue.pageTasks(req.source.url),[]);
 });
+
+const part=(word,ipaUK,ipaUS,partOfSpeech='名词')=>({word,ipaUK,ipaUS,partOfSpeech,meaning:`${word} 在此的词义`});
+test('keeping the original selection saves only its contiguous components and independent accents',async()=>{
+ const h=harness(),req=request('great deal','It was a great deal for us.'),full=request('a great deal',req.context),id=(await h.queue.submit(req)).task.id;
+ await wait(()=>h.calls.length===1);
+ const components=[part('a','/ə/','/ə/','冠词'),part('great','/ɡreɪt/','/ɡreɪt/','形容词'),part('deal','/diːl/','/dil/')],expanded=output('a great deal');
+ Object.assign(expanded.data.expression,{kind:'phrase',ipaUK:'/ə ɡreɪt diːl/',ipaUS:'/ə ɡreɪt dil/',components});h.calls[0].resolve(expanded);
+ await wait(async()=>(await h.queue.get(id)).state==='confirm');
+ assert.equal((await h.queue.lookup(full)).task.id,id);
+ const {data}=await h.queue.confirm(id,true);
+ assert.equal(data.entry.canonical,'great deal');assert.deepEqual(data.entry.components,components.slice(1));
+ assert.equal(data.entry.ipaUK,'/ɡreɪt diːl/');assert.equal(data.entry.ipaUS,'/ɡreɪt dil/');
+ assert.equal(data.current.before,'It was a');assert.equal(data.current.selected,'great deal');
+ assert.equal(await h.repository.cached(await contextKey(full,providerIdentity(h.config()))),null);
+ assert.equal(await h.queue.lookup(full),null);
+});
+
+test('keeping one inflected word inherits only the verified component, or leaves IPA empty when none matches',async()=>{
+ for(const valid of [true,false]){
+  const h=harness(),req=request('boils','It boils down to one choice.'),id=(await h.queue.submit(req)).task.id;
+  await wait(()=>h.calls.length===1);
+  const expanded=output('boils down to','boil down to');
+  Object.assign(expanded.data.expression,{kind:'phrase',ipa:'/whole phrase/',ipaUK:'/bɔɪl daʊn tuː/',ipaUS:'/bɔɪl daʊn tu/',components:[part(valid?'boil':'a','/bɔɪl/','','动词'),part('down','/daʊn/','/daʊn/'),part('to','/tuː/','/tu/')]});
+  h.calls[0].resolve(expanded);await wait(async()=>(await h.queue.get(id)).state==='confirm');
+  const {entry}=(await h.queue.confirm(id,true)).data;
+  assert.equal(entry.canonical,'boils');assert.equal(entry.kind,'word');assert.deepEqual(entry.components,[]);
+  assert.equal(entry.ipa,'');assert.equal(entry.ipaUS,'');assert.equal(entry.ipaUK,valid?'/bɔɪl/':'');assert.equal(entry.partOfSpeech,valid?'动词':'');
+ }
+});
+
+test('contextual phrase IPA cannot backfill the wrong known lexical entry',async()=>{
+ const h=harness(),req=request('out','My heart goes out to them.'),once=output('out');
+ const {entry}=await h.repository.saveTerm({...once.data.expression,partOfSpeech:''},request('out','She spoke out.'),'earlier',{});
+ const id=(await h.queue.submit({...req,entryId:entry.id})).task.id;await wait(()=>h.calls.length===1);
+ const phrase=output('goes out','go out');
+ Object.assign(phrase.data.expression,{kind:'phrase',ipaUK:'/ɡəʊ aʊt/',ipaUS:'/ɡoʊ aʊt/',components:[part('go','/ɡəʊ/','/ɡoʊ/','动词'),part('out','/aʊt/','/aʊt/','副词')]});
+ h.calls[0].resolve(phrase);await wait(async()=>(await h.queue.get(id)).state==='done');
+ const saved=(await h.repository.get(entry.id)).entry;
+ assert.equal(saved.ipaUK,'/aʊt/');assert.equal(saved.ipaUS,'/aʊt/');assert.equal(saved.partOfSpeech,'副词');assert.deepEqual(saved.components,[]);
+});
+
+test('learning requests receive components and backfill just the missing accent outside the learning record',async()=>{
+ for(const present of [false,true]){
+  const h=harness(),req=request('rule of thumb','Use a rule of thumb.'),breakdown=[part('rule','/ruːl/','/rul/')];
+  const {entry}=await h.repository.saveTerm({...output(req.selected).data.expression,ipaUK:'/ruːl əv θʌm/',ipaUS:present?'/rul əv θʌm/':'',components:breakdown},req,'existing',{});
+  const id=(await h.queue.enrich(entry.id)).id;await wait(()=>h.calls.length===1);
+  assert.equal(h.calls[0].kind,'learn');assert.equal(h.calls[0].payload.missingPronunciation,!present);assert.deepEqual(h.calls[0].payload.components,breakdown);
+  h.calls[0].resolve({...learnOutput,data:{...learnOutput.data,ipaUK:'/overwriting would be wrong/',ipaUS:' [ruːl əv θʌm] '}});
+  await wait(async()=>(await h.queue.get(id)).state==='done');
+  const saved=(await h.repository.get(entry.id)).entry;
+  assert.equal(saved.ipaUK,entry.ipaUK);assert.equal(saved.ipaUS,present?entry.ipaUS:'/ruːl əv θʌm/');assert.deepEqual(saved.learning,{status:'ready',...learnOutput.data});
+ }
+});
+
+test('task reads are detached from the zero-clone cache and page anchors accept canonical visible post URLs',async t=>{
+ const h=harness(),original={...request(),source:{url:'https://mobile.twitter.com/Alice/status/123/photo/1',title:'Post'}},id=(await h.queue.submit(original)).task.id;
+ await wait(()=>h.calls.length===1);
+ t.mock.method(h.repository,'internal',()=>{throw new Error('Unexpected full clone');});
+ const detail='https://x.com/alice/status/123',feed='https://x.com/home',urls=['https://www.x.com/Alice/status/123/likes',detail];
+ assert.deepEqual(await h.queue.pageTasks(feed),[]);
+ const preview=await h.queue.pageTasks(feed,urls);assert.deepEqual(preview.map(task=>task.id),[id]);
+ assert.deepEqual((await h.queue.pageTasks(detail)).map(task=>task.id),[id]);
+ const receipt=await h.queue.get(id),list=await h.queue.list(),lookup=await h.queue.lookup(original,{pendingOnly:true});
+ lookup.task.source.title='not the cache';receipt.request.selected='not the cache';list[0].source.url='not the cache';preview[0].request.source.title='not the cache';
+ assert.equal((await h.queue.get(id)).source.title,'Post');assert.equal((await h.queue.lookup(original)).task.request.selected,'honed');
+ await h.queue.observeAnchors(feed,[id],urls);assert.equal((await h.queue.get(id)).anchorStatus,'found');
+ await h.queue.observeAnchors(feed,[],urls);assert.equal((await h.queue.get(id)).anchorStatus,'found');
+ await h.queue.observeAnchors(detail,[]);assert.equal((await h.queue.get(id)).anchorStatus,'changed');
+ await h.queue.cancel(id);
+ assert.equal(await h.queue.lookup(original,{pendingOnly:true}),null);
+});
+
+const passageOutput={data:{kind:'passage',meaning:'句意',explanation:'结构',uncertainty:'',candidates:[]},model:'fast',provider:'fixture'};
+test('deleting a passage cancels its regeneration without replay, and permits a later explicit submission',async()=>{
+ const h=harness(),req={...request('Read it.','Read it.'),kind:'passage'},original=(await h.queue.submit(req)).task.id;
+ await wait(()=>h.calls.length===1);h.calls[0].resolve(passageOutput);
+ const saved=await wait(async()=>{const t=await h.queue.get(original);return t.state==='done'?t.data.snippet:null;});
+ const id=(await h.queue.regenerate({request:req,contextId:saved.id})).task.id;await wait(()=>h.calls.length===2);
+ const task=await h.queue.get(id);assert.equal((await h.queue.lookup(req,{pendingOnly:true})).task.id,id);
+ await h.repository.deleteSnippet(saved.id);await h.queue.reconcile();assert.equal(h.calls[1].signal.aborted,true);
+ h.calls[1].resolve(passageOutput);await wait(async()=>(await h.queue.get(id)).state==='canceled');
+ assert.equal((await h.queue.get(id)).attempt,task.attempt+1);assert.equal(await h.repository.getSnippet(saved.id),null);
+ assert.equal(await h.queue.lookup(req),null);await assert.rejects(h.queue.retry(id),/已删除/);
+ const fresh=(await h.queue.submit(req)).task.id;assert.notEqual(fresh,original);await wait(()=>h.calls.length===3);h.calls[2].resolve(passageOutput);
+ await wait(async()=>(await h.queue.get(fresh)).state==='done');assert.notEqual((await h.queue.get(fresh)).data.snippet.id,saved.id);
+});
+
+test('remote passage tombstone stops a matching late result even if no local snippet ID existed at acceptance',async()=>{
+ const h=harness(),remote=harness(),req={...request('Read it.','Read it.'),kind:'passage'},id=(await h.queue.submit(req)).task.id;
+ await wait(()=>h.calls.length===1);
+ const snippet=await remote.repository.saveSnippet(passageOutput.data,req,'remote',{mode:'api',model:'fast',service:'fixture'});
+ await remote.repository.deleteSnippet(snippet.id);await h.repository.mergeCloud([(await remote.repository.cloudPayload()).envelope]);
+ h.calls[0].resolve(passageOutput);await wait(async()=>(await h.queue.get(id)).state==='canceled');
+ assert.equal((await h.repository.snapshot()).snippets.length,0);
+});
+
+function libraryDatabase(data){
+ const db={transaction(){
+  const transaction={objectStore:()=>({
+   get(){const result={result:structuredClone(data)};queueMicrotask(()=>result.onsuccess());return result;},
+   put(value){data=structuredClone(value);queueMicrotask(()=>transaction.oncomplete());}
+  })};return transaction;
+ }};
+ return {open(){const request={result:db};queueMicrotask(()=>request.onsuccess());return request;}};
+}
+
+test('background card and page RPCs are read-only for content, while private candidate collection and passage deletion work',async t=>{
+ const local=harness(),config=local.config(),event={addListener(){}},reads=[];
+ const storage={setAccessLevel:async()=>{},get:async key=>{reads.push(key);return key==='settings'?{settings:config}:{};}};
+ const feed={url:'https://x.com/home'},detail={url:'https://twitter.com/Alice/status/123/photo/1?s=2'},ui={url:'chrome-extension://test/card.html'};
+ const source={url:detail.url,title:'A synthetic article'},req={...request('honed','Skills can be honed.'),source};
+ const {entry}=await local.repository.saveTerm(output().data.expression,req,'known-entry',{});
+ const passage=sanitizeRequest({kind:'passage',selected:'Use a rule of thumb.',sentence:'Use a rule of thumb.',source});
+ const candidate={...output('rule of thumb').data.expression,kind:'phrase',ipaUK:'/ruːl əv θʌm/',ipaUS:'/rul əv θʌm/',partOfSpeech:'名词短语',components:[part('rule','/ruːl/','/rul/')]};
+ const snippet=await local.repository.saveSnippet({...passageOutput.data,candidates:[candidate]},passage,'stored-passage',{});
+ const hash=await contextKey(passage,providerIdentity(config)),occurrence=await contextKey(passage);
+ await local.repository.transaction(d=>{
+  d.tasks=[{id:'attention',kind:'quick',state:'failed',attempt:1,request:passage,config,hashes:[hash],occurrences:[occurrence],replaceContextId:snippet.id,createdAt:1,updatedAt:1,error:'重试提示'}];
+  d.taskBlocks={[connectionIdentity(config)]:{code:'connection',error:'离线测试阻挡学习任务'}};
+ });
+ globalThis.indexedDB=libraryDatabase(await local.repository.internal());
+ globalThis.chrome={storage:{local:storage,session:storage,onChanged:event},webRequest:{onBeforeRequest:event},
+  runtime:{getURL:path=>'chrome-extension://test/'+path,getManifest:()=>({}),sendMessage:async()=>{},onMessage:event,onConnect:event,onInstalled:event,onStartup:event},
+  alarms:{onAlarm:event,get:async()=>null,clear:async()=>true},tabs:{onRemoved:event,query:async()=>[]},commands:{onCommand:event}};
+ t.after(()=>{delete globalThis.chrome;delete globalThis.indexedDB;});
+ t.mock.method(globalThis,'fetch',async()=>assert.fail('A read or blocked task must not use the network'));
+ const {dispatch}=await import('../src/background/main.mjs');
+ const known=await dispatch('CR_CARD_LOAD',{mode:'known',entryId:entry.id,request:{...req,source:{url:feed.url}}},feed);
+ assert.equal(known.task,null);assert.equal(known.data.current.hash,'known-entry');
+ assert.deepEqual(await dispatch('CR_CARD_LOAD',{mode:'selection',request:request('unseen','An unseen occurrence.')},feed),{task:null,data:null});
+ const loaded=await dispatch('CR_CARD_LOAD',{mode:'passage',snippetId:snippet.id,request:passage},feed);
+ assert.equal(loaded.data.snippet.id,snippet.id);assert.equal(loaded.task.id,'attention');assert.equal(loaded.task.state,'failed');
+ for(const field of ['config','connection','mode','model','apiKey'])assert.equal(field in loaded.task,false);
+ assert.deepEqual(await dispatch('CR_CARD_LOAD',{mode:'passage',snippetId:snippet.id},ui),{task:null,data:loaded.data});
+ assert.equal(reads.includes('apiKey'),false);
+ assert.deepEqual(await dispatch('CR_PAGE_PASSAGES',{},feed),[]);
+ assert.deepEqual((await dispatch('CR_PAGE_PASSAGES',{includeOrigin:true},feed)).map(n=>n.id),[snippet.id]);
+ const urls=['javascript:void 0','https://www.x.com/alice/status/123/likes'];
+ assert.deepEqual((await dispatch('CR_PAGE_TASKS',{urls},feed)).map(task=>task.id),['attention']);
+ assert.deepEqual(await dispatch('CR_PAGE_TASKS',{urls:[...Array(100).fill('file:///discard'),urls[1]]},feed),[]);
+ await dispatch('CR_TASK_ANCHORS',{urls,found:['attention']},feed);assert.equal((await dispatch('CR_TASK_GET',{id:'attention'},ui)).anchorStatus,'found');
+ await assert.rejects(dispatch('CR_DELETE_SNIPPET',{id:snippet.id},feed),/只允许从扩展界面/);
+ const collected=await dispatch('CR_SAVE_CANDIDATE',{snippetId:snippet.id,index:0},ui);
+ assert.equal(collected.entry.ipaUK,candidate.ipaUK);assert.equal(collected.entry.ipaUS,candidate.ipaUS);assert.equal(collected.entry.partOfSpeech,candidate.partOfSpeech);assert.deepEqual(collected.entry.components,candidate.components);
+ assert.equal(await dispatch('CR_DELETE_SNIPPET',{id:snippet.id},ui),true);
+ assert.deepEqual(await dispatch('CR_CARD_LOAD',{mode:'passage',snippetId:snippet.id,request:passage},feed),{task:null,data:null});
+});

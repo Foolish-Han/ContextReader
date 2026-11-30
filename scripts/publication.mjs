@@ -7,7 +7,7 @@ export function validatePublishedPaths(files){
   if(path!==file||path.startsWith('/')||/^[A-Za-z]:/.test(path)||parts.includes('..')||parts.some(part=>forbiddenDirectories.has(part.toLowerCase())))throw new Error('Private/runtime path cannot be published: '+file);
   if(path.startsWith('dist/')||path==='auth/siwc-runtime.mjs'||path.startsWith('vendor/siwc-local/dist/'))throw new Error('Generated file cannot be committed: '+file);
   if(/(?:^|\/)(?:\.env(?:\..*)?|credentials\.json|tokens?\.json)$|\.(?:pem|pfx|p12)$/i.test(path)&&!path.endsWith('.env.example'))throw new Error('Credential filename cannot be published: '+file);
-  if(path.startsWith('docs/')){const relative=path.slice(5);if(!PUBLIC_DOCS.has(relative)&&!relative.startsWith('assets/v0.7/')&&!/^verification\/(?:project-v0\.7\.tap|(?:ui|cloud|async|auto-enable)-v0\.7\.json)$/.test(relative))throw new Error('Document is outside the public allowlist: '+file);}
+  if(path.startsWith('docs/')){const relative=path.slice(5),curatedAsset=relative.startsWith('assets/v0.7/')||relative.startsWith('assets/v0.8/');if(!PUBLIC_DOCS.has(relative)&&!curatedAsset&&!/^verification\/(?:project-v0\.7\.tap|(?:ui|cloud|async|auto-enable)-v0\.7\.json)$/.test(relative))throw new Error('Document is outside the public allowlist: '+file);}
  }
  return [...new Set(files)];
 }

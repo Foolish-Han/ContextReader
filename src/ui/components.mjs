@@ -1,20 +1,108 @@
-import {expressionKind} from '../shared/core.mjs';
-import { escapeHtml as e, sourceLabel, safeUrl } from '../shared/core.mjs';
+import {
+  escapeHtml as e, expressionKind, safeUrl, canonicalizeSourceUrl, sourceLabel, cleanPronunciationUncertainty,
+} from '../shared/core.mjs';
 import {icon} from './icons.mjs';
+
 export const closeIcon=icon('close');
 export const bookIcon=icon('book');
 export const expandIcon=icon('expand');
-export function quote(text,surface=''){
+
+export function quote(text='',surface=''){
   const i=surface?text.toLowerCase().indexOf(surface.toLowerCase()):-1;
   const content=i<0?e(text):e(text.slice(0,i))+'<mark>'+e(text.slice(i,i+surface.length))+'</mark>'+e(text.slice(i+surface.length));
   return `<blockquote class="source-quote" lang="en">${content}</blockquote>`;
 }
-export function historyHtml(contexts=[]){return contexts.length?contexts.map(c=>`<section class="history-record"><div class="source-line"><span class="source-domain">${safeUrl(c.source.url)?`<a href="${e(safeUrl(c.source.url))}" target="_blank" rel="noopener noreferrer">${e(sourceLabel(c.source))}</a>`:e(sourceLabel(c.source))}</span><time>${e(new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric'}).format(new Date(c.createdAt)))}</time></div><p class="context-meaning">${e(c.meaning)}</p>${quote(c.sentence,c.surface)}${c.explanation?`<p class="explanation">${e(c.explanation)}</p>`:''}${c.uncertainty?`<p class="uncertainty">${e(c.uncertainty)}</p>`:''}</section>`).join(''):'<p class="muted">还没有保存语境。</p>';}
+export function sourceLink(source={}){
+  const url=canonicalizeSourceUrl(source.url),label=e(sourceLabel(source));
+  return url?`<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${label}${icon('external')}</a>`:label;
+}
+const historyDate=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'short',day:'numeric'});
+export function contextUncertainty(context,entry){
+  return cleanPronunciationUncertainty(context?.uncertainty,!!(entry?.ipaUK||entry?.ipaUS||entry?.ipa));
+}
+export function historyHtml(contexts=[],{entry,allowDelete=false}={}){
+  if(!contexts.length)return '<p class="muted">还没有保存语境。</p>';
+  return contexts.map(c=>{
+    const date=new Date(c.createdAt),uncertainty=contextUncertainty(c,entry);
+    return `<section class="history-record">
+      <div class="source-line"><span class="source-domain">${sourceLink(c.source)}</span>${Number.isFinite(date.getTime())?`<time datetime="${e(date.toISOString())}">${e(historyDate.format(date))}</time>`:''}</div>
+      <p class="context-meaning">${e(c.meaning)}</p>${quote(c.sentence,c.surface)}
+      ${c.explanation?`<p class="explanation">${e(c.explanation)}</p>`:''}
+      ${uncertainty?`<p class="uncertainty" role="note">${e(uncertainty)}</p>`:''}
+      ${c.provider?.model||allowDelete?`<footer class="record-tools">
+        ${c.provider?.model?`<span class="subtle-badge model-badge">${e(c.provider.model)}</span>`:''}
+        ${allowDelete?`<button type="button" class="text-button danger" data-delete-context="${e(c.id)}">${icon('trash')}删除此条</button>`:''}
+      </footer>`:''}
+    </section>`;
+  }).join('');
+}
+
 export function learningHtml(entry){
   const l=entry.learning||{};
-  if(l.status==='pending'&&!l.usage)return '<div class="learning-notice"><span class="status-dot is-pending" aria-hidden="true"></span><p>短解释已经保存。<br><span class="muted">学习资料正在补齐，可以先继续读。</span></p></div>';
+  if(l.status==='pending'&&!l.usage)return '<div class="learning-notice"><span class="status-dot is-pending" aria-hidden="true"></span><p>学习资料正在补齐。</p></div>';
   if(l.status!=='ready'&&!l.usage)return `<div class="learning-notice"><p>${l.status==='failed'?'学习资料没有完成，已有解释仍在。':'还没有补充学习资料。'}</p></div><button type="button" class="button secondary" data-enrich>补充学习资料</button>`;
-  return `${l.status!=="ready"?`<p class="learning-refresh" role="status">${l.status==="pending"?"正在更新学习资料，先显示上次保存的内容。":"资料更新未完成，已保留上次内容。"}</p>${l.status==="failed"?'<button type="button" class="button secondary" data-enrich>重试学习资料</button>':""}`:""}<section class="learning-block usage-block"><h3>怎么用</h3><p>${e(l.usage||entry.note)}</p></section><details class="learning-block" open><summary><span>理解与记忆</span></summary><div class="learning-disclosure"><p>${e(l.memory)}</p></div></details><details class="learning-block" open><summary><span>例句 <span class="subtle-badge">自拟</span></span></summary><div class="learning-disclosure">${(l.examples||[]).map(x=>`<div class="example-pair"><p class="example" lang="en">${e(x.english)}</p><p class="example-translation">${e(x.chinese)}</p></div>`).join('')}</div></details>${l.etymology&&safeUrl(l.etymologySource)?`<details class="learning-block" open><summary><span>词源</span></summary><div class="learning-disclosure"><p>${e(l.etymology)}</p><a href="${e(safeUrl(l.etymologySource))}" target="_blank" rel="noopener noreferrer">核对来源</a></div></details>`:''}`;
+  return `${l.status!=='ready'?`<p class="learning-refresh" role="status">${l.status==='pending'?'正在更新学习资料，先显示上次保存的内容。':'资料更新未完成，已保留上次内容。'}</p>${l.status==='failed'?'<button type="button" class="button secondary" data-enrich>重试学习资料</button>':''}`:''}
+    <section class="learning-block usage-block"><h3>怎么用</h3><p>${e(l.usage||entry.note)}</p></section>
+    ${l.memory?`<details class="learning-block" data-disclosure="memory" open><summary><span>理解与记忆</span>${icon('chevron')}</summary><div class="learning-disclosure"><p>${e(l.memory)}</p></div></details>`:''}
+    <details class="learning-block" data-disclosure="examples" open><summary><span>例句 <span class="subtle-badge">自拟</span></span>${icon('chevron')}</summary><div class="learning-disclosure">
+      ${(l.examples||[]).map(x=>`<div class="example-pair"><p class="example" lang="en">${e(x.english)}</p><p class="example-translation">${e(x.chinese)}</p></div>`).join('')}
+    </div></details>
+    ${l.etymology&&safeUrl(l.etymologySource)?`<details class="learning-block" data-disclosure="etymology" open><summary><span>词源</span>${icon('chevron')}</summary><div class="learning-disclosure"><p>${e(l.etymology)}</p><a href="${e(safeUrl(l.etymologySource))}" target="_blank" rel="noopener noreferrer">核对来源</a></div></details>`:''}`;
 }
-export function termHeading(entry){const kind=expressionKind(entry),label={word:'单词',phrase:'短语',compound:'复合词'}[kind]||'表达';return `<div class="term-heading"><h1 class="term-title" lang="en">${e(entry.canonical)}</h1><div class="pronunciation">${entry.ipaUK||entry.ipaUS?`<span class="ipa-pair"><span class="ipa-label">英</span><span lang="en">${e(entry.ipaUK||"读音待确认")}</span></span><span class="ipa-pair"><span class="ipa-label">美</span><span lang="en">${e(entry.ipaUS||"读音待确认")}</span></span>`:entry.ipa?`<span class="ipa-pair"><span class="ipa-label">音标</span><span lang="en">${e(entry.ipa)}</span></span><span class="ipa-legacy">尚未区分英美</span>`:kind!=='phrase'?'<span class="ipa-unavailable">读音待确认</span>':''}<span class="expression-kind">${label}</span>${entry.partOfSpeech?`<span class="part-of-speech">${e(entry.partOfSpeech)}</span>`:''}</div></div>`;}
-export function baseMeaning(entry){return `<section class="base-definition"><h2>常用释义</h2><p class="base-meaning">${e(entry.baseMeanings.join('；'))}</p></section>`;}
+
+const pos=value=>value?`<span class="part-of-speech">${e(value)}</span>`:'';
+const accents=[
+  {key:'ipaUK',tag:'英',name:'英式',lang:'en-GB'},
+  {key:'ipaUS',tag:'美',name:'美式',lang:'en-US'},
+];
+function ipaChip(word,value,{tag,name,lang},compact=false){
+  const label='播放'+name+'发音';
+  return `<button type="button" class="ipa-chip ${compact?'ipa-mini':'ipa-pair'}" data-speak="${e(word)}" data-lang="${lang}" aria-label="${label}：${e(word)}" title="${label}"><span class="ipa-label">${tag}</span><span ${value?'lang="en"':'class="ipa-unavailable"'}>${e(value||'读音待确认')}</span>${icon('volume')}</button>`;
+}
+function miniPronunciation(entry,word){
+  const chips=accents.filter(accent=>entry[accent.key]).map(accent=>ipaChip(word,entry[accent.key],accent,true)).join('');
+  return chips?`<div class="mini-pronunciation">${chips}</div>`:'';
+}
+export function copyButton(text,label){
+  return `<button type="button" class="icon-button copy-button" data-copy="${e(text)}" aria-label="${e(label)}" title="${e(label)}">${icon('copy')}</button>`;
+}
+export function termHeading(entry,{showCopy=true}={}){
+  const kind=expressionKind(entry),label={word:'单词',phrase:'短语',compound:'复合词'}[kind]||'表达';
+  const word=entry.canonical;
+  const ipa=entry.ipaUK||entry.ipaUS?accents.map(accent=>ipaChip(word,entry[accent.key],accent)).join('')
+    :entry.ipa?ipaChip(word,entry.ipa,{tag:'音标',name:'',lang:'en'})+'<span class="ipa-legacy">尚未区分英美</span>'
+    :'<span class="ipa-unavailable">读音待确认</span>';
+  return `<div class="term-heading"><div class="term-lockup"><h1 class="term-title${word.length>18?' is-long':''}" lang="en">${e(word)}</h1>${showCopy?copyButton(word,'复制表达'):''}</div>
+    <div class="pronunciation">${ipa}<span class="expression-kind">${label}</span>${pos(entry.partOfSpeech)}</div></div>`;
+}
+export function baseMeaning(entry){
+  return `<section class="base-definition"><h2>常用释义</h2><p class="base-meaning">${e(entry.baseMeanings.join('；'))}</p></section>`;
+}
+export function componentsHtml(entry){
+  if(!Array.isArray(entry.components)||!entry.components.length)return '';
+  return `<details class="learning-block breakdown-block" data-disclosure="breakdown" open>
+    <summary><span>逐词拆解 <span class="subtle-badge">${entry.components.length} 词</span></span>${icon('chevron')}</summary>
+    <div class="learning-disclosure"><ul class="component-list">${entry.components.map(part=>`<li class="component-row">
+      <div class="component-head"><b lang="en">${e(part.word)}</b>${pos(part.partOfSpeech)}</div>
+      ${part.meaning?`<p class="component-meaning">${e(part.meaning)}</p>`:''}
+      ${miniPronunciation(part,part.word)}
+    </li>`).join('')}</ul></div>
+  </details>`;
+}
+const isMultiPart=word=>/\S\s+\S|[\p{L}\p{N}][\-\u2010-\u2015][\p{L}\p{N}]/u.test(word);
+export function needsEnrichBackfill(entry){
+  return !entry.ipaUK||!entry.ipaUS||(isMultiPart(entry.canonical)&&!entry.components?.length);
+}
+export function backfillStrip(entry,hasContext){
+  return hasContext&&needsEnrichBackfill(entry)?`<div class="backfill-strip"><span>缺少完整英美音标或逐词拆解</span><button type="button" class="small-button" data-backfill>${icon('sparkles')}补全音标与拆解</button></div>`:'';
+}
+export function candidatesHtml(snippet,stateFor){
+  if(!snippet.candidates?.length)return '';
+  return `<section class="candidates"><h2>值得留下的表达</h2>${snippet.candidates.map((c,i)=>{
+    const state=stateFor(i,c),saved=state==='saved',pending=state==='pending';
+    return `<div class="candidate-row"><div class="candidate-text">
+      <div class="candidate-head"><h3 lang="en">${e(c.canonical)}</h3>${pos(c.partOfSpeech)}</div>
+      <p>${e(c.meaning)}</p>${miniPronunciation(c,c.canonical)}
+    </div><button type="button" class="small-button" data-candidate="${i}" ${saved||pending?'disabled':''}${saved?' data-saved':''}>${saved?icon('check')+'已收录':pending?'正在收录':'收录'}</button></div>`;
+  }).join('')}</section>`;
+}

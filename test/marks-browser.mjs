@@ -27,6 +27,223 @@ async function clickFrameControl(page,frame,selector){
  await settleFrame(page,frame);await record('after-scroll-and-settle');await control.click({scroll:'none'});
 }
 const marked=()=>[...CSS.highlights.get('context-reader-known')||[]].map(r=>({text:r.toString(),parent:r.commonAncestorContainer.nodeType===3?r.commonAncestorContainer.parentElement.id:r.commonAncestorContainer.id}));
+async function verifyXReading(library){
+ const status='https://x.com/alice/status/1234567890',home='https://x.com/home';
+ const second='The sinuous coastline made the final leg memorable.';
+ const original='The train slowed at dawn. '+second+' We waited for the tide.';
+ const passage='The sinuous coastline made the final leg';
+ const post=(id,text,url)=>`<article data-testid="tweet"><div data-testid="User-Name">agnostic <a href="${url}"><time>2h</time></a></div><div data-testid="tweetText"><span id="${id}">${text}</span><span data-testid="tweet-text-show-more-link"> Show more agnostic</span></div><div data-testid="like">agnostic likes</div></article>`;
+ const preview=post('x-text',original,status+'?utm_source=timeline');
+ const detail=`<article data-testid="tweet"><header>Different author layout</header><section><div data-testid="tweetText"><span id="x-text">${original}</span></div></section><time>10:30 AM</time><div data-testid="retweet">agnostic</div></article>`;
+ await context.route('https://x.com/**',route=>route.fulfill({status:200,contentType:'text/html;charset=utf-8',body:`<!doctype html><meta charset="utf-8"><title>X reading fixture</title><style>body{margin:0;min-height:1200px;font:22px/1.6 Georgia;color:#e2e2e2;background:#101112}main{max-width:800px;margin:50px auto}article{padding:20px 0}a{color:inherit} [data-testid="User-Name"],[data-testid="like"],[data-testid="retweet"]{font-size:14px}</style><main>${preview}</main>`}));
+ const x=await context.newPage();
+ await x.emulateMedia({colorScheme:'dark'});await library.evaluate(()=>chrome.storage.local.set({appearance:'system'}));
+ await x.addInitScript(extensionOrigin=>{
+  if(location.origin===extensionOrigin&&location.pathname==='/card.html'){
+   window.cardMessages=[];window.cardReads=[];
+   const connect=chrome.runtime.connect.bind(chrome.runtime);
+   chrome.runtime.connect=(...args)=>{
+    const port=connect(...args);
+    return {onMessage:port.onMessage,onDisconnect:port.onDisconnect,postMessage(message){
+     if(message.id)cardReads.push(message.type);
+     port.postMessage(message);
+    }};
+   };
+   const first=new MutationObserver(()=>{
+    if(!document.querySelector('.term-title'))return;
+    window.cardFirstMarkup={title:document.querySelector('.term-title').textContent,base:!!document.querySelector('.base-meaning'),
+     context:!!document.querySelector('.current-context .context-meaning'),loading:!!document.querySelector('.loading-text'),theme:document.documentElement.dataset.theme};
+    first.disconnect();
+   });
+   first.observe(document,{subtree:true,childList:true});
+   window.addEventListener('message',event=>{const data=event.data;if(event.source===parent&&event.isTrusted&&data?.nonce===location.hash.slice(1)&&['cr-init','cr-data'].includes(data.type))cardMessages.push(data);});
+  }else if(location.hostname==='x.com'){
+   window.hoverTiming={};const now=()=>performance.timeOrigin+performance.now();
+   document.addEventListener('pointermove',event=>{if(event.isTrusted)hoverTiming.pointerAt=now();},true);
+   let host;new MutationObserver(()=>{const next=document.getElementById('context-reader-host');if(next&&next!==host)hoverTiming.mountAt=now();host=next;}).observe(document,{subtree:true,childList:true});
+  }
+ },origin);
+ const cdp=await context.newCDPSession(x),worlds=[];
+ cdp.on('Runtime.executionContextCreated',({context:world})=>{if(world.auxData?.type==='isolated')worlds.push(world.id);});
+ await cdp.send('Runtime.enable');await x.goto(home);await x.waitForFunction(()=>CSS.highlights.has('context-reader-known'));
+ let extensionWorld;
+ for(const contextId of worlds){
+  const {result}=await cdp.send('Runtime.evaluate',{contextId,expression:`window.__contextReaderController===true && chrome.runtime.id===${JSON.stringify(origin.slice('chrome-extension://'.length))}`}).catch(()=>({}));
+  if(result?.value===true){extensionWorld=contextId;break;}
+ }
+ assert.ok(extensionWorld,'the production content script must run in the isolated extension world');
+ async function inspect(fn){
+  const result=await cdp.send('Runtime.evaluate',{contextId:extensionWorld,expression:`(${fn})()`,returnByValue:true,awaitPromise:true});
+  assert.equal(result.exceptionDetails,undefined,JSON.stringify(result.exceptionDetails));return result.result.value;
+ }
+ // Measure the real runtime RPCs without replacing the service worker or card.
+ await inspect(()=>{
+  const send=chrome.runtime.sendMessage.bind(chrome.runtime),watched=new Set(['CR_GET_INDEX','CR_PAGE_TASKS','CR_PAGE_PASSAGES','CR_TASK_ANCHORS','CR_CARD_LOAD']);
+  const probe=window.readProbe={records:[],gate:null,hold(){this.gate=new Promise(resolve=>this.release=resolve);},resume(){this.release();this.gate=null;}};
+  chrome.runtime.sendMessage=async(message,...args)=>{
+   if(!watched.has(message.type))return send(message,...args);
+   const {type,payload}=message;
+   const record={type,payload,at:performance.timeOrigin+performance.now(),mounted:!!document.getElementById('context-reader-host')};
+   probe.records.push(record);
+   const gate=type==='CR_CARD_LOAD'&&payload.mode==='known'?probe.gate:null;
+   const result=await send(message,...args);if(gate)await gate;
+   record.settled=true;return result;
+  };
+ });
+ const reads=()=>inspect(()=>readProbe.records),init=frame=>frame.evaluate(()=>cardMessages.find(message=>message.type==='cr-init'));
+ const knownLoads=async()=> (await reads()).filter(r=>r.type==='CR_CARD_LOAD'&&r.payload.mode==='known');
+ async function card(){
+  const frame=x.frames().find(f=>f.url().startsWith(origin+'/card.html'))||await x.waitForEvent('framenavigated',{predicate:f=>f.url().startsWith(origin+'/card.html')});
+  await frame.locator('#close').waitFor();return frame;
+ }
+ async function closeX(frame){
+  await settleFrame(x,frame);await frame.locator('#close').click({scroll:'none'});
+  await x.locator('#context-reader-host').waitFor({state:'detached'});await x.mouse.move(1,1);await x.evaluate(()=>getSelection().removeAllRanges());
+ }
+ async function select(text){
+  await x.locator('#x-text').evaluate((el,text)=>{
+   const n=el.firstChild,at=n.textContent.indexOf(text),range=document.createRange();
+   range.setStart(n,at);range.setEnd(n,at+text.length);
+   getSelection().removeAllRanges();getSelection().addRange(range);el.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
+  },text);
+  const frame=await card();await settleFrame(x,frame);return frame;
+ }
+ async function point(id,text){
+  return x.locator('#'+id).evaluate((el,text)=>{
+   const n=el.firstChild,at=n.textContent.indexOf(text),range=document.createRange();range.setStart(n,at);range.setEnd(n,at+text.length);
+   const r=range.getClientRects()[0];return {x:r.x+r.width/2,y:r.y+r.height/2};
+  },text);
+ }
+ async function hover(text,id='x-text'){
+  const p=await point(id,text);await x.mouse.move(p.x,p.y);return card();
+ }
+ const current=frame=>frame.locator('.current-context .context-meaning').waitFor();
+
+ let frame=await select('sinuous');
+ const request=(await init(frame)).payload.request;
+ assert.equal(request.kind,'term');assert.equal(request.sentence,second);assert.equal(request.context,original);assert.equal(request.source.url,status);assert.equal(request.source.title,'@alice on X');
+ await frame.locator('#run').click();
+ const deadline=Date.now()+15000;let saved;
+ while(Date.now()<deadline){
+  const snapshot=await rpc(library,'CR_SNAPSHOT'),entry=snapshot.entries.find(e=>e.canonical==='sinuous');
+  if(entry?.learning.status==='ready'){saved=snapshot.contexts.find(c=>c.entryId===entry.id);break;}
+  await new Promise(resolve=>setTimeout(resolve,25));
+ }
+ assert.ok(saved);assert.equal(saved.sentence,second);assert.equal(saved.context,original);assert.equal(saved.source.url,status);
+ await x.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].map(r=>r.toString()).join()==='sinuous');
+ await closeX(frame);pass('X preview saves the canonical status and isolates the selected second sentence and tweet body from chrome');
+
+ frame=await select(passage);
+ assert.equal((await init(frame)).payload.request.kind,'passage','seven words without punctuation are a passage');
+ assert.equal(await frame.locator('#run').innerText(),'解析所选句段');
+ assert.equal(await frame.locator('#sentence').innerText(),'扩至所在整句');
+ await frame.locator('#run').click();
+ await x.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===1);
+ await frame.getByRole('heading',{name:'这段在说什么'}).waitFor();await closeX(frame);
+ const beforeHover=calls;
+ frame=await hover('sinuous');await current(frame);await closeX(frame);
+ const previewLoads=await knownLoads();assert.equal(previewLoads.length,1);assert.equal(previewLoads[0].settled,true);
+ const beforeNavigation=await reads();
+ await inspect(()=>readProbe.hold());
+ await x.evaluate(detail=>{history.pushState({},'', '/alice/status/1234567890');document.querySelector('main').innerHTML=detail;},detail);
+ await x.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===1&&CSS.highlights.get('context-reader-known')?.size===1);
+ assert.equal(x.url(),status);
+ const navigationReads=(await reads()).slice(beforeNavigation.length);
+ assert.ok(navigationReads.some(r=>r.type==='CR_PAGE_TASKS'&&r.payload.urls.includes(status)));
+ assert.ok(navigationReads.some(r=>r.type==='CR_PAGE_PASSAGES'&&r.payload.includeOrigin&&r.payload.urls.includes(status)));
+ assert.equal(navigationReads.some(r=>r.type==='CR_GET_INDEX'),false);
+ assert.equal(await x.evaluate(()=>[...CSS.highlights.get('context-reader-passage')][0].toString()),passage);
+ frame=await hover('sinuous');await frame.locator('.base-meaning').waitFor();
+ assert.deepEqual(await frame.evaluate(()=>cardFirstMarkup),{title:'sinuous',base:true,context:false,loading:false,theme:'dark'});
+ assert.equal((await knownLoads()).length,2,'SPA navigation invalidates the preview card cache for the same canonical key');
+ const coldRead=(await knownLoads()).at(-1),coldInit=await init(frame),coldTiming=await x.evaluate(()=>hoverTiming);
+ assert.equal(coldRead.mounted,false);assert.equal(coldRead.settled,undefined);assert.ok(coldRead.at<=coldTiming.mountAt);
+ assert.equal(coldInit.payload.prefetched,undefined,'iframe receives init even while the read is held');
+ assert.deepEqual(coldInit.payload.request, {...request,entryId:coldRead.payload.entryId});
+ const frameUrl=new URL(frame.url());assert.equal(frameUrl.searchParams.get('theme'),'dark');assert.equal(frameUrl.hash.slice(1),coldInit.nonce);
+ await inspect(()=>readProbe.resume());
+ await frame.waitForFunction(()=>cardMessages.some(message=>message.type==='cr-data'));
+ await current(frame);
+ const late=await frame.evaluate(()=>cardMessages.map(m=>({type:m.type,nonce:m.nonce,id:m.result?.data?.current?.id})));
+ assert.deepEqual(late,[{type:'cr-init',nonce:coldInit.nonce,id:undefined},{type:'cr-data',nonce:coldInit.nonce,id:saved.id}]);
+ await settleFrame(x,frame);await x.screenshot({path:join(out,'x-detail-hover.png')});report.screenshots.push('x-detail-hover.png');
+ await closeX(frame);
+ frame=await hover('sinuous');await current(frame);const warmTiming=await x.evaluate(()=>hoverTiming),warmInit=await init(frame);
+ assert.equal((await knownLoads()).length,2,'warm opens reuse the resolved read');
+ assert.equal(warmInit.payload.prefetched.data.current.id,saved.id);
+ assert.equal(await frame.evaluate(()=>cardMessages.length),1);
+ assert.deepEqual(await frame.evaluate(()=>cardReads),[],'warm prefetched cards do not even open a duplicate worker RPC');
+ assert.deepEqual(await frame.evaluate(()=>cardFirstMarkup),{title:'sinuous',base:true,context:true,loading:false,theme:'dark'});
+ assert.equal(calls,beforeHover);
+ const latency=t=>Math.round(t.mountAt-t.pointerAt);
+ report.hover={coldMountMs:latency(coldTiming),warmMountMs:latency(warmTiming),warmCardLoadRequests:0,additionalInference:0};
+ for(const ms of [report.hover.coldMountMs,report.hover.warmMountMs])assert.ok(ms>=0&&ms<250,'pointer-to-host latency: '+ms+'ms');
+ pass('X SPA detail preserves the term context and parallel prefetch; delayed reads deliver once via cr-data and warm reads ship with cr-init');
+ await closeX(frame);
+ await inspect(()=>{
+  const caret=document.caretPositionFromPoint.bind(document);readProbe.hitTests=0;
+  document.caretPositionFromPoint=(...args)=>{readProbe.hitTests++;return caret(...args);};
+ });
+ const unchangedOnScroll=await x.evaluate(async()=>{
+  const highlights=CSS.highlights.get('context-reader-known');
+  for(let i=0;i<20;i++)document.dispatchEvent(new PointerEvent('pointermove',{clientX:i+1,clientY:1}));
+  await new Promise(requestAnimationFrame);
+  scrollTo(0,40);await new Promise(resolve=>setTimeout(resolve,180));
+  const unchanged=scrollY===40&&CSS.highlights.get('context-reader-known')===highlights;
+  scrollTo(0,0);return unchanged;
+ });
+ report.hover.hitTestsPerTwentyMoves=await inspect(()=>readProbe.hitTests);
+ assert.equal(report.hover.hitTestsPerTwentyMoves,1);assert.equal(unchangedOnScroll,true);
+ pass('twenty consecutive pointer events coalesce to one hit test; ordinary scroll leaves the highlight index intact');
+ await library.evaluate(async url=>{
+  const [tab]=await chrome.tabs.query({url});await chrome.tabs.sendMessage(tab.id,{type:'CR_INDEX_CHANGED'});
+ },status);
+ frame=await hover('sinuous');await current(frame);assert.equal((await knownLoads()).length,3,'index changes invalidate the card cache');
+ await closeX(frame);frame=await hover('final leg');await frame.getByRole('heading',{name:'这段在说什么'}).waitFor();
+ assert.equal(await frame.locator('.original-toggle blockquote').innerText(),passage);
+ assert.equal(calls,beforeHover);await closeX(frame);
+ pass('the passage saved on X preview marks and hovers in the detail page with zero extra inference');
+
+ const beforeReplace=(await reads()).length;
+ await x.evaluate(()=>history.replaceState({},'', '?view=fixture'));
+ const replaceReads=(await reads()).slice(beforeReplace);
+ assert.ok(replaceReads.some(r=>r.type==='CR_PAGE_TASKS'),'replaceState refreshes even without a DOM mutation or scroll');
+ assert.ok(replaceReads.some(r=>r.type==='CR_PAGE_PASSAGES'));
+ assert.equal(replaceReads.some(r=>r.type==='CR_GET_INDEX'),false);
+ // An identical post with a different ID must not inherit Alice's passage.
+ const copy=post('x-copy',original,'https://x.com/other/status/555');
+ await x.evaluate(copy=>{history.pushState({},'', '/home');document.querySelector('main').innerHTML=copy;},copy);
+ await x.waitForFunction(()=>CSS.highlights.get('context-reader-known')?.size===1&&!CSS.highlights.get('context-reader-passage')?.size);
+ const beforeGrowth=(await reads()).length;
+ await x.locator('main').evaluate((el,html)=>el.insertAdjacentHTML('beforeend',html),preview);
+ await x.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===1);
+ const growth=(await reads()).slice(beforeGrowth);
+ assert.ok(growth.some(r=>r.type==='CR_PAGE_TASKS'&&r.payload.urls.includes(status)));
+ assert.ok(growth.some(r=>r.type==='CR_PAGE_PASSAGES'&&r.payload.includeOrigin&&r.payload.urls.includes(status)));
+ assert.equal(growth.some(r=>r.type==='CR_GET_INDEX'),false);
+ assert.equal(await x.evaluate(()=>[...CSS.highlights.get('context-reader-passage')][0].startContainer.parentElement.id),'x-text');
+ assert.equal(calls,beforeHover);pass('new X feed rows refresh only passage/task data and identical text in a different tweet does not inherit a passage');
+
+ const taskSource='https://x.com/hedy/status/8080',taskText='They fouled up the timing for everyone.';
+ const {task}=await rpc(library,'CR_SUBMIT',{kind:'term',selected:'fouled',sentence:taskText,context:taskText,before:'They',after:'up the timing for everyone.',source:{url:taskSource,title:'@hedy on X'}});
+ let confirmed;
+ for(let i=0;i<300;i++){
+  confirmed=await rpc(library,'CR_TASK_GET',{id:task.id});if(confirmed?.state==='confirm')break;
+  await new Promise(resolve=>setTimeout(resolve,25));
+ }
+ assert.equal(confirmed?.state,'confirm');assert.equal(await x.evaluate(()=>CSS.highlights.get('context-reader-confirm')?.size||0),0);
+ await x.locator('main').evaluate((el,html)=>el.insertAdjacentHTML('beforeend',html),post('x-task',taskText,taskSource));
+ await x.waitForFunction(()=>CSS.highlights.get('context-reader-confirm')?.size===1&&CSS.highlights.get('context-reader-suggestion')?.size===1);
+ const taskReads=await reads();
+ assert.ok(taskReads.some(r=>r.type==='CR_PAGE_TASKS'&&r.payload.urls.includes(taskSource)));
+ assert.ok(taskReads.some(r=>r.type==='CR_TASK_ANCHORS'&&r.payload.urls.includes(taskSource)&&r.payload.found.includes(task.id)));
+ const beforeConfirmHover=calls;
+ for(let i=0;i<2;i++){frame=await hover('fouled','x-task');await frame.locator('.boundary-status').waitFor();await closeX(frame);}
+ assert.equal((await reads()).filter(r=>r.type==='CR_CARD_LOAD'&&r.payload.request.source.url===taskSource).length,2,'a confirmation task is never cached');
+ assert.equal(calls,beforeConfirmHover);await rpc(library,'CR_TASK_CANCEL',{id:task.id});
+ pass('an X feed row restores its cross-URL confirmation task and reports the right anchor without caching or inference on hover');
+ await cdp.detach();
+}
 try{
  const library=await context.newPage();await library.goto(origin+'/library.html');await rpc(library,'CR_SAVE_SETTINGS',{mode:'api',apiKey:'MARKS_FIXTURE_ONLY',baseUrl:site+'/v1',model:'fixture',protocol:'responses',rememberKey:true});
  const page=await context.newPage();await page.goto(site+'/article');const htmlBefore=await page.locator('#compound').innerHTML();await page.evaluate(()=>{const n=document.querySelector('#compound em').firstChild,r=document.createRange();r.selectNodeContents(n);getSelection().removeAllRanges();getSelection().addRange(r);n.parentElement.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));});
@@ -68,7 +285,12 @@ try{
  await closeCard();await detail.locator('#sentence').evaluate(el=>el.firstChild.textContent=el.textContent.replace('method','approach'));await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===1);await detail.reload();await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===2);pass('changed original text drops only the affected passage mark; unchanged saved anchors recover after refresh');
  await detail.evaluate(()=>{const p=document.createElement('p');p.id='long-repeat';p.textContent='FIRST needle early. '+('ordinary filler '.repeat(300))+'UNIQUE second needle near the end.';document.querySelector('article').append(p);});await detail.evaluate(()=>{const p=document.querySelector('#long-repeat'),n=p.firstChild,at=n.textContent.lastIndexOf('needle'),r=document.createRange();r.setStart(n,at);r.setEnd(n,at+6);getSelection().removeAllRanges();getSelection().addRange(r);scrollBy(0,r.getBoundingClientRect().top-innerHeight/2);p.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));});card=await cardFor();await clickFrameControl(detail,card,'#run');let longTask;for(let i=0;i<200;i++){const task=(await rpc(library,'CR_TASK_LIST')).find(t=>t.selected==='needle');if(task){longTask=await rpc(library,'CR_TASK_GET',{id:task.id});break;}await detail.waitForTimeout(20);}assert.ok(longTask);const longText=await detail.locator('#long-repeat').innerText();assert.equal(locateOccurrence(longText,longTask.request)?.start,longText.lastIndexOf('needle'));assert.ok(longTask.request.context.includes('UNIQUE second needle'));assert.ok(longTask.request.sentence.includes('UNIQUE second needle'));assert.equal(longTask.request.context.includes('FIRST needle'),false);await closeCard();await detail.locator('#long-repeat').evaluate(el=>el.remove());pass('a repeated selection in a long block uses the actual occurrence for both its model context and anchor');
  for(const dark of [false,true])for(const width of [1280,390]){await detail.setViewportSize({width,height:1000});await detail.emulateMedia({colorScheme:dark?'dark':'light'});await detail.evaluate(dark=>{document.body.style.background=dark?'#101112':'#fafafa';document.body.style.color=dark?'#efefef':'#242424';},dark);await detail.screenshot({path:join(out,`hierarchy-${dark?'dark':'light'}-${width}.png`),fullPage:true});report.screenshots.push(`hierarchy-${dark?'dark':'light'}-${width}.png`);}
- const popup=await context.newPage();await popup.goto(origin+'/popup.html');await popup.locator('.mark-legend summary').click();assert.equal(await popup.locator('.mark-legend dd').count(),7);await popup.screenshot({path:join(out,'marker-legend.png')});report.screenshots.push('marker-legend.png');
+ await verifyXReading(library);
+ const popup=await context.newPage();await popup.goto(origin+'/popup.html');await popup.locator('.mark-legend summary').click();assert.equal(await popup.locator('.mark-legend dd').count(),7);
+ const samples=await popup.locator('.mark-legend dt span').evaluateAll(nodes=>nodes.map(node=>{const style=getComputedStyle(node);return {text:node.textContent,foreground:style.color,background:style.backgroundColor};}));
+ for(const {text,foreground,background} of samples){const values=[luminance(foreground),luminance(background)].sort((a,b)=>b-a);assert.ok((values[0]+.05)/(values[1]+.05)>=4.5,text+' meets AA');}
+ pass('all seven rendered marker styles retain at least 4.5:1 text contrast');
+ await popup.screenshot({path:join(out,'marker-legend.png')});report.screenshots.push('marker-legend.png');
  assert.deepEqual(report.errors,[]);report.modelRequests=calls;report.passed=true;
 }catch(error){report.passed=false;report.failure=error.stack;const ui=context.pages().find(p=>p.url().startsWith(origin));if(ui)report.library=await rpc(ui,'CR_SNAPSHOT').catch(()=>null);report.pages=await Promise.all(context.pages().filter(p=>p.url().startsWith(site)).map(async p=>({url:p.url(),marks:await p.evaluate(()=>[...CSS.highlights].map(([key,h])=>[key,[...h].map(r=>r.toString())])).catch(()=>null)})));console.error(error.stack);await context.pages().at(-1)?.screenshot({path:join(out,'failure.png')}).catch(()=>{});process.exitCode=1;}
 finally{await writeFile(join(out,'report.json'),JSON.stringify(report,null,2));await context.close();await new Promise(r=>server.close(r));console.log('REPORT '+out);}

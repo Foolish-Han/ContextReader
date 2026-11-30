@@ -1,5 +1,7 @@
 # 开发指南
 
+当前基线：0.8.0。改完扩展源码后，重建根目录的 `dist`，在 Chrome 重新加载扩展，再刷新正在阅读的网页。
+
 ## 环境
 
 - 开发与自动回归：Node.js 22.22.2+（22.x）、24.15.0+（24.x）或 26+、npm、Git；浏览器套件使用 Playwright 当前平台的 Chromium。
@@ -18,7 +20,7 @@ npm run verify:repo
 
 `npm test` 会生成固定上游源码的测试运行时。产品使用 `src/background/oauth.mjs` 的浏览器适配，不构建或启动 Node 认证助手；`vendor` 的原始固定源码保留供来源审计和回归。
 
-在 `chrome://extensions` 加载根目录 `dist`。修改源码后重新 build、重新加载扩展、刷新文章。不要把生成文件直接改成新的源码，也不要把浏览器安装路径指向一次性的历史发行目录。
+在 `chrome://extensions` 加载根目录 `dist`。不要将生成文件改作源码，也不要把开发安装路径指向一次性的历史发行目录。
 
 ## 浏览器回归
 
@@ -35,7 +37,7 @@ npm run test:weread
 
 各套件在 `test-results` 创建自己的 Chrome 资料和模拟服务，不复用日常 Chrome，不需要真人密钥、Google 登录或 ChatGPT 额度。请保持此隔离。
 
-`test:marks` 检查连字符内部表达、多个 article、动态信息流、节点复用、正文链接、CSS 可见性变化、句段定位/重叠/跨段/缓存、确认/取消/左右补全、未知读音和词条一致性，以及标记的浅深/窄屏对比度。`test:ui` 检查主要模块、主题、键盘、修订、备份、失败状态和窄屏；`test:cloud` 验证模拟 Drive 的线请求、合并、删除和重新生成；`test:async` 覆盖并发/排队、关闭页面及后台重启；`test:auto` 覆盖站点默认启用与停用恢复。`test:oauth` 验证无回环服务时的真实 Chrome 回调接收、完整浏览器退出后恢复登录、扩展重新加载与版本升级后复用账号、过期刷新、账号/模型显示、退出及取消，OAuth/JWKS 使用合成服务。
+`test:ui` 用“查词并收录”“解析所选句段”和整句按钮验证选区边界，也检查发音与复制、知识库筛选/修订/删除、主题和窄屏。`test:marks` 覆盖连字符、动态信息流、X 预览与详情、SPA 导航、句段锚定及悬停只读。`test:cloud` 使用模拟 Drive 验证合并、重新生成和删除；`test:async` 覆盖并发与中断恢复；`test:auto` 覆盖站点默认启用与停用恢复。`test:oauth` 用合成 OAuth/JWKS 服务验证真实 Chromium 的回调、重启/升级复用账号、刷新、退出和取消。完整范围见[界面与验证](ui-review.md)。
 
 `test:live`、`test:e2e` 等真人服务脚本不在 CI 中运行。必须由本人明确进行登录和授权，不能为了复测撤销或重新索取已有授权。
 
@@ -47,7 +49,7 @@ npm run test:weread
 
 `extension/public-key.json` 和 `extension/google-oauth.json` 为需要随应用分发的公开配置。扩展 ID 固定为 `hndhiknbifkbmpebjflifdecfpcliddd`，不要随意重新生成。
 
-API Key、OAuth 凭据、`.local`、浏览器 profile、知识库备份和私人调研记录不得提交。`.gitignore` 对文档使用公开白名单，发布检查只扫描受控文件并检查引用。
+API Key、OAuth 凭据、`.local`、浏览器 profile、知识库备份和私人调研记录不得提交。公开截图从 `test:ui` 新生成的 `test-results/ui-audit-*` 报告中挑选，0.8 的批准截图放在 `docs/assets/v0.8/`，不收录浏览器资料、备份或整份测试产物。`npm run verify:repo` 检查受控文件、文档链接和构建版本；本地打包前需要已提交且干净的检出。
 
 ## 第三方与界面
 

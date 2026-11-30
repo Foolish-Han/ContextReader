@@ -38,6 +38,7 @@ docs/*
 !docs/assets/
 docs/assets/*
 !docs/assets/v0.7/
+!docs/assets/v0.8/
 !docs/verification/
 docs/verification/*
 !docs/verification/project-v0.7.tap

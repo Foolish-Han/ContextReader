@@ -14,8 +14,7 @@ const manifest={manifest_version:3,name:'语境 Context Reader',version,descript
 try{const google=JSON.parse(await readFile(join(root,'extension','google-oauth.json'),'utf8'));if(!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(google.clientId||''))throw new Error('Invalid Google OAuth Client ID');manifest.oauth2={client_id:google.clientId,scopes:['https://www.googleapis.com/auth/drive.appdata']};}catch(error){if(error.code!=='ENOENT')throw error;}
 await writeFile(join(out,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
 await cp(join(root,'extension'),out,{recursive:true,filter:src=>!src.endsWith('public-key.json')&&!src.endsWith('google-oauth.json')});
-await cp(join(root,'src','ui','ui.css'),join(out,'ui.css'));
-const scales=['slate','teal','jade','amber','red'];
+const scales=['sand','teal','amber','jade','orange','red'];
 let palette='/* Radix Colors 3.0.0, MIT. Original light and dark scales. */\n';
 for(const scale of scales)for(const suffix of ['','-alpha','-dark','-dark-alpha'])palette+=await readFile(join(root,'node_modules','@radix-ui','colors',scale+suffix+'.css'),'utf8');
 for(const scale of ['black-alpha','white-alpha'])palette+=await readFile(join(root,'node_modules','@radix-ui','colors',scale+'.css'),'utf8');
@@ -27,7 +26,18 @@ await cp(join(root,'vendor','siwc-local','MODIFICATIONS.md'),join(out,'licenses'
 await cp(join(root,'node_modules','jose','LICENSE.md'),join(out,'licenses','jose-MIT.txt'));
 await cp(join(root,'node_modules','@radix-ui','colors','LICENSE'),join(out,'licenses','radix-colors-MIT.txt'));
 await cp(join(root,'node_modules','lucide','LICENSE'),join(out,'licenses','lucide-ISC.txt'));
-for(const pkg of ['geist','inter','noto-sans-sc','literata','noto-serif-sc']){const source=join(root,'node_modules','@fontsource-variable',pkg);const fontCss=(await readFile(join(source,'index.css'),'utf8')).replaceAll('url(./files/','url('+pkg+'/');await mkdir(join(out,'fonts',pkg),{recursive:true});for(const file of new Set([...fontCss.matchAll(/url\(([^)]+)\)/g)].map(m=>m[1].split('/').at(-1))))await cp(join(source,'files',file),join(out,'fonts',pkg,file));await writeFile(join(out,'fonts',pkg+'.css'),fontCss);await cp(join(source,'LICENSE'),join(out,'fonts',pkg+'-LICENSE'));}
+const fonts=[];
+for(const pkg of ['geist','inter','noto-sans-sc','literata','noto-serif-sc']){
+  const source=join(root,'node_modules','@fontsource-variable',pkg),destination=join(out,'fonts',pkg);
+  const fontCss=await readFile(join(source,'index.css'),'utf8');
+  await mkdir(destination,{recursive:true});
+  for(const file of new Set([...fontCss.matchAll(/url\(\.\/files\/([^)]+)\)/g)].map(m=>m[1])))await cp(join(source,'files',file),join(destination,file));
+  fonts.push(fontCss.replaceAll('url(./files/','url(fonts/'+pkg+'/'));
+  // The static OAuth return page links these two font stylesheets directly.
+  if(pkg==='geist'||pkg==='noto-sans-sc')await writeFile(join(out,'fonts',pkg+'.css'),fontCss.replaceAll('url(./files/','url('+pkg+'/'));
+  await cp(join(source,'LICENSE'),join(out,'fonts',pkg+'-LICENSE'));
+}
+await writeFile(join(out,'ui.css'),[palette,...fonts,await readFile(join(root,'src/ui/ui.css'),'utf8')].join('\n'));
 const common={bundle:true,platform:'browser',target:'chrome114',logLevel:'warning',minify:false};
 await build({...common,format:'esm',entryPoints:{background:join(root,'src/background/main.mjs'),card:join(root,'src/ui/card.mjs'),popup:join(root,'src/ui/popup.mjs'),library:join(root,'src/ui/library.mjs'),options:join(root,'src/ui/options.mjs')},outdir:out});
 await build({...common,format:'iife',entryPoints:[join(root,'src/content/main.mjs')],outfile:join(out,'content.js')});

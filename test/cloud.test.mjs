@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createRepository} from '../src/shared/store.mjs';
 import {createCloudSync} from '../src/background/cloud-sync.mjs';
 import {createGoogleDrive,DRIVE_SCOPE} from '../src/background/google-drive.mjs';
+import {validateCloud} from '../src/shared/cloud.mjs';
 const adapter=()=>{let saved;return {read:async()=>structuredClone(saved),write:async d=>{saved=structuredClone(d);}};};
 const repository=()=>createRepository(adapter());
 const expression={canonical:'tacitly',surface:'tacitly',kind:'word',ipa:'',ipaUK:'/ˈtæs.ɪt.li/',ipaUS:'/ˈtæs.ɪt.li/',partOfSpeech:'副词',baseMeanings:['默示地'],meaning:'隐性地学会',note:'与 explicitly 对照。'};
@@ -89,4 +90,100 @@ test('missing OAuth configuration never opens a login or accesses Google',async(
 test('Drive wire requests use only appDataFolder and keep OAuth tokens out of returned metadata',async()=>{
  const sent=[],tokens=[];const drive=createGoogleDrive({clientId:'1234-public.apps.googleusercontent.com',identity:{getAuthToken:async options=>{tokens.push(options);return {token:'TEST_ONLY_TOKEN',grantedScopes:[DRIVE_SCOPE]};},removeCachedAuthToken:async()=>{}},fetcher:async(url,options)=>{sent.push({url,options});if(url.includes('/about?'))return Response.json({user:{permissionId:'account',displayName:'Test'}});if(url.includes('/files?')&&!url.includes('/upload/'))return Response.json({files:[]});return Response.json({id:'file-1',modifiedTime:'now'});}});
  await drive.authorize(true);assert.equal((await drive.account()).id,'account');await drive.files();const r=repository();await save(r);await drive.write(await envelope(r));assert.deepEqual(tokens[0].scopes,[DRIVE_SCOPE]);assert.equal(new URL(sent[1].url).searchParams.get('spaces'),'appDataFolder');assert.ok(sent[2].options.body.includes('"parents":["appDataFolder"]'));assert.ok(sent.every(s=>s.options.headers.Authorization==='Bearer TEST_ONLY_TOKEN'));
+});
+
+const compound={...expression,canonical:'domain-agnostic',surface:'domain-agnostic',kind:'compound',ipaUK:'/dəʊmeɪn æɡnɒstɪk/',ipaUS:'/doʊmeɪn æɡnɑstɪk/',components:[
+ {word:'domain',ipaUK:'/dəʊmeɪn/',ipaUS:'/doʊmeɪn/',partOfSpeech:'名词',meaning:'领域'},
+ {word:'agnostic',ipaUK:'/æɡnɒstɪk/',ipaUS:'/æɡnɑstɪk/',partOfSpeech:'形容词',meaning:'不依赖特定领域'}
+]};
+const compoundRequest={...request(),selected:compound.surface,sentence:'It is domain-agnostic.',context:'It is domain-agnostic.',before:'It is',after:'.'};
+const entryRegisters=payload=>payload.extensions.entryComponents;
+const snippetResult={meaning:'句意',explanation:'结构',uncertainty:'',candidates:[compound]};
+const snippetRequest={...compoundRequest,kind:'passage',selected:compoundRequest.sentence,before:'',after:''};
+
+// Exact field allowlists shipped in v0.7.5. Its validator looks at version and
+// documents, ignores top-level extras, and rejects unknown document fields.
+const V075_FIELDS={
+ entries:'canonical aliases kind ipa ipaUK ipaUS partOfSpeech baseMeanings note paused edited learning createdAt'.split(' '),
+ contexts:'entryKey hash hashAliases selected surface sentence context before after meaning explanation uncertainty source provider createdAt'.split(' '),
+ snippets:'hash text context sentence before after meaning explanation uncertainty candidates source provider createdAt'.split(' ')
+};
+function checkV075(payload){
+ assert.equal(payload.format,'context-reader-sync');assert.equal(payload.version,1);
+ for(const doc of payload.documents){
+  for(const name of Object.keys(doc.fields))assert.ok(V075_FIELDS[doc.group].includes(name),`${doc.group}.${name}`);
+  if(doc.present.value)for(const name of V075_FIELDS[doc.group])assert.ok(doc.fields[name],`${doc.group}.${name}`);
+ }
+}
+test('v1 cloud wire remains valid for v0.7.5 and v0.8 peers sync breakdowns and candidate data',async()=>{
+ const a=repository(),b=repository();await save(a,'ordinary');await a.saveTerm(compound,compoundRequest,'compound',{});
+ await a.saveSnippet(snippetResult,snippetRequest,'snippet',{});
+ const sent=await envelope(a);assert.doesNotThrow(()=>checkV075(sent));assert.doesNotThrow(()=>validateCloud(sent));
+ const ids=Object.keys(entryRegisters(sent));assert.equal(ids.length,1);assert.equal(sent.documents.find(doc=>doc.id===ids[0]).key,compound.canonical);
+ const legacy=structuredClone(sent);delete legacy.extensions;
+ const legacySnippet=legacy.documents.find(doc=>doc.group==='snippets');
+ for(const candidate of legacySnippet.fields.candidates.value)delete candidate.components;
+ await b.mergeCloud([legacy]);const before=await b.cached('compound');assert.deepEqual(before.entry.components,[]);assert.equal(before.entry.id,(await b.index()).find(e=>e.canonical===compound.canonical).id);
+ assert.equal(await b.mergeCloud([sent]),true);
+ const after=await b.cached('compound');assert.equal(after.entry.id,before.entry.id);assert.deepEqual(after.entry.components,compound.components);
+ assert.deepEqual((await b.index()).find(e=>e.id===after.entry.id).components,compound.components);
+ assert.deepEqual((await b.cached('snippet')).snippet.candidates[0].components,compound.components);
+ await a.mergeCloud([legacy]);assert.deepEqual((await a.cached('compound')).entry.components,compound.components);
+});
+
+test('component registers merge deterministically by Lamport stamp, even with identical base documents',async()=>{
+ const a=repository(),b=repository(),third=repository();await a.saveTerm(compound,compoundRequest,'compound',{});
+ const left=await envelope(a),right=structuredClone(left),low=Object.values(entryRegisters(left))[0],high=Object.values(entryRegisters(right))[0];
+ low.stamp=[low.stamp[0],'a-device'];high.stamp=[low.stamp[0],'z-device'];high.value[0].meaning='由另一台设备更新';
+ await b.mergeCloud([right,left]);await third.mergeCloud([left,right]);
+ assert.equal((await b.cached('compound')).entry.components[0].meaning,'由另一台设备更新');
+ assert.deepEqual((await third.cached('compound')).entry.components,(await b.cached('compound')).entry.components);
+ assert.equal(await b.mergeCloud([left,right]),false);
+});
+
+test('component validation rejects the full cloud batch on bad stamps, references, types, lengths and extra fields',async()=>{
+ const a=repository(),b=repository();await a.saveTerm(compound,compoundRequest,'compound',{});const good=await envelope(a);
+ const badCases=[
+  input=>{input.extensions=[];},input=>{input.extensions.foreign={};},input=>{input.extensions.entryComponents=null;},
+  input=>{entryRegisters(input)['entries:'+'0'.repeat(64)]=Object.values(entryRegisters(input))[0];},
+  (_input,reg)=>{reg.stamp=[-1,'invalid'];},(_input,reg)=>{reg.unexpected=true;},(_input,reg)=>{reg.value=[];},
+  (_input,reg)=>{reg.value=Array(11).fill(reg.value[0]);},(_input,reg)=>{reg.value[0].meaning='义'.repeat(401);},
+  (_input,reg)=>{reg.value[0].extra='no';},(_input,reg)=>{reg.value[0].word={};},(_input,reg)=>{delete reg.value[0].ipaUS;}
+ ];
+ for(const change of badCases){
+  const malformed=structuredClone(good);change(malformed,Object.values(entryRegisters(malformed))[0]);
+  assert.throws(()=>validateCloud(malformed),/拆解字段/);
+  await assert.rejects(b.mergeCloud([good,malformed]),/拆解字段/);
+  assert.equal((await b.snapshot()).entries.length,0);assert.equal((await b.cloudStatus()).version,0);
+ }
+});
+
+test('entry deletion and immediate offline re-add reset obsolete components, even from a later offline field stamp',async()=>{
+ const a=repository(),b=repository(),c=repository();const saved=await a.saveTerm(compound,compoundRequest,'old',{}),before=await envelope(a);
+ await b.mergeCloud([before]);assert.equal((await b.cached('old')).entry.components.length,2);
+ await a.deleteEntry(saved.entry.id);const gone=await envelope(a);
+ assert.equal(gone.extensions,undefined);assert.equal(gone.documents.find(d=>d.group==='entries').present.value,false);
+ await a.saveTerm({...compound,components:[]},compoundRequest,'reborn',{});const reborn=await envelope(a);
+ const entryDoc=reborn.documents.find(d=>d.group==='entries');assert.ok(entryDoc.reset);assert.equal(reborn.extensions,undefined);
+ const stale=structuredClone(before);Object.values(entryRegisters(stale))[0].stamp=[entryDoc.present.stamp[0]+100,'stale-device'];
+ await b.mergeCloud([reborn,stale]);await c.mergeCloud([stale,gone,reborn]);
+ for(const repo of [b,c]){
+  const rebuilt=(await repo.snapshot()).entries[0];assert.equal(rebuilt.canonical,compound.canonical);assert.deepEqual(rebuilt.components,[]);
+  assert.equal((await envelope(repo)).extensions,undefined);
+ }
+});
+
+test('snippet deletion emits a v1 tombstone, invalidates both devices’ indexes and cancels remote target tasks',async()=>{
+ const a=repository(),b=repository(),first=await a.saveSnippet(snippetResult,snippetRequest,'passage',{});
+ await a.saveSnippet(snippetResult,{...snippetRequest,source:{url:'https://example.com/other'}},'keep',{});
+ const before=await envelope(a);await b.mergeCloud([before]);
+ const {snippet:remote}=await b.cached('passage');assert.equal((await b.getSnippet(remote.id)).snippet.meaning,'句意');
+ await b.transaction(d=>{d.tasks=[{id:'replace',replaceContextId:remote.id,state:'running',attempt:3,output:{data:'old'}},{id:'result',snippetId:remote.id,state:'queued',attempt:0}];});
+ await a.deleteSnippet(first.id);const deleted=await envelope(a),tombstone=deleted.documents.find(doc=>doc.group==='snippets'&&!doc.present.value);
+ assert.ok(tombstone?.reset);assert.deepEqual(tombstone.fields,{});assert.doesNotThrow(()=>checkV075(deleted));
+ assert.equal((await a.internal()).deletedCloudSnippets[0].snippetId,first.id);
+ await b.mergeCloud([deleted,before]);await a.mergeCloud([await envelope(b)]);
+ for(const repo of [a,b]){assert.equal(await repo.cached('passage'),null);assert.ok(await repo.cached('keep'));assert.deepEqual(await repo.passageIndex(snippetRequest.source.url),[]);}
+ const tasks=(await b.internal()).tasks;assert.deepEqual(tasks.map(t=>[t.state,t.attempt]),[['canceled',4],['canceled',1]]);assert.ok(!Object.hasOwn(tasks[0],'output'));
+ assert.equal(await b.getSnippet(remote.id),null);
 });
