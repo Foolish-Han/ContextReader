@@ -26,6 +26,7 @@ await cp(join(root,'vendor','siwc-local','MODIFICATIONS.md'),join(out,'licenses'
 await cp(join(root,'node_modules','jose','LICENSE.md'),join(out,'licenses','jose-MIT.txt'));
 await cp(join(root,'node_modules','@radix-ui','colors','LICENSE'),join(out,'licenses','radix-colors-MIT.txt'));
 await cp(join(root,'node_modules','lucide','LICENSE'),join(out,'licenses','lucide-ISC.txt'));
+for(const pkg of ['en-inflectors','en-stemmer'])await cp(join(root,'node_modules',pkg,'LICENSE.md'),join(out,'licenses',pkg+'-MIT.txt'));
 const fonts=[];
 for(const pkg of ['geist','inter','noto-sans-sc','literata','noto-serif-sc']){
   const source=join(root,'node_modules','@fontsource-variable',pkg),destination=join(out,'fonts',pkg);

@@ -21,6 +21,7 @@ The authentication component and its changes are documented in [MODIFICATIONS.md
 | --- | --- | --- |
 | OpenAI JavaScript SDK | Apache-2.0 | `dist/licenses/openai-APACHE-2.0.txt` after build |
 | Radix Colors | MIT | `dist/licenses/radix-colors-MIT.txt` after build |
+| en-inflectors and en-stemmer | MIT | `dist/licenses/en-inflectors-MIT.txt` and `dist/licenses/en-stemmer-MIT.txt` after build |
 | Lucide icons, including the book mark | ISC | `dist/licenses/lucide-ISC.txt` after build |
 | Geist, Inter, Literata, Noto Sans SC, Noto Serif SC | SIL Open Font License | `dist/fonts/*-LICENSE` after build |
 | jose, proper-lockfile, fflate (development ZIP tooling) and transitive npm dependencies | Their package licenses | Installed with the pinned `package-lock.json`; notices travel with the npm packages |

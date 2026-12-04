@@ -1,7 +1,7 @@
 import {
   rpc,$,brand,announce,wireTabs,wireReadingTools,candidateCollection,rememberDisclosures,restoreDisclosures,
 } from './client.mjs';
-import {escapeHtml as e,keyOf,norm,expressionKind,sourceLabel,canonicalizeSourceUrl,surroundings} from '../shared/core.mjs';
+import {escapeHtml as e,keyOf,norm,expressionKind,sourceLabel,canonicalizeSourceUrl,passageCandidateRequest} from '../shared/core.mjs';
 import {
   historyHtml,learningHtml,termHeading,quote,closeIcon,bookIcon,baseMeaning,sourceLink,
   componentsHtml,backfillStrip,copyButton,candidatesHtml,
@@ -225,14 +225,15 @@ function expressionDetail(entry,contexts){
 function snippetDetail(snippet){
   const saved=new Set(),url=canonicalizeSourceUrl(snippet.source?.url);
   for(const c of snapshot.contexts){
-    if(canonicalizeSourceUrl(c.source?.url)===url&&norm(c.context)===norm(snippet.context)&&norm(c.sentence)===norm(snippet.sentence)){
+    if(canonicalizeSourceUrl(c.source?.url)===url&&norm(c.context)===norm(snippet.context)){
       saved.add(JSON.stringify([c.entryId,keyOf(c.selected),norm(c.before),norm(c.after)]));
     }
   }
   const ids=new Map(snapshot.entries.map(entry=>[keyOf(entry.canonical),entry.id]));
   const stateFor=(i,c)=>{
-    const edges=surroundings(snippet.context,c.surface)||{before:'[位置未确认]',after:''};
-    const collected=saved.has(JSON.stringify([ids.get(keyOf(c.canonical)),keyOf(c.surface),edges.before,edges.after]));
+    const request=passageCandidateRequest(snippet,c);
+    if(!request)return 'unlocated';
+    const collected=saved.has(JSON.stringify([ids.get(keyOf(c.canonical)),keyOf(request.selected),request.before,request.after]));
     return collected?'saved':candidates.state(snippet,i);
   };
   return `${detailTopline('句段笔记')}<div class="heading-tools"><h2 class="passage-heading">这段在说什么</h2>${copyButton(snippet.meaning,'复制句段释义')}</div>

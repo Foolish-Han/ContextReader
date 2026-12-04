@@ -1,7 +1,7 @@
+import {norm,keyOf,formText,literalRanges,locateOccurrence,selectionEdges,PREFIX_ABBREVIATION,ABBREVIATION,INITIAL} from './text.mjs';
+export {norm,keyOf,makeMatcher,locateOccurrence,expandSelection} from './text.mjs';
 export const VERSION = 1;
 export const DEFAULTS = Object.freeze({ mode: 'oauth', model: '', oauthModel:'gpt-6-luna', oauthProfileId:'', baseUrl: 'https://api.openai.com/v1', protocol: 'responses', rememberKey: false });
-export const norm = value => String(value ?? '').normalize('NFC').replace(/\s+/gu, ' ').trim();
-export const keyOf = value => norm(value).toLocaleLowerCase('en-US');
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function safeUrl(value) {
   try { const u = new URL(value); if (!['https:', 'http:'].includes(u.protocol)) return ''; u.username = ''; u.password = ''; u.hash = ''; for (const name of [...u.searchParams.keys()]) if (/^(utm_|token$|auth$|session$|key$|signature$)/i.test(name)) u.searchParams.delete(name); return u.href; } catch { return ''; }
@@ -79,9 +79,6 @@ export function cleanPronunciationUncertainty(text,hasIpa) {
 }
 
 const sentenceSegmenter=new Intl.Segmenter('en',{granularity:'sentence'});
-const PREFIX_ABBREVIATION=/(?:^|[^\p{L}\p{N}])(?:Mr|Mrs|Ms|Dr|Prof|vs|e\.g|i\.e)\.$/iu;
-const ABBREVIATION=/(?:^|[^\p{L}\p{N}])(?:Sr|Jr|St|etc|No|Fig|Inc|Ltd|Corp|Co|U\.S|U\.K)\.$/iu;
-const INITIAL=/(?:^|[^\p{L}\p{N}])[A-Z]\.$/u;
 const NEW_SENTENCE=/^(?:I|He|She|It|Its|We|They|The|This|That|These|Those|Then|Next|However|Meanwhile|But|And|Another|Afterwards?|In|On|At|For|When|After|Before)\b/u;
 function isFalseSentenceBreak(text,index) {
   const left=text.slice(0,index),right=text.slice(index),tail=left.trimEnd(),head=right.trimStart();
@@ -108,7 +105,16 @@ export function extractSentence(text,start,end,maxLen=2200) {
   return norm(input.slice(lo,hi));
 }
 
-const lexicalTokens=value=>keyOf(value).replace(/’/gu,"'").replace(/[\u2010-\u2015]/gu,'-').match(/[\p{L}\p{M}\p{N}]+(?:['-][\p{L}\p{M}\p{N}]+)*/gu)||[];
+export function selectionKind(value){
+  const text=norm(value),words=text.split(/\s+/u);
+  if(text.length>80||words.length>=7)return 'passage';
+  if(words.length<2)return 'term';
+  const tail=text.replace(/["'’”)]*$/u,'');
+  const stop=/[.!?]$/u.test(tail)&&!PREFIX_ABBREVIATION.test(tail)&&!ABBREVIATION.test(tail)&&!INITIAL.test(tail);
+  return stop||extractSentence(text,0,1).length<text.length?'passage':'term';
+}
+
+const lexicalTokens=value=>keyOf(formText(value)).match(/[\p{L}\p{M}\p{N}]+(?:['-][\p{L}\p{M}\p{N}]+)*/gu)||[];
 function regularInflection(base,word) {
   if(!/^[a-z]{2,}$/u.test(base))return false;
   const consonantY=/[^aeiou]y$/u.test(base),stem=consonantY?base.slice(0,-1)+'i':base;
@@ -154,79 +160,29 @@ export function sanitizeRequest(input) {
 export async function digest(value) { const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(x => x.toString(16).padStart(2, '0')).join(''); }
 export function providerIdentity(s) { return JSON.stringify([s.mode, s.mode==='oauth'?s.oauthModel||s.model||'':s.model||'', s.mode==='oauth'?'https://api.openai.com/v1':s.baseUrl, s.mode==='oauth'?'responses':s.protocol, 'explanation-v2',...(s.mode==='oauth'?[s.oauthProfileId||'']:s.apiKeyId?[s.apiKeyId]:[])]); }
 export async function contextKey(request, provider = '') { return digest(JSON.stringify([request.kind, keyOf(request.selected), norm(request.sentence), norm(request.context),norm(request.before),norm(request.after),request.source.url, provider])); }
-export function surroundings(context,surface,hint=''){const text=norm(context),needle=norm(surface);const positions=[];let i=-1;while((i=text.toLowerCase().indexOf(needle.toLowerCase(),i+1))>=0){if(!hint||norm(text.slice(0,i)).endsWith(norm(hint).slice(-100)))positions.push(i);if(!needle)break;}if(positions.length!==1)return null;const at=positions[0];return {before:norm(text.slice(0,at)).slice(-400),after:norm(text.slice(at+needle.length)).slice(0,400)};}
+export function surroundings(context,surface){
+  const text=norm(context),spans=literalRanges(text,surface,{whole:false});
+  return spans.length===1?selectionEdges(text,spans[0].start,spans[0].end):null;
+}
+
+export function passageCandidateRequest(snippet,candidate){
+  const context=norm(snippet.context||snippet.text);
+  const anchored=typeof snippet.before==='string'&&typeof snippet.after==='string';
+  const found=anchored&&locateOccurrence(context,{...snippet,selected:snippet.text,context});
+  const spans=anchored?(found?[found]:[]):literalRanges(context,snippet.text,{whole:false});
+  if(spans.length!==1)return null;
+  const within=spans[0],matches=literalRanges(context,candidate.surface).filter(range=>range.start>=within.start&&range.end<=within.end);
+  if(matches.length!==1)return null;
+  const {start,end}=matches[0],selected=context.slice(start,end);
+  if(selected.length>160)return null;
+  return {kind:'term',selected,context,sentence:extractSentence(context,start,end)||selected,
+    ...selectionEdges(context,start,end),source:snippet.source,entryId:''};
+}
 export function errorText(error) { return String(error?.message || error || '请求未完成。').replace(/(?:sk-[\w-]{8,}|Bearer\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+)/gi, '[已隐藏]').slice(0, 500); }
 export function sourceLabel(source) { try { return new URL(source.url).hostname.replace(/^www\./, ''); } catch { return source.title || '原文'; } }
 export function emptyLibrary() { return { version: VERSION, entries: [], contexts: [], snippets: [] }; }
-export function expressionKind(expression){const canonical=norm(expression.canonical);return expression.kind==='word'&&/[\p{L}\p{N}][\-\u2010-\u2015][\p{L}\p{N}]/u.test(canonical)?'compound':expression.kind;}
-
-// Reattach only an unambiguous occurrence in an unchanged context. Never mark
-// every spelling of a submitted word or guess a new position after text edits.
-export function locateOccurrence(text,request){
- if(text.normalize('NFC')!==text)return null;
- const clean=[],offsets=[];let space=false;
- for(let i=0;i<text.length;i++){if(/\s/u.test(text[i])){if(!space){clean.push(' ');offsets.push(i);}space=true;}else{space=false;clean.push(text[i]);offsets.push(i);}}
- let normalized=clean.join('');if(normalized.startsWith(' ')){normalized=normalized.slice(1);offsets.shift();}normalized=normalized.trimEnd();
- const context=norm(request.context),needle=norm(request.selected);if(!needle||!context||!normalized.includes(context))return null;
- const hits=[];let at=-1;while((at=normalized.toLowerCase().indexOf(needle.toLowerCase(),at+1))>=0){const before=norm(normalized.slice(0,at)).slice(-400),after=norm(normalized.slice(at+needle.length)).slice(0,400);if(before===norm(request.before)&&after===norm(request.after))hits.push({start:offsets[at],end:offsets[at+needle.length-1]+1});}
- return hits.length===1?hits[0]:null;
-}
-// A boundary suggestion must contain the submitted occurrence, including when
-// it expands to the left. Trimming only outer punctuation is also allowed. A matching phrase elsewhere is not evidence.
-export function expandSelection(request,surface){const context=norm(request.context),selected=norm(surface),original=locateOccurrence(context,request);if(!selected||!original)return null;const positions=[];let at=-1;while((at=context.toLowerCase().indexOf(selected.toLowerCase(),at+1))>=0)if(at<=original.start&&at+selected.length>=original.end||at>=original.start&&at+selected.length<=original.end&&/^[\s\p{P}]*$/u.test(context.slice(original.start,at)+context.slice(at+selected.length,original.end)))positions.push(at);if(positions.length!==1)return null;const start=positions[0];return {...request,selected,before:norm(context.slice(0,start)).slice(-400),after:norm(context.slice(start+selected.length)).slice(0,400)};}
-
-// Hyphens separate exact lexical components; they do not license guessed inflections.
-export const WORD_CHAR = /[\p{L}\p{N}_'’]/u;
-const wordChar = c => !!c && WORD_CHAR.test(c);
-const invisible = /[\u00ad\u200b\ufeff]/u;
-const invisibles = new RegExp(invisible.source, 'gu');
-const matchChar=c=>/[\u2010-\u2015]/u.test(c)?'-':c.toLowerCase();
-export function makeMatcher(entries) {
-  const root = new Map();
-  for (const entry of entries) {
-    if (entry.paused) continue;
-    const aliases = new Set([entry.canonical, ...(entry.aliases || [])].map(value => norm(String(value ?? '').replace(invisibles, ''))));
-    for (const alias of aliases) {
-      if (!alias || alias.length > 150) continue;
-      let node = root;
-      for (const original of alias) {
-        const c = matchChar(original);
-        if (!node.has(c)) node.set(c, new Map());
-        node = node.get(c);
-      }
-      if (!node.has(null)) node.set(null, []);
-      const terminal = node.get(null);
-      if (!terminal.some(other => other.id === entry.id)) terminal.push(entry);
-    }
-  }
-  return text => {
-    // Keep normalized characters separate from their original UTF-16 DOM offsets.
-    const haystack = [], offsets = [], matches = [];
-    let offset = 0, inSpace = false;
-    for (const c of text) {
-      const start = offset;
-      offset += c.length;
-      if (invisible.test(c)) continue;
-      const space = /\s/u.test(c);
-      if (!space || !inSpace) {
-        haystack.push(space ? ' ' : matchChar(c));
-        offsets.push(start);
-      }
-      inSpace = space;
-    }
-    for (let i = 0; i < haystack.length; i++) {
-      if (wordChar(haystack[i - 1])) continue;
-      let node = root;
-      for (let j = i; j < haystack.length; j++) {
-        node = node.get(haystack[j]);
-        if (!node) break;
-        const terminal = node.get(null);
-        if (!terminal || wordChar(haystack[j + 1])) continue;
-        const last = offsets[j], end = last + (text.codePointAt(last) > 0xffff ? 2 : 1);
-        for (const entry of terminal) matches.push({start:offsets[i],end,entry});
-      }
-    }
-    // The stable sort keeps the original entry order for identical ranges.
-    return matches.sort((a,b) => a.start-b.start || b.end-a.end);
-  };
+export function expressionKind(expression){
+  const canonical=formText(expression.canonical);
+  if(/[\p{L}\p{N}]-[\p{L}\p{N}]/u.test(canonical)||expression.kind==='compound')return 'compound';
+  return /\S\s+\S/u.test(canonical)?'phrase':'word';
 }

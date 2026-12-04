@@ -30,8 +30,12 @@
 4. `release.yml` 会重新调用 CI，核对标签与版本，构建发行包和 SHA-256，并发布 GitHub Release。
 5. 检查 Release 的 tag、提交、ZIP 内容、校验值与下载结果。安装说明应让普通用户选择 `dist`，而不是配置开发者 OAuth 项目。
 6. 同步更新 Chrome 网上应用店与官网：
-   - 运行 `npm run package:store`，生成 `release/context-reader-store-X.Y.Z.zip`（移除手动版 `key`，写入 `extension/google-oauth-store.json` 对应的商店 OAuth Client ID，`manifest.json` 位于 ZIP 根目录），上传到 Chrome 网上应用店开发者后台并同步更新简介、截图与隐私政策链接。
-   - 同步更新 `site/contextreader/` 页面内容与截图，运行 `npm run deploy:site`（经阿里云 Workbench CLI 原子部署至 `https://foolish-han.cn/products/contextreader/`），并确认主页与 `privacy.html` 均返回 `200 OK`。
+   - 运行 `npm run package:store`，生成 `release/context-reader-store-X.Y.Z.zip`（移除手动版 `key`，写入 `extension/google-oauth-store.json` 对应的商店 OAuth Client ID，`manifest.json` 位于 ZIP 根目录），上传到同一 [Chrome 网上应用店条目](https://chrome.google.com/webstore/devconsole)并按 [商店资料](../CHROMEWEBSTORE.md) 更新简介、截图与隐私政策链接。提交后核对审核状态，审核通过并在公开详情页看到新版本才算上线。
+   - 同步更新 `site/contextreader/` 页面内容与截图，运行 `npm run deploy:site`（经阿里云 Workbench CLI 原子部署至 `https://foolish-han.cn/products/contextreader/`），并确认主页、`privacy.html` 与引用的静态资源正常，主页上的 GitHub 下载版本与标签一致。
+
+### 官网回退
+
+官网更新先校验静态文件，再替换站点目录。原站点保留在部署命令输出的 `/srv/www/.contextreader-rollbacks/` 路径中，不对外提供。若部署后健康检查失败，使用 Workbench 移走失败目录，再把该次输出的旧站点目录移回原路径；复查主页和隐私政策后再决定何时重试。
 
 ## 本地打包
 

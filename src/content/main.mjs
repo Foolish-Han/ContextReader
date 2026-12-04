@@ -1,4 +1,5 @@
-import {makeMatcher,norm,safeUrl,locateOccurrence,expandSelection,extractSentence,expressionKind} from '../shared/core.mjs';
+import {makeMatcher,norm,safeUrl,locateOccurrence,expandSelection,extractSentence,expressionKind,selectionKind} from '../shared/core.mjs';
+import {completeTermSelection,selectionEdges,formKey} from '../shared/text.mjs';
 import {sand,sandDark} from '@radix-ui/colors';
 import {markTypes,markStyle,taskMark} from '../shared/marks.mjs';
 import {createSiteAdapter} from './sites.mjs';
@@ -24,8 +25,58 @@ import {getWeReadAdapter} from './weread.mjs';
   const outside=['script,style,code,pre,nav,header,footer,button,input,textarea,select,[role="button"],[role="menu"],[role="navigation"],[contenteditable]:not([contenteditable="false"]),[role="textbox"],[aria-hidden="true"],#context-reader-host',site.extraOutsideSelector].filter(Boolean).join(',');
   const blockSelector='p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,figcaption,div,section,article';
   const readingBlock=node=>(node?.nodeType===Node.TEXT_NODE?node.parentElement:node)?.closest?.(blockSelector)||document.body;
-  function textScope(nodes,blockFor=readingBlock){let text='',previous;const segments=[];for(const node of nodes){const block=blockFor(node);if(text&&block!==previous)text+=' ';segments.push({node,start:text.length,end:text.length+node.textContent.length});text+=node.textContent;previous=block;}return {text,segments};}
-  function fragmentText(root){const nodes=[],walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode())if(!node.parentElement?.closest(outside))nodes.push(node);return textScope(nodes).text;}
+  function readingUnits(root){
+    const elements=new Map(),nodes=[];
+    const visibleElement=element=>{
+      const style=getComputedStyle(element);
+      if(style.visibility!=='visible')return false;
+      if(style.display!=='contents')return element.getClientRects().length>0;
+      // display:contents has no box of its own, but may still contain visible text.
+      let parent=element.parentElement;
+      while(parent&&getComputedStyle(parent).display==='contents')parent=parent.parentElement;
+      return !!parent?.getClientRects().length;
+    };
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT,{acceptNode(node){
+      if(node.nodeType===Node.ELEMENT_NODE&&!node.matches('br'))return NodeFilter.FILTER_SKIP;
+      const p=node.nodeType===Node.TEXT_NODE?node.parentElement:node;if(!p||node.nodeType===Node.TEXT_NODE&&!node.length)return NodeFilter.FILTER_REJECT;
+      if(!elements.has(p)){
+        const structure=!p.closest(outside)&&visibleElement(p)?readingBlock(p):null;
+        elements.set(p,structure?{block:site.readingBlock(p,()=>structure),structure}:null);
+      }
+      return elements.get(p)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
+    }});
+    let node;while((node=walker.nextNode()))nodes.push(node);
+    return {nodes,info:node=>elements.get(node.nodeType===Node.TEXT_NODE?node.parentElement:node)};
+  }
+  function textScope(nodes,info){
+    let text='',previous,lastBreak;const segments=[],barriers=[];
+    for(const node of nodes){
+      const {structure}=info(node);
+      if(text&&structure!==previous){
+        barriers.push(text.length);text+='\n\n';lastBreak=undefined;
+      }
+      if(node.nodeType===Node.TEXT_NODE){
+        segments.push({node,start:text.length,end:text.length+node.length});text+=node.data;
+        if(/\S/u.test(node.data))lastBreak=undefined;
+      }else{
+        if(lastBreak!==undefined)barriers.push(text.length);
+        lastBreak=text.length;text+='\n';
+      }
+      previous=structure;
+    }
+    return {text,segments,barriers};
+  }
+  function rangeOffsets(range,segments){
+    let start,end;
+    for(const segment of segments){
+      const {node}=segment;
+      if(range.comparePoint(node,node.length)<0)continue;
+      if(range.comparePoint(node,0)>0)break;
+      const from=node===range.startContainer?range.startOffset:0,to=node===range.endContainer?range.endOffset:node.length;
+      if(to>from){start??=segment.start+from;end=segment.start+to;}
+    }
+    return start===undefined?null:{start,end};
+  }
   function scheduleScan(){if(!scanTimer)scanTimer=setTimeout(scan,120);}
   function cancelClose(){clearTimeout(closeTimer);closeTimer=null;}
   function cancelHover(){clearTimeout(hoverTimer);hoverTimer=null;hoverCandidate=null;}
@@ -87,7 +138,7 @@ import {getWeReadAdapter} from './weread.mjs';
     }catch{/* The reader retains its regular RPC fallback. */}
   }
   function markPayload(mark,multiMatch){
-    const request=mark.task?.request||mark.passage?.request||selectionPayload(mark.surface,mark.range,'term');
+    const request=mark.task?.request||mark.passage?.request||selectionPayload(mark.surface,mark.range,'term')||selectionPayload(mark.surface,null,'term');
     if(mark.entry)request.entryId=mark.entry.id;
     return {mode:mark.task?'selection':mark.passage?'passage':'known',entry:mark.entry,snippetId:mark.passage?.id,request,savedOnly:multiMatch&&!mark.task};
   }
@@ -160,35 +211,40 @@ import {getWeReadAdapter} from './weread.mjs';
   function selectionPayload(text,range,kind){
     if(weread?.containsRange(range)){const request=weread.requestForRange(range,kind);if(request)return request;}
     const node=range?.commonAncestorContainer,block=site.readingBlock(node,readingBlock);
-    text=norm(range?fragmentText(range.cloneContents()):text);
-    const original=norm(range?fragmentText(block)||text:text);
-    let before='',after='',prefixLength=0;
+    let raw=text,start=0,end=text.length;
     if(range){
-      const pre=document.createRange(),post=document.createRange();
-      pre.selectNodeContents(block);pre.setEnd(range.startContainer,range.startOffset);
-      post.selectNodeContents(block);post.setStart(range.endContainer,range.endOffset);
-      const rawPrefix=fragmentText(pre.cloneContents()),prefix=norm(rawPrefix);
-      prefixLength=prefix.length+Number(!!prefix&&/\s$/u.test(rawPrefix));
-      before=prefix.slice(-400);after=norm(fragmentText(post.cloneContents())).slice(0,400);
+      const {nodes,info}=readingUnits(block),scope=textScope(nodes,info),offsets=rangeOffsets(range,scope.segments);
+      if(!offsets)return null;
+      raw=scope.text;({start,end}=offsets);
     }
-    const occurrence=locateOccurrence(original,{selected:text,context:original,before,after});
-    const start=occurrence?.start??Math.min(prefixLength,Math.max(0,original.length-text.length)),end=occurrence?.end??Math.min(start+text.length,original.length);
-    const contextStart=Math.max(0,Math.min(start-Math.floor((3000-(end-start))/2),original.length-3000));
-    const context=original.slice(contextStart,contextStart+3000);
-    const sentence=extractSentence(original,start,end,2200)||text;
-    const words=text.split(/\s+/u).filter(Boolean).length;
-    const passage=text.length>80||words>=7||/[.!?]\s+\S/u.test(text)||(/\s/u.test(text)&&/[.!?]["'’”)]*$/u.test(text));
-    return {kind:kind||(passage?'passage':'term'),selected:text,sentence,context,before,after,source:site.canonicalSource(node,location.href,document.title)};
+    text=norm(raw.slice(start,end));
+    const sentence=extractSentence(raw,start,end,2200)||text;
+    const original=norm(raw),edges=selectionEdges(raw,start,end);
+    let context=original;
+    if(original.length>3000){
+      const at=locateOccurrence(original,{selected:text,context:original,...edges})?.start??norm(raw.slice(0,start)).length;
+      const from=Math.max(0,Math.min(at-Math.floor((3000-text.length)/2),original.length-3000));
+      context=norm(original.slice(from,from+3000));
+    }
+    return {kind:kind||selectionKind(text),selected:text,sentence,context,...edges,source:site.canonicalSource(node,location.href,document.title)};
+  }
+  function openSelection(original,rect){
+    if(!original?.selected)return;
+    let request=completeTermSelection(original);
+    const matches=request.kind==='term'?matcher(request.selected).filter(m=>m.start===0&&m.end===request.selected.length):[];
+    if(matches.length===1)request={...request,entryId:matches[0].entry.id};
+    open({mode:'selection',request,completedWord:request.selected.length>original.selected.length},rect,true);
   }
   function showSelection(fallback=''){
     if(!enabled)return;
-    const native=weread?.selection();if(native){open({mode:'selection',request:native.request},native.rect,true);return;}
+    const native=weread?.selection();if(native){openSelection(native.request,native.rect);return;}
     const selection=window.getSelection();const text=norm(selection?.toString()||fallback);if(!text)return;
     if(text.length>1600){open({mode:'notice',message:'请选择较短的片段，最多 1600 个字符。'},selection?.rangeCount?selection.getRangeAt(0).getBoundingClientRect():{left:24,top:40,bottom:60},true);return;}
     const range=selection?.rangeCount&&!selection.isCollapsed?selection.getRangeAt(0):null;
     const node=range?.commonAncestorContainer,element=node?.nodeType===Node.TEXT_NODE?node.parentElement:node;
     if(site.extraOutsideSelector&&element?.closest?.(site.extraOutsideSelector))return;
-    const rect=range?.getBoundingClientRect(),request=selectionPayload(text,range);if(request.selected)open({mode:'selection',request},rect&&rect.width?rect:{left:24,top:40,bottom:60},true);
+    const rect=range?.getBoundingClientRect();
+    openSelection(selectionPayload(text,range),rect&&rect.width?rect:{left:24,top:40,bottom:60});
   }
   function clearHighlights(){for(const kind of markKinds)window.CSS?.highlights?.delete('context-reader-'+kind);}
   const urlSignature=urls=>JSON.stringify([...urls].sort());
@@ -235,21 +291,12 @@ import {getWeReadAdapter} from './weread.mjs';
     if(signature!==lastVisibleUrls)void refreshPage(urls,signature);
     marks=[];nodeHits=new WeakMap();if(!entries.length&&!pageTasks.length&&!passages.length){clearHighlights();return;}
     const root=document.body;if(!root)return;if(!style.isConnected)document.documentElement.append(style);
-    const blocks=new Map(),allNodes=[],elements=new Map();
-    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode(node){
-      const p=node.parentElement;if(!p||!node.textContent)return NodeFilter.FILTER_REJECT;
-      if(!elements.has(p)){
-        const isVisible=!p.closest(outside)&&p.getClientRects().length>0&&getComputedStyle(p).visibility==='visible';
-        const structure=isVisible?readingBlock(p):null;
-        elements.set(p,isVisible?{block:site.readingBlock(p,()=>structure),structure}:null);
-      }
-      return elements.get(p)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
-    }});
-    let node;while((node=walker.nextNode())){allNodes.push(node);const {block}=elements.get(node.parentElement);if(!blocks.has(block))blocks.set(block,[]);blocks.get(block).push(node);}
-    const segmentsFor=nodes=>textScope(nodes,n=>elements.get(n.parentElement).structure);
+    const blocks=new Map(),{nodes:allNodes,info}=readingUnits(root);
+    for(const node of allNodes){const {block}=info(node);if(!blocks.has(block))blocks.set(block,[]);blocks.get(block).push(node);}
+    const segmentsFor=nodes=>textScope(nodes,info);
     const add=(match,scope)=>{const {text,segments}=scope,first=segments.find(s=>match.start>=s.start&&match.start<s.end),last=segments.find(s=>match.end>s.start&&match.end<=s.end);if(!first||!last)return null;
       const range=document.createRange();range.setStart(first.node,match.start-first.start);range.setEnd(last.node,match.end-last.start);if(norm(range.toString()).replace(/\s/g,'')!==norm(text.slice(match.start,match.end)).replace(/\s/g,''))return null;
-      return {range,...match,surface:range.toString(),hitNodes:segments.slice(segments.indexOf(first),segments.indexOf(last)+1).map(s=>s.node)};};
+      return {range,...match,surface:norm(text.slice(match.start,match.end)),hitNodes:segments.slice(segments.indexOf(first),segments.indexOf(last)+1).map(s=>s.node)};};
     const scopes=new Map([...blocks].map(([block,nodes])=>[block,segmentsFor(nodes)]));
     // A selection may span inline nodes or several paragraphs. Consider their
     // reading ancestors, and accept one unique range only. Repeated unchanged
@@ -286,9 +333,13 @@ import {getWeReadAdapter} from './weread.mjs';
     }
     const overlapRanges=[];
     for(const scope of scopes.values()){
-      let active=[];
+      let active=[],nextBarrier=0;
       const intersections=[];
       for(const match of matcher(scope.text)){
+        // Raw HTML source newlines collapse to a space. Only real block/line
+        // transitions in this projection can veto a lexical match.
+        while(scope.barriers[nextBarrier]<=match.start)nextBarrier++;
+        if(scope.barriers[nextBarrier]<match.end)continue;
         const mark=add(match,scope);if(!mark)continue;
         mark.kind=expressionKind(mark.entry)==='word'?'known':'phrase';
         mark.companions=[];
@@ -388,7 +439,8 @@ import {getWeReadAdapter} from './weread.mjs';
       const key=markKey(mark);if(seen.has(key))return false;
       seen.add(key);return true;
     };
-    const hits=[...exact].sort((a,b)=>hitRank[b.kind]-hitRank[a.kind]||a.surface.length-b.surface.length).filter(unique);
+    const canonicalHit=mark=>Number(!!mark.entry&&formKey(mark.surface)===formKey(mark.entry.canonical));
+    const hits=[...exact].sort((a,b)=>hitRank[b.kind]-hitRank[a.kind]||a.surface.length-b.surface.length||canonicalHit(b)-canonicalHit(a)).filter(unique);
     if(hits[0]?.entry&&hits[0].companions.length){
       const companions=hits[0].companions.slice().sort((a,b)=>a.start-b.start||a.end-b.end).filter(unique);
       const passage=hits.findIndex(mark=>mark.passage);
@@ -450,7 +502,7 @@ import {getWeReadAdapter} from './weread.mjs';
   window.addEventListener('resize',()=>{if(!frame)return;if(!pinned){close();return;}position(host.clientHeight,frameExpanded?478:430);});
   const ownNode=node=>node===style||node.id==='context-reader-host';
   const observer=new MutationObserver(changes=>{if(!enabled||changes.every(c=>ownNode(c.target)||host?.contains(c.target)||(c.type==='childList'&&[...c.addedNodes,...c.removedNodes].length&&[...c.addedNodes,...c.removedNodes].every(ownNode))))return;scheduleScan();});
-  weread?.subscribe(event=>{if(!enabled)return;if(event.type==='selection')open({mode:'selection',request:event.request},event.rect,true);if(event.type==='native')close();if(event.type==='content'){if(event.pageChanged&&!geometryLocked)close();scheduleScan();}});
+  weread?.subscribe(event=>{if(!enabled)return;if(event.type==='selection')openSelection(event.request,event.rect);if(event.type==='native')close();if(event.type==='content'){if(event.pageChanged&&!geometryLocked)close();scheduleScan();}});
   function applyEnabled(value){const next=!!value;if(next===enabled)return;enabled=next;indexRevision++;pageRevision++;visible=true;resetPage();
     weread?.setEnabled(next);
     if(enabled){

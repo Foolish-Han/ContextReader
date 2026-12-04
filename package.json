@@ -1,6 +1,6 @@
 {
   "name": "context-reader",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "description": "A local-first contextual English reading extension for Chrome",
@@ -37,6 +37,7 @@
     "@fontsource-variable/noto-sans-sc": "5.3.1",
     "@fontsource-variable/noto-serif-sc": "5.3.1",
     "@radix-ui/colors": "3.0.0",
+    "en-inflectors": "1.0.12",
     "jose": "6.2.15",
     "lucide": "1.66.0",
     "openai": "7.47.0",

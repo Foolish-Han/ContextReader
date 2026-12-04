@@ -46,9 +46,13 @@ test('quotes prefer standalone words and keep hyphenated components eligible',()
  assert.equal(sentence.innerHTML,'About this change: it will start rolling <mark>out</mark> tomorrow.');
  assert.equal(compound.innerHTML,'A domain-<mark>agnostic</mark> method.');
 });
-test('quote matching keeps literal text escaped and preserves substring fallback for partial selections',()=>{
- const doc=new JSDOM(quote('İn About, Out & a+b.','out')+quote('A <b> tag contains a+b.','a+b')+quote('选中中文片段。','中文')).window.document;
- assert.deepEqual([...doc.querySelectorAll('mark')].map(mark=>mark.textContent),['Out','a+b','中文']);
+test('quotes escape source text and mark only the attested occurrence, including an older partial selection',()=>{
+ const partial={context:'用中文解释。选中中文片段。',selected:'中文',before:'用中文解释。选中',after:'片段。'};
+ const repeat={context:'The bank faces the river bank.',selected:'bank',before:'The bank faces the river',after:'.'};
+ const doc=new JSDOM(quote('İn About, Out & a+b.','out')+quote('A <b> tag contains a+b.','a+b')+
+  quote(partial.context,partial.selected,partial)+quote(repeat.context,repeat.selected,repeat)+quote('We are doomed.','doom')).window.document;
+ assert.deepEqual([...doc.querySelectorAll('mark')].map(mark=>mark.textContent),['Out','a+b','中文','bank']);
+ assert.equal(doc.querySelectorAll('blockquote')[3].innerHTML,'The bank faces the river <mark>bank</mark>.');
  assert.equal(doc.querySelector('b'),null);
 });
 
