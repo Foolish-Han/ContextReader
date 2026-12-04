@@ -40,7 +40,7 @@
     "en-inflectors": "1.0.12",
     "jose": "6.2.15",
     "lucide": "1.66.0",
-    "openai": "7.47.0",
+    "openai": "7.66.0",
     "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
