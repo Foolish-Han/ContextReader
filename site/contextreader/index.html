@@ -31,12 +31,12 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="hero-kicker">Chrome 英文阅读扩展 v{{VERSION}}</p>
+          <p class="hero-kicker">Chrome 英文阅读扩展</p>
           <h1>在原文里，<br>理解英文。</h1>
           <p class="hero-lead">遇到不熟悉的单词、短语或长句，划选后在原处获得贴合当前语境的中文解释。把有用的表达、英美音标和历史语境留在自己的知识库里，继续读下去。</p>
           <div class="actions">
             <a class="btn btn-primary" href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">安装 Chrome 扩展</a>
-            <a class="btn btn-secondary" href="https://github.com/Foolish-Han/ContextReader/releases/latest">GitHub 手动安装包</a>
+            <a class="btn btn-secondary" href="https://github.com/Foolish-Han/ContextReader/releases/latest">GitHub 手动安装 v{{VERSION}}</a>
           </div>
           <p class="hero-note">免费开源（自有代码 MIT 许可），支持自定义 API Key 与 ChatGPT 订阅连接，可选 Google Drive 私有同步。</p>
           <div class="specimen" aria-label="原文标记示例">
@@ -49,7 +49,7 @@
           <figure class="frame frame-card">
             <picture>
               <source media="(prefers-color-scheme: dark)" srcset="assets/reading-expanded-dark.png">
-              <img src="assets/reading-expanded-light.png" alt="语境 Context Reader v{{VERSION}} 在英文文章中的阅读解释卡片，展示单词 tacitly 的英美音标、常用释义、此处含义和用法说明" width="479" height="820" fetchpriority="high">
+              <img src="assets/reading-expanded-light.png" alt="语境 Context Reader 在英文文章中的阅读解释卡片，展示单词 tacitly 的英美音标、常用释义、此处含义和用法说明" width="479" height="820" fetchpriority="high">
             </picture>
             <figcaption>阅读注释卡片：常用释义与此处含义分层展示，不打断原文章阅读。</figcaption>
           </figure>
@@ -70,7 +70,7 @@
           </div>
           <div class="pillar">
             <h3>分层标记与站点适配</h3>
-            <p>八种标记随网页底色自动切换浅深配色。单词金黄实线、短语与复合词靛蓝双线、重叠处叠加显示并支持卡片内切换。适配普通英文网页、X（Twitter）以及微信读书网页版。</p>
+            <p>八种标记随网页底色自动切换浅深配色。单词金黄实线、短语与复合词靛蓝双线、重叠处叠加显示并支持卡片内切换。划到半个词会补全，短语按完整范围标记。适配普通英文网页、X（Twitter）以及微信读书网页版。</p>
           </div>
           <div class="pillar">
             <h3>异步队列与个人知识库</h3>
@@ -84,7 +84,7 @@
       <div class="wrap">
         <div class="section-head">
           <h2 id="preview-heading">界面预览</h2>
-          <p>截图来自 v{{VERSION}} 版本，示例内容使用测试原文与模拟服务，不包含真实用户数据。</p>
+          <p>以下为 0.8 系列的界面示例，使用测试原文与模拟服务。</p>
         </div>
         <div class="gallery-grid">
           <figure class="frame">
@@ -103,8 +103,8 @@
         </div>
         <div class="gallery-sub">
           <figure class="frame">
-            <img src="assets/reading-passage.png" alt="句段解析卡片，展示整句中文解释与可逐项收录的候选表达" width="478" height="820" loading="lazy">
-            <figcaption>句段解析：解释所选句段或整句，并列出值得单独收录的关键词组。</figcaption>
+            <img src="assets/lexical-marked-desktop.png" alt="原文中 designed to 被标为短语，doomed 被标为单词；卡片分别显示词条 doom 和原文词形 doomed" width="1280" height="800" loading="lazy">
+            <figcaption>单词和短语各有自己的标记；卡片里能同时看到词条和本处写法。</figcaption>
           </figure>
           <figure class="frame">
             <img src="assets/library-breakdown-light.png" alt="知识库中的多词表达逐词拆解面板，显示各词音标、词性与作用" width="1440" height="1000" loading="lazy">
@@ -143,7 +143,7 @@
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <span>语境 Context Reader v{{VERSION}}</span>
+      <span>语境 Context Reader</span>
       <div class="footer-links">
         <a href="https://foolish-han.cn/">foolish-han.cn</a>
         <a href="privacy.html">隐私政策</a>

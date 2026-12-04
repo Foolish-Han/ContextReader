@@ -15,7 +15,7 @@ const layeredArticle=`<!doctype html><html lang="en"><meta charset="utf-8"><titl
 <style>body{margin:0;background:#fafafa;color:#242424;font:24px/1.8 Georgia}main{max-width:800px;margin:64px auto;padding:24px}h1{font-size:36px}</style>
 <main><article><h1>Release note</h1><p id="overlap-text">This change will start rolling <span>out</span> tomorrow. Also <span>rolling</span> out of control.</p></article></main>`;
 const server=http.createServer(async(req,res)=>{if(req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});res.end(req.url==='/feed'?feed:req.url==='/layered'?layeredArticle:article);return;}let body='';for await(const part of req)body+=part;const input=JSON.parse(body),learn=input.text?.format?.type==='json_object',payload=JSON.parse(input.input.slice(input.input.indexOf('{')));calls++;const selected=payload.selected||'',surface=['fouled','up'].includes(selected)?'fouled up':selected,canonical=surface==='fouled up'?'foul up':selected==='jack-alls'?(++jackCalls===1?'jack-all':'jack'):selected==='doomed'?'doom':selected==='designed to'?'design':selected;
-const expression={canonical,surface,kind:surface.includes(' ')?'phrase':'word',ipaUK:selected==='agnostic'?'/æɡˈnɒstɪk/':selected==='doomed'?'/duːm/':'',ipaUS:selected==='agnostic'?'/æɡˈnɑːstɪk/':selected==='doomed'?'/dum/':'',partOfSpeech:['doomed','designed to','design'].includes(selected)?'动词':'形容词',baseMeanings:['合成测试释义'],meaning:'合成测试语境义',note:'这是合成服务返回的说明。'};
+const expression={canonical,surface,kind:surface.includes(' ')?'phrase':'word',ipaUK:selected==='agnostic'?'/æɡˈnɒstɪk/':selected==='doomed'?'/duːm/':'',ipaUS:selected==='agnostic'?'/æɡˈnɑːstɪk/':selected==='doomed'?'/dum/':'',partOfSpeech:['doomed','designed to','design'].includes(selected)?'动词':'形容词',baseMeanings:selected==='doomed'?['使注定失败','使陷入不可挽回的境地']:['合成测试释义'],meaning:'合成测试语境义',note:'这是合成服务返回的说明。'};
 const data=learn?{usage:'合成用法',memory:'合成记忆',etymology:'',etymologySource:'',examples:[{english:'The approach is domain-agnostic.',chinese:'该方法不依赖具体领域。'},{english:'The tool is platform-agnostic.',chinese:'这个工具不依赖具体平台。'}]}:{kind:payload.kind,expression:payload.kind==='passage'?{...expression,canonical:'',surface:'',kind:'phrase'}:expression,meaning:{doomed:'照这样下去，我们就完了。','designed to':'特意做成这样，以便达到目的。',design:'这里指设计方案。'}[selected]||'这里是保存的语境解释。',
  explanation:selected==='doomed'?'doomed 在这里指结局已很难挽回。':'结合完整原文理解。',uncertainty:selected==='jack-alls'?'非常规复合表达，所给语境不足以确定含义。':'',candidates:[]};res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: '+JSON.stringify({type:'response.output_text.delta',delta:JSON.stringify(data)})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:1,output_tokens:1}}})+'\n\n');});await new Promise(r=>server.listen(0,'127.0.0.1',r));const site='http://127.0.0.1:'+server.address().port;
 const context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:900},args:['--load-extension='+extension,'--disable-extensions-except='+extension]});
@@ -467,13 +467,13 @@ async function verifyLexicalReading(library){
  const sentences=`<div data-testid="User-Name"><b>Reading notes</b> <a href="${url}"><time>1h</time></a></div>
  <div data-testid="tweetText" id="reading">The system was <span id="purpose">designed to</span> help readers.<br><br>
  If we keep ignoring our readers, we're <span id="doom"><span id="clipped-word">doom</span>ed</span>.<br><br>
- The <span id="bare" style="display:contents">design</span> still needs work.<br><br>
- It was designed<br><br>to follow up later.</div>`;
+ The <span id="bare" style="display:contents">design</span> still needs work.</div>`;
  await page.route(url,route=>route.fulfill({contentType:'text/html;charset=utf-8',body:`<!doctype html><html lang="en">
  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reading notes</title>
  <style>body{background:#0e1012;color:#e8ebed;margin:0;font:21px/1.55 system-ui}article{max-width:630px;margin:56px auto;padding:24px;border-block:1px solid #333}a{color:#92979c;text-decoration:none}
  [data-testid="User-Name"]{margin-bottom:18px;font-size:16px} @media(max-width:500px){article{padding:18px;margin:32px auto;font-size:18px}}</style>
  <main><article data-testid="tweet">${sentences}</article></main></html>`}));
+ await page.setViewportSize({width:1280,height:800});
  await page.emulateMedia({colorScheme:'dark'});
  await page.goto(url);
  await page.waitForFunction(()=>CSS.highlights.has('context-reader-known'));
@@ -510,6 +510,11 @@ async function verifyLexicalReading(library){
  assert.deepEqual(marks.phrase,['designed to']);
  assert.deepEqual(marks.known.sort(),['designed to','doomed']);
  await close(frame);
+ await page.locator('#doom').hover();
+ frame=await waitCardFrame(page);
+ await frame.getByText('照这样下去，我们就完了。',{exact:true}).waitFor();
+ await settleFrame(page,frame);await screenshot('lexical-marked-desktop.png');
+ await close(frame);
  // Wait for the explicit submissions' learning calls before measuring read-only use.
  for(let i=0;i<300;i++){
   const saved=(await rpc(library,'CR_SNAPSHOT')).entries.filter(e=>['doom','designed to'].includes(e.canonical));
@@ -531,8 +536,20 @@ async function verifyLexicalReading(library){
  await frame.locator('.expression-kind').filter({hasText:'单词'}).waitFor();
  await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')].some(r=>r.toString()==='design'&&r.startContainer.parentElement.id==='bare'));
  assert.deepEqual(await page.evaluate(()=>[...CSS.highlights.get('context-reader-phrase')].map(r=>r.toString())),['designed to']);
+ await close(frame);
+ await page.locator('#reading').evaluate(reading=>{
+  const paragraph=document.createElement('p');paragraph.id='source-formatting';
+  paragraph.textContent='The tool was designed\n\n  to help readers.';
+  const separated=document.createElement('p');separated.id='explicit-breaks';
+  separated.append('The tool was designed',document.createElement('br'),document.createTextNode('\n  '),document.createElement('br'),'to help readers.');
+  reading.append(paragraph,separated);
+ });
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-phrase')||[]]
+  .some(r=>r.startContainer.parentElement.id==='source-formatting'&&r.toString().replace(/\s+/gu,' ')==='designed to'),null,{timeout:3000});
+ assert.deepEqual(await page.evaluate(()=>[...CSS.highlights.get('context-reader-phrase')].map(r=>r.toString().replace(/\s+/gu,' '))),['designed to','designed to']);
  await page.close();
  pass('a real clipped drag submits doomed, reload restores its exact saved context, and design remains distinct from designed to');
+ pass('collapsed blank lines in HTML source do not suppress valid phrase marks, but two real line breaks do');
 }
 
 try{

@@ -34,7 +34,8 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   if(force&&t){t.state='canceled';t.attempt++;stamp(t);t=null;}
   if(t){if(retry&&!ACTIVE.has(t.state)&&t.state!=='done'){delete (d.taskBlocks||{})[t.connection];t.state=t.output?'save_failed':'queued';t.error='';t.code='';stamp(t);}return t;}
   if(entry.learning?.status==='ready'&&!retry&&!force)return null;
-  t=makeTask('learn',config,{entryId:entry.id,canonical:entry.canonical,source:d.contexts.find(c=>c.entryId===entry.id)?.source||{},standalone});const block=d.taskBlocks?.[t.connection];if(block)Object.assign(t,{state:'blocked',error:block.error,code:block.code});addTask(d,t);if(!entry.learning?.edited)entry.learning={...entry.learning,status:block?'failed':'pending',refreshing:force,...(block?{error:block.error}:{})};return t;
+  const target=repository.termEntry(d,entry.id);
+  t=makeTask('learn',config,{entryId:entry.id,canonical:target.canonical,source:d.contexts.find(c=>c.entryId===entry.id)?.source||{},standalone});const block=d.taskBlocks?.[t.connection];if(block)Object.assign(t,{state:'blocked',error:block.error,code:block.code});addTask(d,t);if(!entry.learning?.edited)entry.learning={...entry.learning,status:block?'failed':'pending',refreshing:force,...(block?{error:block.error}:{})};return t;
  }
  function publicTask(t,d){
   if(recoveryError&&ACTIVE.has(t.state))t={...t,state:'blocked',code:'storage',error:'本地任务状态恢复失败，尚未重新派发。请检查存储后重试。'};
@@ -124,6 +125,11 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
  }
  function finishLearning(d,t,data){
   const e=d.entries.find(e=>e.id===t.entryId);if(!e){t.state='canceled';return;}
+  if(formKey(repository.termEntry(d,e.id).canonical)!==formKey(t.canonical)){
+   t.state='failed';t.code='model';t.error='表达范围已变化，未写入旧范围的学习资料。可以按现在的表达重新补充。';delete t.output;stamp(t);
+   if(!e.learning?.edited)e.learning={...e.learning,status:'failed',error:t.error};
+   return;
+  }
   const {ipaUK,ipaUS,...learningOnly}=data;
   for(const [accent,value] of Object.entries({ipaUK,ipaUS})){const ipa=normalizeIpa(value);if(ipa&&!normalizeIpa(e[accent])&&!e.manualIpa?.includes(accent))e[accent]=ipa;}
   if(!e.learning?.edited)e.learning={status:'ready',...learningOnly};t.state='done';delete t.output;t.error='';stamp(t);
@@ -212,7 +218,8 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   const claimed=await repository.transaction(d=>{
    const current=find(d,t.id);if(current?.attempt!==t.attempt||current.state!=='preparing')return false;
    if(t.kind==='learn'){
-    const e=d.entries.find(e=>e.id===t.entryId);if(!e){current.state='canceled';return false;}
+    const e=repository.termEntry(d,t.entryId);if(!e){current.state='canceled';return false;}
+    current.canonical=e.canonical;
     payload={canonical:e.canonical,baseMeanings:e.baseMeanings,partOfSpeech:e.partOfSpeech,note:e.note,missingPronunciation:!normalizeIpa(e.ipaUK)||!normalizeIpa(e.ipaUS),...(e.components?.length?{components:e.components}:{})};
    }else{
     payload={...t.request};const e=t.request.kind==='term'&&t.request.entryId?repository.termEntry(d,t.request.entryId):null;

@@ -364,3 +364,43 @@ test('the same spelling at one location does not return another matched entry’
  assert.equal((await h.queue.submit({...req,entryId:verb.id})).data.entry.id,verb.id);
  assert.equal((await h.queue.submit({...req,entryId:noun.id})).data.entry.id,noun.id);
 });
+
+test('learning requests and their saved pronunciation use the recovered phrase, not its old headword',async()=>{
+ const h=harness(),req=request('designed to','It was designed to last.');
+ await h.repository.import({version:1,entries:[{id:'legacy',canonical:'design',kind:'phrase',aliases:['design','designed to'],learning:{status:'empty'}}],
+  contexts:[{...req,entryId:'legacy',surface:req.selected,hash:'legacy-phrase',meaning:'旨在耐用'}],snippets:[]});
+ const [entry]=(await h.repository.snapshot()).entries;
+ assert.equal((await h.repository.get(entry.id)).entry.canonical,'designed to');
+ const queued=await h.queue.enrich(entry.id);
+ await wait(()=>h.calls.length===1);
+ assert.equal(h.calls[0].payload.canonical,'designed to');
+ assert.equal((await h.queue.get(queued.id)).selected,'designed to');
+ h.calls[0].resolve({...learnOutput,data:{...learnOutput.data,usage:'designed to 引出设计目的。',ipaUS:'/dɪˈzaɪnd tə/'}});
+ await wait(async()=>(await h.queue.get(queued.id)).state==='done');
+ const saved=await h.repository.get(entry.id);
+ assert.equal(saved.entry.ipaUS,'/dɪˈzaɪnd tə/');
+ assert.equal(saved.entry.learning.usage,'designed to 引出设计目的。');
+ assert.equal(saved.contexts[0].hash,'legacy-phrase');
+});
+
+test('a delayed learning result cannot attach the previous phrase to a changed expression scope',async()=>{
+ const h=harness(),req=request('designed to','It was designed to last.');
+ await h.repository.import({version:1,entries:[{id:'legacy',canonical:'design',kind:'phrase',aliases:['design','designed to']}],
+  contexts:[{...req,entryId:'legacy',surface:req.selected,hash:'legacy-phrase',meaning:'旨在耐用'}],snippets:[]});
+ const [entry]=(await h.repository.snapshot()).entries,task=await h.queue.enrich(entry.id);
+ await wait(()=>h.calls.length===1);
+ assert.equal(h.calls[0].payload.canonical,'designed to');
+ // A synced standalone context proves the old entry also covered the word.
+ const standalone=request('design','The design was simple.');
+ await h.repository.transaction(d=>d.contexts.push({...d.contexts[0],...standalone,entryId:entry.id,id:'standalone',hash:'standalone',surface:'design'}));
+ assert.equal((await h.repository.get(entry.id)).entry.canonical,'design');
+ h.calls[0].resolve({...learnOutput,data:{...learnOutput.data,ipaUS:'/old scope/'}});
+ const failed=await wait(async()=>{const t=await h.queue.get(task.id);return ['done','failed'].includes(t.state)&&t;});
+ assert.equal(failed.state,'failed');
+ assert.match(failed.error,/范围已变化/);
+ assert.equal((await h.repository.get(entry.id)).entry.ipaUS,'');
+ await h.queue.retry(task.id);
+ await wait(()=>h.calls.length===2);
+ assert.equal(h.calls[1].payload.canonical,'design');
+ await h.queue.cancel(task.id);
+});

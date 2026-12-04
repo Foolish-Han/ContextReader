@@ -49,16 +49,22 @@ import {getWeReadAdapter} from './weread.mjs';
     return {nodes,info:node=>elements.get(node.nodeType===Node.TEXT_NODE?node.parentElement:node)};
   }
   function textScope(nodes,info){
-    let text='',previous;const segments=[];
+    let text='',previous,lastBreak;const segments=[],barriers=[];
     for(const node of nodes){
       const {structure}=info(node);
-      if(text&&structure!==previous)text+='\n\n';
+      if(text&&structure!==previous){
+        barriers.push(text.length);text+='\n\n';lastBreak=undefined;
+      }
       if(node.nodeType===Node.TEXT_NODE){
         segments.push({node,start:text.length,end:text.length+node.length});text+=node.data;
-      }else text+='\n';
+        if(/\S/u.test(node.data))lastBreak=undefined;
+      }else{
+        if(lastBreak!==undefined)barriers.push(text.length);
+        lastBreak=text.length;text+='\n';
+      }
       previous=structure;
     }
-    return {text,segments};
+    return {text,segments,barriers};
   }
   function rangeOffsets(range,segments){
     let start,end;
@@ -327,10 +333,13 @@ import {getWeReadAdapter} from './weread.mjs';
     }
     const overlapRanges=[];
     for(const scope of scopes.values()){
-      let active=[];
+      let active=[],nextBarrier=0;
       const intersections=[];
       for(const match of matcher(scope.text)){
-        if(scope.text.slice(match.start,match.end).includes('\n\n'))continue;
+        // Raw HTML source newlines collapse to a space. Only real block/line
+        // transitions in this projection can veto a lexical match.
+        while(scope.barriers[nextBarrier]<=match.start)nextBarrier++;
+        if(scope.barriers[nextBarrier]<match.end)continue;
         const mark=add(match,scope);if(!mark)continue;
         mark.kind=expressionKind(mark.entry)==='word'?'known':'phrase';
         mark.companions=[];

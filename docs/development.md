@@ -1,6 +1,6 @@
 # 开发指南
 
-当前基线：0.8.0。改完扩展源码后，重建根目录的 `dist`，在 Chrome 重新加载扩展，再刷新正在阅读的网页。
+当前基线：0.8.1。改完扩展源码后，重建根目录的 `dist`，在 Chrome 重新加载扩展，再刷新正在阅读的网页。
 
 ## 环境
 
@@ -49,7 +49,7 @@ npm run test:weread
 
 `extension/public-key.json` 和 `extension/google-oauth.json` 为需要随应用分发的公开配置。扩展 ID 固定为 `hndhiknbifkbmpebjflifdecfpcliddd`，不要随意重新生成。
 
-API Key、OAuth 凭据、`.local`、浏览器 profile、知识库备份和私人调研记录不得提交。公开截图从 `test:ui` 新生成的 `test-results/ui-audit-*` 报告中挑选，0.8 的批准截图放在 `docs/assets/v0.8/`，不收录浏览器资料、备份或整份测试产物。`npm run verify:repo` 检查受控文件、文档链接和构建版本；本地打包前需要已提交且干净的检出。
+API Key、OAuth 凭据、`.local`、浏览器 profile、知识库备份和私人调研记录不得提交。公开截图从 `test:ui` 或 `test:marks` 新生成的合成数据回归中挑选，0.8 的批准截图放在 `docs/assets/v0.8/`，不收录浏览器资料、备份或整份测试产物。`npm run verify:repo` 检查受控文件、文档链接和构建版本；本地打包前需要已提交且干净的检出。
 
 ## 第三方与界面
 

@@ -42,7 +42,7 @@ const screenshots = [
   'library-light.png',
   'library-dark.png',
   'toolbar-popup-light.png',
-  'reading-passage.png',
+  'lexical-marked-desktop.png',
   'library-breakdown-light.png',
 ];
 for (const file of screenshots) {
