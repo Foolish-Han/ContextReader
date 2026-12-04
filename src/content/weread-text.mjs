@@ -1,4 +1,5 @@
-import {norm, safeUrl, locateOccurrence, extractSentence} from '../shared/core.mjs';
+import {norm, safeUrl, locateOccurrence, extractSentence, selectionKind} from '../shared/core.mjs';
+import {normalizeMap,literalRanges} from '../shared/text.mjs';
 
 // All coordinates entering this module are canvas bitmap coordinates. Returned
 // rectangles use viewport CSS pixels, like WeRead's native .wr_selection boxes.
@@ -24,17 +25,6 @@ function fingerprint(text) {
   return (a>>>0).toString(36)+(b>>>0).toString(36);
 }
 function sourceOf(source={}) { return {url:safeUrl(source.url),title:norm(source.title).slice(0,240)}; }
-function normalizeMap(text) {
-  if(text.normalize('NFC')!==text)return null;
-  const chars=[],starts=[],ends=[];
-  for(let i=0;i<text.length;i++){
-    if(/\s/u.test(text[i])){if(!chars.length)continue;if(chars.at(-1)===' '){ends[ends.length-1]=i+1;continue;}chars.push(' ');}
-    else chars.push(text[i]);
-    starts.push(i);ends.push(i+1);
-  }
-  if(chars.at(-1)===' '){chars.pop();starts.pop();ends.pop();}
-  return {text:chars.join(''),starts,ends};
-}
 function paragraphSources(paragraphs) {
   if(!Array.isArray(paragraphs))return [];
   let size=0;
@@ -208,7 +198,6 @@ export function selectionFromWeReadRects(scopes, selectionRects) {
 
 function mappedContext(scope,start,end) {
   if(scope.fullContext){
-    const map=normalizeMap(scope.text);if(!map)return null;
     const prefix=scope.text.slice(0,start),at=norm(prefix).length+(/\s$/u.test(prefix)&&norm(prefix)?1:0);
     return {text:scope.fullContext.text,start:scope.fullContext.start+at,end:scope.fullContext.start+at+norm(scope.text.slice(start,end)).length};
   }
@@ -234,17 +223,17 @@ export function locateWeReadRequest(scopes,request) {
     if(request.source?.url&&safeUrl(request.source.url)!==scope.source.url)continue;
     if(!scope.fullContext){const match=locateOccurrence(scope.text,request);if(match&&rectsForWeReadRange(scope,match.start,match.end).length)found.push({scope,...match});continue;}
     const match=locateOccurrence(scope.fullContext.text,request),map=normalizeMap(scope.text);
-    if(!match||!map||match.start<scope.fullContext.start||match.end>scope.fullContext.end)continue;
+    if(!match||match.start<scope.fullContext.start||match.end>scope.fullContext.end)continue;
     const start=map.starts[match.start-scope.fullContext.start],end=map.ends[match.end-scope.fullContext.start-1];
     if(rectsForWeReadRange(scope,start,end).length)found.push({scope,start,end});
   }
   if(found.length===1)return found[0];
   if(found.length||scopes.length<2)return null;
-  const scope=compositeScope(scopes),map=normalizeMap(scope.text),needle=norm(request.selected);
-  if(!map||!needle)return null;
-  const candidates=[];let at=-1;
-  while((at=map.text.toLowerCase().indexOf(needle.toLowerCase(),at+1))>=0){
-    const start=map.starts[at],end=map.ends[at+needle.length-1],candidate=requestForWeReadSelection(scope,{start,end});
+  const scope=compositeScope(scopes),needle=norm(request.selected);
+  if(!needle)return null;
+  const candidates=[];
+  for(const {start,end} of literalRanges(scope.text,needle,{whole:false})){
+    const candidate=requestForWeReadSelection(scope,{start,end});
     if(candidate&&candidate.before===norm(request.before)&&candidate.after===norm(request.after)&&
       (mappedContext(scope,start,end)?.text||norm(scope.text)).includes(norm(request.context)))candidates.push({scope,start,end});
     if(candidates.length>1)return null;
@@ -269,9 +258,7 @@ export function requestForWeReadSelection(scope, range, source=scope?.source) {
   const at=full?.start??norm(prefix).length+(/\s$/u.test(prefix)&&norm(prefix)?1:0),finish=full?.end??at+selected.length;
   if(norm(text.slice(at,finish))!==selected)return null;
   const before=norm(text.slice(0,at)).slice(-400),after=norm(text.slice(finish)).slice(0,400);
-  const words=selected.split(/\s+/u).filter(Boolean).length;
-  const passage=selected.length>80||words>=7||/[.!?]\s+\S/u.test(selected)||(/\s/u.test(selected)&&/[.!?]["'’”)]*$/u.test(selected));
-  return {kind:passage?'passage':'term',
+  return {kind:selectionKind(selected),
     selected,sentence:extractSentence(text,at,finish,2200)||selected,
     context:boundedWindow(text,at,finish,3200),before,after,source:sourceOf(source)};
 }

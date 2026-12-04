@@ -14,9 +14,10 @@ const overlapSentence='This change will start rolling out tomorrow.',overlapTail
 const layeredArticle=`<!doctype html><html lang="en"><meta charset="utf-8"><title>Release note</title>
 <style>body{margin:0;background:#fafafa;color:#242424;font:24px/1.8 Georgia}main{max-width:800px;margin:64px auto;padding:24px}h1{font-size:36px}</style>
 <main><article><h1>Release note</h1><p id="overlap-text">This change will start rolling <span>out</span> tomorrow. Also <span>rolling</span> out of control.</p></article></main>`;
-const server=http.createServer(async(req,res)=>{if(req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});res.end(req.url==='/feed'?feed:req.url==='/layered'?layeredArticle:article);return;}let body='';for await(const part of req)body+=part;const input=JSON.parse(body),learn=input.text?.format?.type==='json_object',payload=JSON.parse(input.input.slice(input.input.indexOf('{')));calls++;const selected=payload.selected||'',surface=['fouled','up'].includes(selected)?'fouled up':selected,canonical=surface==='fouled up'?'foul up':selected==='jack-alls'?(++jackCalls===1?'jack-all':'jack'):selected;
-const expression={canonical,surface,kind:surface.includes(' ')?'phrase':'word',ipaUK:selected==='agnostic'?'/æɡˈnɒstɪk/':'',ipaUS:selected==='agnostic'?'/æɡˈnɑːstɪk/':'',partOfSpeech:'形容词',baseMeanings:['合成测试释义'],meaning:'合成测试语境义',note:'这是合成服务返回的说明。'};
-const data=learn?{usage:'合成用法',memory:'合成记忆',etymology:'',etymologySource:'',examples:[{english:'The approach is domain-agnostic.',chinese:'该方法不依赖具体领域。'},{english:'The tool is platform-agnostic.',chinese:'这个工具不依赖具体平台。'}]}:{kind:payload.kind,expression:payload.kind==='passage'?{...expression,canonical:'',surface:'',kind:'phrase'}:expression,meaning:'这里是保存的语境解释。',explanation:'结合完整原文理解。',uncertainty:selected==='jack-alls'?'非常规复合表达，所给语境不足以确定含义。':'',candidates:[]};res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: '+JSON.stringify({type:'response.output_text.delta',delta:JSON.stringify(data)})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:1,output_tokens:1}}})+'\n\n');});await new Promise(r=>server.listen(0,'127.0.0.1',r));const site='http://127.0.0.1:'+server.address().port;
+const server=http.createServer(async(req,res)=>{if(req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});res.end(req.url==='/feed'?feed:req.url==='/layered'?layeredArticle:article);return;}let body='';for await(const part of req)body+=part;const input=JSON.parse(body),learn=input.text?.format?.type==='json_object',payload=JSON.parse(input.input.slice(input.input.indexOf('{')));calls++;const selected=payload.selected||'',surface=['fouled','up'].includes(selected)?'fouled up':selected,canonical=surface==='fouled up'?'foul up':selected==='jack-alls'?(++jackCalls===1?'jack-all':'jack'):selected==='doomed'?'doom':selected==='designed to'?'design':selected;
+const expression={canonical,surface,kind:surface.includes(' ')?'phrase':'word',ipaUK:selected==='agnostic'?'/æɡˈnɒstɪk/':selected==='doomed'?'/duːm/':'',ipaUS:selected==='agnostic'?'/æɡˈnɑːstɪk/':selected==='doomed'?'/dum/':'',partOfSpeech:['doomed','designed to','design'].includes(selected)?'动词':'形容词',baseMeanings:['合成测试释义'],meaning:'合成测试语境义',note:'这是合成服务返回的说明。'};
+const data=learn?{usage:'合成用法',memory:'合成记忆',etymology:'',etymologySource:'',examples:[{english:'The approach is domain-agnostic.',chinese:'该方法不依赖具体领域。'},{english:'The tool is platform-agnostic.',chinese:'这个工具不依赖具体平台。'}]}:{kind:payload.kind,expression:payload.kind==='passage'?{...expression,canonical:'',surface:'',kind:'phrase'}:expression,meaning:{doomed:'照这样下去，我们就完了。','designed to':'特意做成这样，以便达到目的。',design:'这里指设计方案。'}[selected]||'这里是保存的语境解释。',
+ explanation:selected==='doomed'?'doomed 在这里指结局已很难挽回。':'结合完整原文理解。',uncertainty:selected==='jack-alls'?'非常规复合表达，所给语境不足以确定含义。':'',candidates:[]};res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: '+JSON.stringify({type:'response.output_text.delta',delta:JSON.stringify(data)})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:1,output_tokens:1}}})+'\n\n');});await new Promise(r=>server.listen(0,'127.0.0.1',r));const site='http://127.0.0.1:'+server.address().port;
 const context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:900},args:['--load-extension='+extension,'--disable-extensions-except='+extension]});
 context.on('page',p=>p.on('pageerror',e=>report.errors.push(e.message)));
 const rpc=(page,type,payload={})=>page.evaluate(async({type,payload})=>{const r=await chrome.runtime.sendMessage({type,payload});if(!r?.ok)throw new Error(r?.error||'No response');return r.data;},{type,payload});
@@ -461,6 +462,79 @@ async function verifyXReading(library){
  pass('an X feed row restores its uncached confirmation; its saved-word layer reads separately, caches, and drops stale responses without inference');
  await cdp.detach();
 }
+async function verifyLexicalReading(library){
+ const url='https://x.com/reading_fixture/status/9000123',page=await context.newPage();
+ const sentences=`<div data-testid="User-Name"><b>Reading notes</b> <a href="${url}"><time>1h</time></a></div>
+ <div data-testid="tweetText" id="reading">The system was <span id="purpose">designed to</span> help readers.<br><br>
+ If we keep ignoring our readers, we're <span id="doom"><span id="clipped-word">doom</span>ed</span>.<br><br>
+ The <span id="bare" style="display:contents">design</span> still needs work.<br><br>
+ It was designed<br><br>to follow up later.</div>`;
+ await page.route(url,route=>route.fulfill({contentType:'text/html;charset=utf-8',body:`<!doctype html><html lang="en">
+ <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reading notes</title>
+ <style>body{background:#0e1012;color:#e8ebed;margin:0;font:21px/1.55 system-ui}article{max-width:630px;margin:56px auto;padding:24px;border-block:1px solid #333}a{color:#92979c;text-decoration:none}
+ [data-testid="User-Name"]{margin-bottom:18px;font-size:16px} @media(max-width:500px){article{padding:18px;margin:32px auto;font-size:18px}}</style>
+ <main><article data-testid="tweet">${sentences}</article></main></html>`}));
+ await page.emulateMedia({colorScheme:'dark'});
+ await page.goto(url);
+ await page.waitForFunction(()=>CSS.highlights.has('context-reader-known'));
+ const screenshot=async name=>{await page.screenshot({path:join(out,name)});report.screenshots.push(name);};
+ const drag=async selector=>{
+  const box=await page.locator(selector).evaluate(el=>{
+   const range=document.createRange();range.selectNodeContents(el);
+   const rect=range.getBoundingClientRect();return {left:rect.left,right:rect.right,y:(rect.top+rect.bottom)/2};
+  });
+  await page.mouse.move(box.left+1,box.y);await page.mouse.down();
+  await page.mouse.move(box.right-1,box.y,{steps:10});await page.mouse.up();
+  const frame=await waitCardFrame(page);await settleFrame(page,frame);return frame;
+ };
+ const close=async frame=>{await frame.locator('#close').click({scroll:'none'});await page.locator('#context-reader-host').waitFor({state:'detached'});await page.mouse.move(1,1);};
+ const expected=[['context-reader-known','doomed'],['context-reader-phrase','designed to']];
+ let frame=await drag('#clipped-word');
+ assert.equal(await page.evaluate(()=>String(getSelection())),'doom','the native browser selection really stops before -ed');
+ await frame.locator('.selection-preview').filter({hasText:/^doomed$/}).waitFor();
+ await frame.getByText('已补全选区里截断的词。',{exact:true}).waitFor();
+ await screenshot('lexical-partial-selection-dark.png');
+ await clickFrameControl(page,frame,'#run');
+ await frame.getByRole('heading',{name:'doom',exact:true}).waitFor();
+ await frame.getByText('原文词形：doomed',{exact:true}).waitFor();
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')].some(r=>r.toString()==='doomed'));
+ const saved=(await rpc(library,'CR_SNAPSHOT')).contexts.find(c=>c.source.url===url&&c.selected==='doomed');
+ assert.ok(saved);
+ assert.equal(saved.sentence,"If we keep ignoring our readers, we're doomed.");
+ await close(frame);
+ frame=await drag('#purpose');await frame.getByRole('button',{name:'查词并收录',exact:true}).waitFor();
+ await clickFrameControl(page,frame,'#run');
+ await frame.getByRole('heading',{name:'designed to',exact:true}).waitFor();
+ await page.waitForFunction(want=>want.every(([name,text])=>[...CSS.highlights.get(name)].some(r=>r.toString()===text)),expected);
+ const marks=await page.evaluate(()=>Object.fromEntries(['known','phrase'].map(kind=>[kind,[...CSS.highlights.get('context-reader-'+kind)].map(r=>r.toString())])));
+ assert.deepEqual(marks.phrase,['designed to']);
+ assert.deepEqual(marks.known.sort(),['designed to','doomed']);
+ await close(frame);
+ // Wait for the explicit submissions' learning calls before measuring read-only use.
+ for(let i=0;i<300;i++){
+  const saved=(await rpc(library,'CR_SNAPSHOT')).entries.filter(e=>['doom','designed to'].includes(e.canonical));
+  if(saved.length===2&&saved.every(e=>e.learning.status==='ready'))break;
+  await new Promise(resolve=>setTimeout(resolve,25));
+ }
+ const before=calls;
+ await page.setViewportSize({width:390,height:750});await page.reload();
+ await page.waitForFunction(want=>want.every(([name,text])=>[...CSS.highlights.get(name)||[]].some(r=>r.toString()===text)),expected);
+ await page.locator('#doom').hover();
+ frame=await waitCardFrame(page);
+ await frame.getByText('照这样下去，我们就完了。',{exact:true}).waitFor();
+ await settleFrame(page,frame);await screenshot('lexical-restored-hover-narrow.png');
+ assert.equal(calls,before);
+ await close(frame);
+ frame=await drag('#bare');await frame.getByRole('button',{name:'查词并收录',exact:true}).waitFor();
+ await clickFrameControl(page,frame,'#run');
+ await frame.getByRole('heading',{name:'design',exact:true}).waitFor();
+ await frame.locator('.expression-kind').filter({hasText:'单词'}).waitFor();
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')].some(r=>r.toString()==='design'&&r.startContainer.parentElement.id==='bare'));
+ assert.deepEqual(await page.evaluate(()=>[...CSS.highlights.get('context-reader-phrase')].map(r=>r.toString())),['designed to']);
+ await page.close();
+ pass('a real clipped drag submits doomed, reload restores its exact saved context, and design remains distinct from designed to');
+}
+
 try{
  const library=await context.newPage();await library.goto(origin+'/library.html');await rpc(library,'CR_SAVE_SETTINGS',{mode:'api',apiKey:'MARKS_FIXTURE_ONLY',baseUrl:site+'/v1',model:'fixture',protocol:'responses',rememberKey:true});
  const page=await context.newPage();await page.goto(site+'/article');const htmlBefore=await page.locator('#compound').innerHTML();await page.evaluate(()=>{const n=document.querySelector('#compound em').firstChild,r=document.createRange();r.selectNodeContents(n);getSelection().removeAllRanges();getSelection().addRange(r);n.parentElement.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));});
@@ -525,6 +599,7 @@ try{
  await detail.evaluate(()=>{const p=document.createElement('p');p.id='long-repeat';p.textContent='FIRST needle early. '+('ordinary filler '.repeat(300))+'UNIQUE second needle near the end.';document.querySelector('article').append(p);});await detail.evaluate(()=>{const p=document.querySelector('#long-repeat'),n=p.firstChild,at=n.textContent.lastIndexOf('needle'),r=document.createRange();r.setStart(n,at);r.setEnd(n,at+6);getSelection().removeAllRanges();getSelection().addRange(r);scrollBy(0,r.getBoundingClientRect().top-innerHeight/2);p.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));});card=await cardFor();await clickFrameControl(detail,card,'#run');let longTask;for(let i=0;i<200;i++){const task=(await rpc(library,'CR_TASK_LIST')).find(t=>t.selected==='needle');if(task){longTask=await rpc(library,'CR_TASK_GET',{id:task.id});break;}await detail.waitForTimeout(20);}assert.ok(longTask);const longText=await detail.locator('#long-repeat').innerText();assert.equal(locateOccurrence(longText,longTask.request)?.start,longText.lastIndexOf('needle'));assert.ok(longTask.request.context.includes('UNIQUE second needle'));assert.ok(longTask.request.sentence.includes('UNIQUE second needle'));assert.equal(longTask.request.context.includes('FIRST needle'),false);await closeCard();await detail.locator('#long-repeat').evaluate(el=>el.remove());pass('a repeated selection in a long block uses the actual occurrence for both its model context and anchor');
  for(const dark of [false,true])for(const width of [1280,390]){await detail.setViewportSize({width,height:1000});await detail.emulateMedia({colorScheme:dark?'dark':'light'});await detail.evaluate(dark=>{document.body.style.background=dark?'#101112':'#fafafa';document.body.style.color=dark?'#efefef':'#242424';},dark);await detail.screenshot({path:join(out,`hierarchy-${dark?'dark':'light'}-${width}.png`),fullPage:true});report.screenshots.push(`hierarchy-${dark?'dark':'light'}-${width}.png`);}
  await verifyXReading(library);
+ await verifyLexicalReading(library);
  await library.evaluate(()=>chrome.storage.local.set({appearance:'light'}));
  const popup=await context.newPage();await popup.goto(origin+'/popup.html');await popup.locator('.mark-legend summary').click();
  const swatches=popup.locator('.mark-legend dt span');

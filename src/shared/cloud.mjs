@@ -65,7 +65,13 @@ export async function captureCloud(before,d){const existed=!!d.cloudMeta,m=meta(
  const current=await flatten(d),previous=before?await flatten(before):new Map();let changed=false;
  for(const [id,record] of current){let doc=m.documents[id];const old=previous.get(id);
   if(!doc){doc=m.documents[id]={id,group:record.group,key:record.key,present:{value:true,stamp:nextStamp(m)},fields:{}};changed=true;}
-  else if(!old&&!doc.present.value){doc.present={value:true,stamp:nextStamp(m)};doc.fields={};delete m.entryComponents[id];changed=true;}
+  else if(old&&old.localId!==record.localId&&record.group==='entries'){
+   // A repaired old phrase moved out of this key. The independently saved
+   // word must not inherit its old aliases or manual registers on another device.
+   const reset=nextStamp(m);
+   doc=m.documents[id]={id,group:record.group,key:record.key,reset,present:{value:true,stamp:nextStamp(m)},fields:{}};
+   delete m.entryComponents[id];changed=true;
+  }else if(!old&&!doc.present.value){doc.present={value:true,stamp:nextStamp(m)};doc.fields={};delete m.entryComponents[id];changed=true;}
   for(const [name,value] of Object.entries(record.values)){
    const prior=doc.fields[name],manualAccent=accentField(name)&&record.manualIpa?.includes(name);
    const manualChanged=accentField(name)&&!!prior?.manual!==!!manualAccent;
@@ -133,7 +139,9 @@ function validatedEnvelope(input){
  return {documents,entryComponents};
 }
 export function validateCloud(input){return validatedEnvelope(input).documents;}
-export async function mergeCloud(d,envelopes){const batches=envelopes.map(validatedEnvelope),m=meta(d);let changed=false;
+export async function mergeCloud(d,envelopes){const batches=envelopes.map(validatedEnvelope),m=meta(d);
+ const priorPresent=new Map(Object.values(m.documents).filter(doc=>doc.group==='entries').map(doc=>[doc.key,doc.present.stamp]));
+ let changed=false;
  for(const {documents} of batches)for(const incoming of documents){
   if(incoming.group==='entries'&&incoming.id!=='entries:'+await digest(incoming.key))throw new Error('云端表达身份不一致。');
   const previous=m.documents[incoming.id];if(!previous){m.documents[incoming.id]=structuredClone(incoming);changed=true;}
@@ -155,7 +163,7 @@ export async function mergeCloud(d,envelopes){const batches=envelopes.map(valida
  const previousEntries=new Map(d.entries.map(e=>[keyOf(e.canonical),e])),previousSnippets=new Map(d.snippets.map(s=>[s.id,s])),previousRecords=await flatten(d),localIds=new Map([...previousRecords].map(([id,r])=>[id,r.localId]));
  const entries=[],contexts=[],snippets=[],entriesByKey=new Map();
  const values=doc=>Object.fromEntries(Object.entries(doc.fields).map(([name,reg])=>[name,structuredClone(reg.value)]));
- for(const doc of Object.values(m.documents))if(doc.group==='entries'&&doc.present.value){const v=values(doc);if(!v.canonical||keyOf(v.canonical)!==doc.key)throw new Error('云端表达名校验失败。');const existing=previousEntries.get(doc.key),register=m.entryComponents[doc.id],manualIpa=['ipaUK','ipaUS'].filter(accent=>doc.fields[accent]?.manual),entry={...v,components:register&&afterReset(doc,register.stamp)?structuredClone(register.value):[],...(manualIpa.length?{manualIpa}:{}),id:existing?.id||crypto.randomUUID(),contextCount:0,updatedAt:new Date(Math.max(doc.present.stamp[0],register?.stamp[0]||0,...Object.values(doc.fields).map(r=>r.stamp[0]))).toISOString()};
+ for(const doc of Object.values(m.documents))if(doc.group==='entries'&&doc.present.value){const v=values(doc);if(!v.canonical||keyOf(v.canonical)!==doc.key)throw new Error('云端表达名校验失败。');const prior=priorPresent.get(doc.key),existing=prior&&!afterReset(doc,prior)?null:previousEntries.get(doc.key),register=m.entryComponents[doc.id],manualIpa=['ipaUK','ipaUS'].filter(accent=>doc.fields[accent]?.manual),entry={...v,components:register&&afterReset(doc,register.stamp)?structuredClone(register.value):[],...(manualIpa.length?{manualIpa}:{}),id:existing?.id||crypto.randomUUID(),contextCount:0,updatedAt:new Date(Math.max(doc.present.stamp[0],register?.stamp[0]||0,...Object.values(doc.fields).map(r=>r.stamp[0]))).toISOString()};
   // A local task still owns its pending state, even while ready data is pulled.
   if(existing?.learning?.status==='pending')entry.learning={...entry.learning,status:'pending',refreshing:!!entry.learning.usage};entries.push(entry);entriesByKey.set(doc.key,entry);
  }

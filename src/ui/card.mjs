@@ -1,7 +1,8 @@
 import {
   rpc,announce,wireTabs,wireReadingTools,candidateCollection,rememberDisclosures,restoreDisclosures,
 } from './client.mjs';
-import {escapeHtml as e,norm,surroundings,expandSelection} from '../shared/core.mjs';
+import {escapeHtml as e,norm,expandSelection,passageCandidateRequest} from '../shared/core.mjs';
+import {formKey} from '../shared/text.mjs';
 import {
   closeIcon,bookIcon,quote,historyHtml,learningHtml,termHeading,baseMeaning,
   componentsHtml,backfillStrip,contextUncertainty,copyButton,candidatesHtml,
@@ -117,26 +118,27 @@ const header=(label='阅读注释')=>`<header class="card-header"><span class="c
 const preview=text=>`<div class="selection-preview" lang="en">${e(text)}</div>`;
 const selectionLabel=r=>r.kind==='passage'?'句段选区':'词条选区';
 function sentenceChoice(r){
-  const exactSentence=norm(r.sentence||'');
-  const canExpandSentence=!!exactSentence&&norm(r.selected)!==exactSentence&&exactSentence.length>r.selected.length&&exactSentence.length<=1600;
-  return canExpandSentence?exactSentence:'';
+  const sentence=norm(r.sentence||'');
+  if(sentence.length<=r.selected.length||sentence.length>1600)return null;
+  const scope=expandSelection(r,sentence);
+  return scope?{...scope,kind:'passage',sentence:scope.selected,entryId:''}:null;
 }
-function selectionCard(r){
+function selectionCard(r,known=false){
   const passage=r.kind==='passage',canExpand=!!sentenceChoice(r);
-  const hint=passage?'严格按所选范围解析并保存句段笔记，文内表达可按需收录'
-    :canExpand?'查词会收入知识库并高亮标记，整句仅解析当前这一句':'解释本处含义、英美音标与用法，并收入知识库';
+  const hint=init.completedWord?'已补全选区里截断的词。'
+    :passage?'按所选范围解析，值得留下的表达可单独收录。'
+    :known?'这个表达已收录，可以补上这处的意思。'
+    :canExpand?'查词会收录这个表达，解析整句则保存句意。':'解释并收录这个表达，在原文中标出。';
   return header(selectionLabel(r))+`<div class="card-content selection-content">${preview(r.selected)}</div>
   <footer class="selection-footer">
-    <div class="action-row"><button type="button" class="button primary" id="run">${passage?'解析所选句段':'查词并收录'}</button>
+    <div class="action-row"><button type="button" class="button primary" id="run">${passage?'解析所选句段':known?'解释此处':'查词并收录'}</button>
     ${canExpand?`<button type="button" class="button secondary" id="sentence">${icon('corner-down-right')}${passage?'扩至所在整句':'解析所在整句'}</button>`:''}</div>
     <p class="selection-hint">${hint}</p>
   </footer>`;
 }
 function expandToSentence(){
-  const r=init.request,exactSentence=sentenceChoice(r);
-  if(!exactSentence)return;
-  const edges=surroundings(r.context,exactSentence)||expandSelection(r,exactSentence)||{before:'[位置未确认]',after:''};
-  void submit({...r,kind:'passage',selected:exactSentence,sentence:exactSentence,before:edges.before,after:edges.after,entryId:''});
+  const request=sentenceChoice(init.request);
+  if(request)void submit(request);
 }
 
 function bind(){
@@ -182,12 +184,16 @@ function knownCard(entry,current,contexts){
     <section class="entry-detail" id="entry-panel" role="tabpanel" aria-labelledby="entry-tab-${state.tab}">
       ${state.tab==='history'?historyHtml(contexts,{entry}):componentsHtml(entry)+learningHtml(entry)}
     </section>
-    ${current&&state.tab==='usage'?`<details class="original-toggle" data-disclosure="current-source" open><summary>本处原句${icon('chevron')}</summary>${quote(current.sentence,current.surface)}</details>`:''}
+    ${current&&state.tab==='usage'?`<details class="original-toggle" data-disclosure="current-source" open><summary>本处原句${icon('chevron')}</summary>${quote(current.sentence,current.selected||current.surface,current)}</details>`:''}
     <div class="entry-tools"><button type="button" class="text-button" id="regenerate">重新生成</button><button type="button" class="text-button" id="pause">${entry.paused?'恢复标记':'暂停标记'}</button><button type="button" class="text-button" id="library">在知识库修订</button></div>`;
-  const actions=`<div class="action-row reading-actions">${!current?'<button type="button" class="button primary" id="run">解释此处</button>':''}<button type="button" class="button secondary" id="expand">用法与历史<span class="expand-glyph" aria-hidden="true">${icon('expand')}</span></button><button type="button" class="text-button regenerate-link" id="regenerate">${icon('refresh')}重新生成</button></div>`;
+  const sentenceAction=init.mode==='selection'&&sentenceChoice(init.request)?
+    `<button type="button" class="text-button" id="sentence">${icon('corner-down-right')}解析所在整句</button>`:'';
+  const actions=`<div class="action-row reading-actions">${!current?'<button type="button" class="button primary" id="run">解释此处</button>':''}<button type="button" class="button secondary" id="expand">用法与历史<span class="expand-glyph" aria-hidden="true">${icon('expand')}</span></button>${current?`<button type="button" class="text-button regenerate-link" id="regenerate">${icon('refresh')}重新生成</button>`:''}${sentenceAction}</div>`;
   const pending=entry.learning?.status==='pending',footer=pending?'短解释已保存，学习资料正在补齐。':current?'已保存本处语境。':'已收录';
   const common=baseMeaning(entry),meanings=narrowCard.matches?currentHtml+common:common+currentHtml;
-  return header()+`<div class="card-content">${termHeading(entry)}${meanings}
+  const surface=init.mode==='known'?init.request.selected:current?.selected||init.request.selected;
+  const originalForm=formKey(surface)!==formKey(entry.canonical)?`<p class="context-status">原文词形：<span lang="en">${e(surface)}</span></p>`:'';
+  return header()+`<div class="card-content">${termHeading(entry)}${originalForm}${meanings}
     ${state.checking||!state.data?.entry?'':(state.expanded?backfill+expandedHtml:actions+backfill)+`<p class="micro-copy card-footnote"><span class="status-dot ${pending?'is-pending':''}" aria-hidden="true"></span>${footer}</p>`}
     ${actionError()}
   </div>`;
@@ -199,7 +205,7 @@ function passageCard(s){
     ${s.explanation?`<p class="explanation">${e(s.explanation)}</p>`:''}
     ${s.uncertainty?`<p class="uncertainty" role="note">${e(s.uncertainty)}</p>`:''}
     <details class="original-toggle" data-disclosure="passage-source" open><summary>对照原文${icon('chevron')}</summary>${quote(s.text)}</details>
-    ${candidatesHtml(s,i=>candidates.state(s,i))}${actionError()}
+    ${candidatesHtml(s,(i,c)=>passageCandidateRequest(s,c)?candidates.state(s,i):'unlocated')}${actionError()}
     <div class="entry-tools"><button type="button" class="text-button" id="regenerate">${icon('refresh')}重新生成</button></div>
     <p class="micro-copy card-footnote"><span class="status-dot" aria-hidden="true"></span>句段已保存，只收录你选择的表达。</p>
   </div>`;
@@ -240,7 +246,8 @@ function render({preserveScroll=false,focusId}={}){
   }else if(task&&task.state!=='done'&&task.state!=='confirm')html=taskCard(task,entry);
   else if(data?.kind==='boundary')html=boundaryCard(data);
   else if(data?.kind==='passage')html=passageCard(data.snippet);
-  else if(data?.entry||init.mode==='known'&&(state.checking||state.readError))html=knownCard(entry,data?.current,data?.contexts||[]);
+  else if(init.mode==='selection'&&data?.entry&&!data.current&&!task)html=selectionCard(init.request,true);
+  else if(data?.entry||entry&&init.mode==='known'&&(state.checking||state.readError))html=knownCard(entry,data?.current,data?.contexts||[]);
   else if(state.readError)html=header()+`<div class="card-content">${readRetry()}</div>`;
   else if(passage||init.mode==='known')html=header()+`<div class="card-content notice-content"><p>${passage?'这条句段解释已不存在。':'这个表达已不在知识库。'}</p></div>`;
   else html=selectionCard(init.request);

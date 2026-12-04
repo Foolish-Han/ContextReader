@@ -37,7 +37,7 @@ npm run test:weread
 
 各套件在 `test-results` 创建自己的 Chrome 资料和模拟服务，不复用日常 Chrome，不需要真人密钥、Google 登录或 ChatGPT 额度。请保持此隔离。
 
-`test:ui` 用“查词并收录”“解析所选句段”和整句按钮验证选区边界，也检查发音与复制、知识库筛选/修订/删除、主题和窄屏。`test:marks` 覆盖连字符、动态信息流、X 预览与详情、SPA 导航、句段锚定及悬停只读。`test:cloud` 使用模拟 Drive 验证合并、重新生成和删除；`test:async` 覆盖并发与中断恢复；`test:auto` 覆盖站点默认启用与停用恢复。`test:oauth` 用合成 OAuth/JWKS 服务验证真实 Chromium 的回调、重启/升级复用账号、刷新、退出和取消。完整范围见[界面与验证](ui-review.md)。
+`test:ui` 用“查词并收录”“解析所选句段”和整句按钮验证选区边界，也检查发音与复制、知识库筛选/修订/删除、主题和窄屏。`test:marks` 覆盖连字符、动态信息流、X 预览与详情、SPA 导航、句段锚定及悬停只读，也在真实 Chromium 里拖选半个词并验证完整词形、刷新后读取和短语与单词分开标记。`test:cloud` 使用模拟 Drive 验证合并、重新生成和删除；`test:async` 覆盖并发与中断恢复；`test:auto` 覆盖站点默认启用与停用恢复。`test:oauth` 用合成 OAuth/JWKS 服务验证真实 Chromium 的回调、重启/升级复用账号、刷新、退出和取消。完整范围见[界面与验证](ui-review.md)。
 
 `test:live`、`test:e2e` 等真人服务脚本不在 CI 中运行。必须由本人明确进行登录和授权，不能为了复测撤销或重新索取已有授权。
 
@@ -53,7 +53,7 @@ API Key、OAuth 凭据、`.local`、浏览器 profile、知识库备份和私人
 
 ## 第三方与界面
 
-新依赖必须说明现有栈无法解决的需求。`fflate` 仅用于开发端跨平台 ZIP 打包：Node 标准库没有 ZIP 容器写入接口，用它替代 PowerShell 和系统压缩命令；不会进入扩展运行时。组件优先复用原生 HTML，图标用 Lucide，配色用 Radix，文字使用 14/16/20/44px。遵守 `AGENTS.md` 的数据、凭据、任务和阅读交互约束。
+新依赖必须说明现有栈无法解决的需求。`en-inflectors` 在后台核对已观察到的英文词形关系，现有依赖不提供不规则动词和复数数据；不在页面扫描时推演未观察到的词形。`fflate` 仅用于开发端跨平台 ZIP 打包：Node 标准库没有 ZIP 容器写入接口，用它替代 PowerShell 和系统压缩命令；不会进入扩展运行时。组件优先复用原生 HTML，图标用 Lucide，配色用 Radix，文字使用 14/16/20/44px。遵守 `AGENTS.md` 的数据、凭据、任务和阅读交互约束。
 
 开发技能保存在 `.agents/skills`，来源与校验记录保留。依赖版本固定在 lockfile。更新 DevKit 必须重新核对许可、上游哈希、适配点和测试，不能只改版本号。
 

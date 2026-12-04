@@ -1,17 +1,26 @@
 import {
-  escapeHtml as e, expressionKind, safeUrl, canonicalizeSourceUrl, sourceLabel, cleanPronunciationUncertainty, WORD_CHAR,
+  escapeHtml as e, expressionKind, safeUrl, canonicalizeSourceUrl, sourceLabel, cleanPronunciationUncertainty, norm,
 } from '../shared/core.mjs';
 import {icon} from './icons.mjs';
+import {literalRanges,locateOccurrence} from '../shared/text.mjs';
 
 export const closeIcon=icon('close');
 export const bookIcon=icon('book');
 export const expandIcon=icon('expand');
 
-export function quote(text='',surface=''){
-  const needle=surface&&surface.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-  const match=needle&&(new RegExp('(?<!'+WORD_CHAR.source+')'+needle+'(?!'+WORD_CHAR.source+')','iu').exec(text)||
-    new RegExp(needle,'iu').exec(text));
-  const content=match?e(text.slice(0,match.index))+'<mark>'+e(match[0])+'</mark>'+e(text.slice(match.index+match[0].length)):e(text);
+export function quote(text='',surface='',occurrence){
+  const matches=literalRanges(text,surface);
+  let match=matches.length===1?matches[0]:null;
+  if(occurrence){
+    const context=norm(occurrence.context),anchor=locateOccurrence(context,occurrence);
+    if(anchor){
+      const sentences=literalRanges(context,text,{whole:false}).filter(r=>r.start<=anchor.start&&anchor.end<=r.end);
+      if(sentences.length===1&&context.slice(sentences[0].start,sentences[0].end)===text){
+        match={start:anchor.start-sentences[0].start,end:anchor.end-sentences[0].start};
+      }else match=null;
+    }
+  }
+  const content=match?e(text.slice(0,match.start))+'<mark>'+e(text.slice(match.start,match.end))+'</mark>'+e(text.slice(match.end)):e(text);
   return `<blockquote class="source-quote" lang="en">${content}</blockquote>`;
 }
 export function sourceLink(source={}){
@@ -28,7 +37,7 @@ export function historyHtml(contexts=[],{entry,allowDelete=false}={}){
     const date=new Date(c.createdAt),uncertainty=contextUncertainty(c,entry);
     return `<section class="history-record">
       <div class="source-line"><span class="source-domain">${sourceLink(c.source)}</span>${Number.isFinite(date.getTime())?`<time datetime="${e(date.toISOString())}">${e(historyDate.format(date))}</time>`:''}</div>
-      <p class="context-meaning">${e(c.meaning)}</p>${quote(c.sentence,c.surface)}
+      <p class="context-meaning">${e(c.meaning)}</p>${quote(c.sentence,c.selected||c.surface,c)}
       ${c.explanation?`<p class="explanation">${e(c.explanation)}</p>`:''}
       ${uncertainty?`<p class="uncertainty" role="note">${e(uncertainty)}</p>`:''}
       ${c.provider?.model||allowDelete?`<footer class="record-tools">
@@ -78,6 +87,7 @@ export function termHeading(entry,{showCopy=true}={}){
     <div class="pronunciation">${ipa}<span class="expression-kind">${label}</span>${pos(entry.partOfSpeech)}</div></div>`;
 }
 export function baseMeaning(entry){
+  if(!entry.baseMeanings?.length)return '';
   return `<section class="base-definition"><h2>常用释义</h2><p class="base-meaning">${e(entry.baseMeanings.join('；'))}</p></section>`;
 }
 export function componentsHtml(entry){
@@ -91,7 +101,7 @@ export function componentsHtml(entry){
     </li>`).join('')}</ul></div>
   </details>`;
 }
-const isMultiPart=word=>/\S\s+\S|[\p{L}\p{N}][\-\u2010-\u2015][\p{L}\p{N}]/u.test(word);
+const isMultiPart=word=>expressionKind({canonical:word})!=='word';
 export function needsEnrichBackfill(entry){
   return !entry.ipaUK||!entry.ipaUS||(isMultiPart(entry.canonical)&&!entry.components?.length);
 }
@@ -100,11 +110,14 @@ export function backfillStrip(entry,hasContext){
 }
 export function candidatesHtml(snippet,stateFor){
   if(!snippet.candidates?.length)return '';
-  return `<section class="candidates"><h2>值得留下的表达</h2>${snippet.candidates.map((c,i)=>{
+  const rows=snippet.candidates.map((c,i)=>{
     const state=stateFor(i,c),saved=state==='saved',pending=state==='pending';
+    if(state==='unlocated')return '';
     return `<div class="candidate-row"><div class="candidate-text">
       <div class="candidate-head"><h3 lang="en">${e(c.canonical)}</h3>${pos(c.partOfSpeech)}</div>
       <p>${e(c.meaning)}</p>${miniPronunciation(c,c.canonical)}
     </div><button type="button" class="small-button" data-candidate="${i}" ${saved||pending?'disabled':''}${saved?' data-saved':''}>${saved?icon('check')+'已收录':pending?'正在收录':'收录'}</button></div>`;
-  }).join('')}</section>`;
+  }).join('');
+  return rows?`<section class="candidates"><h2>值得留下的表达</h2>${rows}</section>`:'';
+
 }

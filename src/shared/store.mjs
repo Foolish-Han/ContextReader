@@ -1,4 +1,6 @@
 import {emptyLibrary,keyOf,norm,safeUrl,surroundings,expressionKind,canonicalizeSourceUrl,sourceOriginKey,normalizeIpa,cleanComponents} from './core.mjs';
+import {formKey} from './text.mjs';
+import {collapsedPhrase,lexicalEntry,paintForms,restoredTermOccurrence} from './lexical-identity.mjs';
 import {captureCloud,cloudEnvelope,mergeCloud,cloudContextKey,cloudSnippetKey,recordSnippetDeletion} from './cloud.mjs';
 
 const sameAnchors=(a,b)=>a.context===b.context&&a.before===b.before&&a.after===b.after;
@@ -63,7 +65,7 @@ function resolveOccurrence(matches,request) {
   const anchor=matches.reduce((best,item)=>item.value.context.length>best.value.context.length?item:best).value;
   return matches.every(({value})=>sameAnchors(value,anchor)||resilientOccurrence(value,anchor))?matches[0].context:null;
 }
-function findMatchingContext(contexts,hash,request) {
+function findMatchingContext(entry,contexts,hash,request) {
   const exact=hash&&contexts.find(c=>c.hash===hash||c.hashAliases?.includes(hash));
   if(exact||!request)return exact||null;
   const url=safeUrl(request.source?.url);
@@ -71,8 +73,10 @@ function findMatchingContext(contexts,hash,request) {
   if(original)return original;
   const value=comparison(request),candidates=[];
   for(const context of contexts){
-    if(keyOf(context.selected)!==value.selected)continue;
-    const saved=comparison(context);
+    const restored=keyOf(context.selected)===value.selected?context:
+      formKey(request.selected).includes(formKey(context.selected))?restoredTermOccurrence(entry,context):null;
+    if(!restored||keyOf(restored.selected)!==value.selected)continue;
+    const saved=comparison(restored);
     if(value.canonical&&value.canonical===saved.canonical&&sameAnchors(saved,value))return context;
     if(value.origin&&value.origin===saved.origin&&(!value.tweet||!saved.tweet||value.tweet===saved.tweet))candidates.push({context,value:saved});
   }
@@ -99,7 +103,9 @@ function buildIndexes(data) {
     for(const key of new Set([url,canonicalizeSourceUrl(url)]))appendIndex(snippetsByUrl,key,s);
     appendIndex(snippetsByOrigin,sourceOriginKey(url),s);
   }
-  return {data,entriesById,contextsByEntry,contextsByHash,snippetsById,snippetsByHash,snippetsByUrl,snippetsByOrigin};
+  const entryViews=new Map();
+  for(const [id,raw] of entriesById)entryViews.set(id,lexicalEntry(raw,contextsByEntry.get(id)||[]));
+  return {data,entriesById,entryViews,contextsByEntry,contextsByHash,snippetsById,snippetsByHash,snippetsByUrl,snippetsByOrigin};
 }
 const accents=['ipaUK','ipaUS'];
 function backfillExpression(entry,expression,replace=false) {
@@ -119,7 +125,7 @@ export function createRepository(adapter) {
   const read = async () => structuredClone(await peek());
   const indexes=async()=>{const data=await peek();return indexState?.data===data?indexState:(indexState=buildIndexes(data));};
   const mutate = (fn,{remote=false}={}) => { const task = queue.then(async()=>{const data = await read(),before=remote?null:{entries:structuredClone(data.entries),contexts:structuredClone(data.contexts),snippets:structuredClone(data.snippets)};const result = await fn(data);const changed=!remote&&await captureCloud(before,data);await adapter.write(data);cache=data;indexState=undefined;if(changed)queueMicrotask(()=>{Promise.resolve().then(changedListener).catch(()=>{});});return structuredClone(result);});queue=task.catch(()=>{});return task; };
-  const entryIndex = e => ({id:e.id,canonical:e.canonical,aliases:e.aliases,kind:expressionKind(e),ipa:e.ipa,ipaUK:e.ipaUK,ipaUS:e.ipaUS,partOfSpeech:e.partOfSpeech,components:e.components||[],baseMeanings:e.baseMeanings,paused:e.paused,contextCount:e.contextCount || 0});
+  const entryIndex = (e,forms) => ({id:e.id,canonical:e.canonical,forms,kind:e.kind,ipa:e.ipa,ipaUK:e.ipaUK,ipaUS:e.ipaUS,partOfSpeech:e.partOfSpeech,components:e.components||[],baseMeanings:e.baseMeanings,paused:e.paused,contextCount:e.contextCount || 0});
   function restoreLearning(raw){
     if(!raw||typeof raw!=='object')return {status:'empty'};
     const result={status:raw.status==='ready'?'ready':['pending','failed'].includes(raw.status)?'failed':'empty',
@@ -130,9 +136,33 @@ export function createRepository(adapter) {
     if(raw.edited===true)result.edited=true;
     return result;
   }
+  function termEntry(data,id){
+    const raw=data.entries.find(e=>e.id===id);
+    return raw&&lexicalEntry(raw,data.contexts.filter(c=>c.entryId===id));
+  }
+  function resolveEntry(data,canonical,entryId){
+    const key=keyOf(canonical);
+    let raw=data.entries.find(e=>entryId?e.id===entryId:keyOf(e.canonical)===key);
+    if(!raw&&!entryId)raw=data.entries.find(e=>e.kind==='phrase'&&expressionKind(e)==='word'&&keyOf(collapsedPhrase(e,data.contexts.filter(c=>c.entryId===e.id))?.name)===key);
+    if(!raw||raw.kind!=='phrase'||expressionKind(raw)!=='word')return raw||null;
+    const contexts=data.contexts.filter(c=>c.entryId===raw.id),collapsed=collapsedPhrase(raw,contexts);
+    if(collapsed){
+      const {name}=collapsed;
+      if(!name)throw Object.assign(new Error('旧词条混存了多个短语。请先在知识库核对原文，再单独收录。'),{code:'model'});
+      if(data.entries.some(e=>e!==raw&&keyOf(e.canonical)===keyOf(name))){
+        throw Object.assign(new Error('知识库已有这条完整短语。请先核对两条记录，以免把不同历史合到一起。'),{code:'model'});
+      }
+      const view=lexicalEntry(raw,contexts);
+      // Keep the original study material and context IDs; the old short
+      // canonical and its shorter match form were the corrupted fields.
+      raw.aliases=paintForms(raw,view,contexts);
+      raw.canonical=name;raw.kind=view.kind;
+    }
+    return entryId||keyOf(raw.canonical)===key?raw:null;
+  }
   function saveTerm(data, expression, request, hash, provider, entryId='', {replace=false,contextId='',addAlias=true}={}) {
     const now = new Date().toISOString();
-    let entry = data.entries.find(e=>e.id===entryId) || data.entries.find(e=>keyOf(e.canonical)===keyOf(expression.canonical)); let created=false;
+    let entry=resolveEntry(data,expression.canonical,entryId);let created=false;
     if (!entry) { created=true; entry={id:crypto.randomUUID(),canonical:norm(expression.canonical),aliases:[...new Set([norm(expression.canonical),norm(expression.surface||request.selected)])],kind:expressionKind(expression),ipa:normalizeIpa(expression.ipa),ipaUK:'',ipaUS:'',partOfSpeech:'',components:[],baseMeanings:expression.baseMeanings,note:expression.note,paused:false,edited:false,createdAt:now,updatedAt:now,contextCount:0,learning:{status:'pending'}}; data.entries.push(entry); }
     backfillExpression(entry,expression,replace);
     if(replace&&!created){entry.kind=expressionKind(expression);const ipa=normalizeIpa(expression.ipa);if(ipa)entry.ipa=ipa;if(!entry.edited){entry.baseMeanings=expression.baseMeanings;entry.note=expression.note;}}
@@ -154,8 +184,17 @@ export function createRepository(adapter) {
     mergeCloud:envelopes=>mutate(d=>mergeCloud(d,envelopes),{remote:true}),
     acknowledgeCloud:version=>mutate(d=>{if(d.cloudMeta)d.cloudMeta.acknowledged=Math.max(d.cloudMeta.acknowledged,Math.min(version,d.cloudMeta.version));return true;},{remote:true}),
     applyTerm:saveTerm,
+    termEntry,
     snapshot:async()=>{const {version,entries,contexts,snippets}=await peek();return structuredClone({version,entries,contexts,snippets});},
-    index:async()=>structuredClone((await peek()).entries.map(entryIndex)),
+    entrySnapshot:async()=>{
+      const {data,entryViews}=await indexes();
+      return structuredClone({version:data.version,entries:[...entryViews.values()],contexts:data.contexts,snippets:data.snippets});
+    },
+    index:async()=>{
+      const index=await indexes();
+      index.paintIndex??=[...index.entryViews.values()].map(e=>entryIndex(e,paintForms(index.entriesById.get(e.id),e,index.contextsByEntry.get(e.id)||[])));
+      return structuredClone(index.paintIndex);
+    },
     passageIndex:async(url,{extraUrls=[],includeOrigin=false}={})=>{
       const {snippetsByUrl,snippetsByOrigin}=await indexes(),snippets=new Map();
       for(const source of [url,...extraUrls])for(const snippet of snippetsByUrl.get(canonicalizeSourceUrl(source))||[])snippets.set(snippet.id,snippet);
@@ -167,15 +206,17 @@ export function createRepository(adapter) {
     },
     getSnippet:async id=>{const snippet=(await indexes()).snippetsById.get(id);return snippet?structuredClone({kind:'passage',snippet,cached:true}):null;},
     get:async(id,hash='',request=null)=>{
-      const {entriesById,contextsByEntry,contextsByHash}=await indexes(),entry=entriesById.get(id);if(!entry)return null;
+      const {entryViews,contextsByEntry,contextsByHash}=await indexes(),entry=entryViews.get(id);if(!entry)return null;
       const contexts=contextsByEntry.get(id)||[],exact=contextsByHash.get(hash);
-      const current=exact?.entryId===id?exact:request||exact?findMatchingContext(contexts,exact?hash:'',request):null;
+      const current=exact?.entryId===id?exact:request||exact?findMatchingContext(entry,contexts,exact?hash:'',request):null;
       return structuredClone({entry,contexts,current});
     },
-    cached:async hash=>{
-      const {snippetsByHash,contextsByHash,entriesById,contextsByEntry}=await indexes(),snippet=snippetsByHash.get(hash);
-      if(snippet)return structuredClone({kind:'passage',snippet,cached:true});
-      const current=contextsByHash.get(hash),entry=entriesById.get(current?.entryId);
+    cached:async (hash,entryId='')=>{
+      const {snippetsByHash,contextsByHash,entryViews,contextsByEntry}=await indexes(),snippet=snippetsByHash.get(hash);
+      if(snippet&&!entryId)return structuredClone({kind:'passage',snippet,cached:true});
+      const indexed=contextsByHash.get(hash),current=!entryId||indexed?.entryId===entryId?indexed:
+        contextsByEntry.get(entryId)?.find(c=>c.hash===hash||c.hashAliases?.includes(hash));
+      const entry=entryViews.get(current?.entryId);
       return entry?structuredClone({kind:'term',entry,contexts:contextsByEntry.get(entry.id)||[],current,cached:true}):null;
     },
     saveTerm:(expression,request,hash,provider,entryId='')=>mutate(d=>saveTerm(d,expression,request,hash,provider,entryId)),

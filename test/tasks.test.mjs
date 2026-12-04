@@ -318,3 +318,49 @@ test('background card and page RPCs are read-only for content, while private can
  assert.equal(await dispatch('CR_DELETE_SNIPPET',{id:snippet.id},ui),true);
  assert.deepEqual(await dispatch('CR_CARD_LOAD',{mode:'passage',snippetId:snippet.id,request:passage},feed),{task:null,data:null});
 });
+
+test('clipped and full selections share one durable submission and one full-surface explanation',async()=>{
+ const h=harness(),text="As long as this continues we're doomed.",partial=request('doom',text),full=request('doomed',text);
+ const one=(await h.queue.submit(partial)).task,two=(await h.queue.submit(full)).task;
+ assert.equal(one.id,two.id);
+ await wait(()=>h.calls.length===1);
+ assert.equal(h.calls[0].payload.selected,'doomed');
+ assert.equal(h.calls[0].payload.after,'.');
+ h.calls[0].resolve(output('doomed','doom'));
+ const done=await wait(async()=>{const task=await h.queue.get(one.id);return task.state==='done'&&task;});
+ assert.equal(done.data.entry.canonical,'doom');
+ assert.equal(done.data.current.selected,'doomed');
+ assert.equal(done.data.current.before,"As long as this continues we're");
+ assert.deepEqual((await h.repository.index())[0].forms,['doom','doomed']);
+ assert.equal((await h.queue.submit(partial)).data.current.id,done.data.current.id);
+ assert.equal(h.calls.filter(c=>c.kind==='quick').length,1);
+});
+
+test('a model-proposed headword cannot turn a saved phrase or a compound into a standalone mark',async()=>{
+ for(const [surface,head,kind] of [['designed to','design','phrase'],['co-founders','founder','compound']]){
+  const h=harness(),req=request(surface,`They read “${surface}” in the note.`),{task}=await h.queue.submit(req);
+  await wait(()=>h.calls.length===1);
+  const result=output(surface,head);result.data.expression.kind='phrase';result.data.expression.ipaUK='/wrong scope/';
+  h.calls[0].resolve(result);
+  const done=await wait(async()=>{const value=await h.queue.get(task.id);return value.state==='done'&&value;});
+  assert.equal(done.data.entry.canonical,surface);
+  assert.equal(done.data.entry.kind,kind);
+  assert.equal(done.data.entry.ipaUK,'');
+  assert.equal(done.data.current.meaning,result.data.meaning);
+  assert.deepEqual((await h.repository.index())[0].forms,[surface]);
+ }
+});
+
+test('the same spelling at one location does not return another matched entry’s task or cache',async()=>{
+ const h=harness(),req=request('saw','I saw it.'),config=providerIdentity(h.config()),hash=await contextKey(req,config);
+ const {entry:verb}=await h.repository.saveTerm(output('saw','see').data.expression,req,hash,{});
+ const {entry:noun}=await h.repository.saveTerm(output('saw','saw').data.expression,request('saw','A saw is in the shed.'),'noun',{});
+ assert.equal(await h.queue.lookup({...req,entryId:noun.id}),null);
+ assert.equal((await h.queue.lookup({...req,entryId:verb.id})).data.entry.id,verb.id);
+ const receipt=await h.queue.submit({...req,entryId:noun.id});assert.ok(receipt.task);
+ await wait(()=>h.calls.length===1);assert.equal(h.calls[0].payload.target.canonical,'saw');
+ h.calls[0].resolve(output('saw','saw'));
+ await wait(async()=>(await h.queue.get(receipt.task.id)).state==='done');
+ assert.equal((await h.queue.submit({...req,entryId:verb.id})).data.entry.id,verb.id);
+ assert.equal((await h.queue.submit({...req,entryId:noun.id})).data.entry.id,noun.id);
+});

@@ -1,5 +1,6 @@
-import { DEFAULTS, sanitizeRequest, contextKey, providerIdentity, errorText, validateEndpoint,surroundings,safeUrl,digest,canonicalizeSourceUrl } from '../shared/core.mjs';
+import { DEFAULTS, sanitizeRequest, contextKey, providerIdentity, errorText, validateEndpoint,passageCandidateRequest,safeUrl,digest,canonicalizeSourceUrl } from '../shared/core.mjs';
 import { createRepository, indexedAdapter } from '../shared/store.mjs';
+import {termIdentity} from '../shared/lexical-identity.mjs';
 import {infer,listOAuthModels} from './provider.mjs';
 import {createBrowserOAuth} from './oauth.mjs';
 import {createReadingController} from './reading.mjs';
@@ -51,6 +52,7 @@ const pageUrls=urls=>Array.isArray(urls)?urls.slice(0,100).filter(url=>typeof ur
 function cardTask(task){if(!task)return null;const {mode,model,...state}=task;return state;}
 async function loadCard({mode,entryId,snippetId,request,savedOnly}) {
   const req=request?sanitizeRequest(request):null,id=(typeof entryId==='string'?entryId.slice(0,80):'')||req?.entryId;
+  if(req?.kind==='term'&&id)req.entryId=id;
   if(mode==='passage'&&snippetId){
     const [receipt,data]=await Promise.all([savedOnly!==true&&req?.kind==='passage'?tasks.lookup(req,{pendingOnly:true}):null,repository.getSnippet(snippetId)]);
     return {task:cardTask(receipt?.task),data};
@@ -128,7 +130,7 @@ export async function dispatch(type,payload,sender,progress=()=>{}){
     const cfg=await settings();if(cfg.mode==='oauth'){const state=await oauth.state();if(!state.session.sharing)throw new Error('请先通过 Continue with ChatGPT 登录并授权使用订阅额度。');const models=await oauthModels(cfg);return {ready:true,provider:'openai-sdk-oauth',...state,models};}
     const {default:OpenAI}=await import('openai');const client=new OpenAI({apiKey:await apiKey(),baseURL:cfg.baseUrl,dangerouslyAllowBrowser:true,maxRetries:0,timeout:15000});await client.models.list();return {ready:true,provider:'openai-sdk'};
   }
-  if(type==='CR_SNAPSHOT')return repository.snapshot();
+  if(type==='CR_SNAPSHOT')return repository.entrySnapshot();
   if(type==='CR_EXPORT')return {format:'context-reader',exportedAt:new Date().toISOString(),...await repository.snapshot()};
   if(type==='CR_IMPORT'){const r=await repository.import(payload);await publish();return r;}
   if(type==='CR_PAUSE'){const r=await repository.pause(payload.id,payload.paused);await publish();return r;}
@@ -139,8 +141,10 @@ export async function dispatch(type,payload,sender,progress=()=>{}){
   if(type==='CR_ENRICH')return tasks.enrich(payload.id);
   if(type==='CR_SAVE_CANDIDATE'){
     const {snippet}=(await repository.getSnippet(payload.snippetId))||{},candidate=snippet?.candidates[payload.index];if(!candidate)throw new Error('候选表达已不存在。');
-    const request={kind:'term',selected:candidate.surface,sentence:snippet.sentence,context:snippet.context,...(surroundings(snippet.context,candidate.surface)||{before:'[位置未确认]',after:''}),source:snippet.source,entryId:''};
-    const hash=await requestHash(request);return commitCandidate({expression:candidate,meaning:candidate.meaning,explanation:candidate.note,uncertainty:snippet.uncertainty},request,hash,snippet.provider);
+    const request=passageCandidateRequest(snippet,candidate);
+    if(!request)throw new Error('这条候选无法在所选句段中定位。请回原文划选要收录的那一处。');
+    const hash=await requestHash(request);
+    return commitCandidate({expression:termIdentity(candidate,request.selected),meaning:candidate.meaning,explanation:candidate.note,uncertainty:snippet.uncertainty},request,hash,snippet.provider);
   }
   if(type==='CR_ENABLE')return reading.setEnabled(payload.tabId,true);
   if(type==='CR_SITE_STATE')return reading.tabState(payload.tabId);

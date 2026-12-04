@@ -1,4 +1,6 @@
-import {sanitizeRequest,contextKey,providerIdentity,keyOf,expandSelection,errorText,normalizeIpa,matchRetainedTokens,joinComponentIpa,canonicalizeSourceUrl} from '../shared/core.mjs';
+import {sanitizeRequest,contextKey,providerIdentity,keyOf,expandSelection,errorText,normalizeIpa,matchRetainedTokens,joinComponentIpa,canonicalizeSourceUrl,passageCandidateRequest,expressionKind} from '../shared/core.mjs';
+import {completeTermSelection,formKey} from '../shared/text.mjs';
+import {termIdentity} from '../shared/lexical-identity.mjs';
 import {cloudContextKey,cloudSnippetKey} from '../shared/cloud.mjs';
 
 const ACTIVE=new Set(['queued','preparing','running']);
@@ -19,6 +21,9 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
  const accepted=t=>t.acceptedAt||t.createdAt;
  const newer=(t,best)=>!best||accepted(t)>=accepted(best);
  const latest=(d,predicate)=>listOf(d).reduce((best,t)=>predicate(t)&&newer(t,best)?t:best,null);
+ const taskEntry=t=>t.request?.entryId||t.entryId||'';
+ const matchesEntry=(t,id)=>!id||taskEntry(t)===id;
+ const sameTarget=(a,b)=>!taskEntry(a)||!taskEntry(b)||taskEntry(a)===taskEntry(b);
  const nextAcceptedAt=d=>listOf(d).reduce((time,t)=>Math.max(time,t.acceptedAt||t.createdAt||0),now()-1)+1;
  function requireTargetContext(d,request,id){if(!id)return;const exists=request.kind==='term'?d.contexts.some(c=>c.id===id&&c.entryId===request.entryId):d.snippets.some(s=>s.id===id);if(!exists)throw failure('原语境已不存在，请重新打开原文后再试。','model');}
  function requireDistinctContext(d,request,id,hash){if(!id)return;const items=request.kind==='term'?d.contexts.filter(c=>c.entryId===request.entryId):d.snippets;if(items.some(c=>c.id!==id&&(c.hash===hash||c.hashAliases?.includes(hash))))throw failure('当前模型在同一原文已有另一条语境，已保留两条历史。请切换模型后重试。','model');}
@@ -63,15 +68,15 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   for(const e of d.entries)if(e.learning?.status==='pending'&&!listOf(d).some(t=>t.kind==='learn'&&t.entryId===e.id))e.learning={...e.learning,status:'failed',error:'上次资料补充已中断，可以重新补充。'};
  });wake();}
  const initialized=()=>ready||=(recover().then(()=>{recoveryError='';},error=>{recoveryError=errorText(error);ready=null;throw error;}));
- async function descriptor(payload){const request=sanitizeRequest(payload),config=taskConfig(await getSettings());return {request,config,hash:await contextKey(request,providerIdentity(config)),occurrence:await contextKey(request)};}
- async function submit(payload){await initialized();const spec=await descriptor(payload);const cached=await repository.cached(spec.hash);if(cached)return {data:cached,cached:true};
-  const id=await repository.transaction(d=>{const previous=latest(d,t=>t.kind==='quick'&&t.code!=='deleted-snippet'&&t.hashes.includes(spec.hash));if(previous)return previous.id;
+ async function descriptor(payload,{complete=false}={}){const clean=sanitizeRequest(payload),request=complete&&!clean.entryId?completeTermSelection(clean):clean,config=taskConfig(await getSettings());return {request,config,hash:await contextKey(request,providerIdentity(config)),occurrence:await contextKey(request)};}
+ async function submit(payload){await initialized();const spec=await descriptor(payload,{complete:true});const cached=await repository.cached(spec.hash,spec.request.entryId);if(cached)return {data:cached,cached:true};
+  const id=await repository.transaction(d=>{const previous=latest(d,t=>t.kind==='quick'&&t.code!=='deleted-snippet'&&matchesEntry(t,spec.request.entryId)&&t.hashes.includes(spec.hash));if(previous)return previous.id;
    const t=makeTask('quick',spec.config,{request:spec.request,hashes:[spec.hash],occurrences:[spec.occurrence],deletionRevision:d.deletionRevision||0,acceptedAt:nextAcceptedAt(d)});const block=d.taskBlocks?.[t.connection];if(block)Object.assign(t,{state:'blocked',error:block.error,code:block.code});addTask(d,t);return t.id;});
   // The receipt is a persisted state. Generation is never awaited by submit.
   const receipt=await get(id);wake();void notify();return {task:receipt};
  }
  async function regenerate(payload){await initialized();const spec=await descriptor(payload.request),entryId=spec.request.entryId,contextId=String(payload.contextId||'').slice(0,80);
-  const id=await repository.transaction(d=>{if(entryId&&!d.entries.some(e=>e.id===entryId))throw new Error('表达已不存在。');requireTargetContext(d,spec.request,contextId);requireDistinctContext(d,spec.request,contextId,spec.hash);const existing=listOf(d).find(t=>t.kind==='quick'&&ACTIVE.has(t.state)&&(t.hashes.includes(spec.hash)||(entryId&&t.regenerateEntryId===entryId)));if(existing)return existing.id;
+  const id=await repository.transaction(d=>{if(entryId&&!d.entries.some(e=>e.id===entryId))throw new Error('表达已不存在。');requireTargetContext(d,spec.request,contextId);requireDistinctContext(d,spec.request,contextId,spec.hash);const existing=listOf(d).find(t=>t.kind==='quick'&&ACTIVE.has(t.state)&&(t.hashes.includes(spec.hash)&&matchesEntry(t,entryId)||(entryId&&t.regenerateEntryId===entryId)));if(existing)return existing.id;
    const t=makeTask('quick',spec.config,{request:spec.request,hashes:[spec.hash],occurrences:[spec.occurrence],deletionRevision:d.deletionRevision||0,acceptedAt:nextAcceptedAt(d),regenerate:true,regenerateEntryId:entryId,replaceContextId:contextId});const block=d.taskBlocks?.[t.connection];if(block)Object.assign(t,{state:'blocked',error:block.error,code:block.code});addTask(d,t);return t.id;});const task=await get(id);wake();void notify();return {task};
  }
  async function get(id){await initialized().catch(()=>{});const d=await repository.internalPeek(),t=find(d,id);return t?taskDetail(t,d):null;}
@@ -82,21 +87,22 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   const occurrence=await contextKey(request),d=await repository.internalPeek();
   let exact=null,nearby=null;
   for(const t of listOf(d)){
-   if(t.kind!=='quick'||t.code==='deleted-snippet')continue;
+   if(t.kind!=='quick'||t.code==='deleted-snippet'||!matchesEntry(t,request.entryId))continue;
    const pending=ACTIVE.has(t.state)||ATTENTION.has(t.state);
    if(pendingOnly&&(!pending||t.supersededBy))continue;
    if(t.hashes.includes(hash)){if(newer(t,exact))exact=t;}
    else if(pending&&t.occurrences.includes(occurrence)&&newer(t,nearby))nearby=t;
   }
   if(exact||nearby)return {task:await taskDetail(exact||nearby,d)};
-  const cached=pendingOnly?null:await repository.cached(hash);return cached?{data:cached}:null;
+  const cached=pendingOnly?null:await repository.cached(hash,request.entryId);return cached?{data:cached}:null;
  }
  async function list(){await initialized().catch(()=>{});const d=await repository.internalPeek();return structuredClone(listOf(d).filter(t=>t.kind==='quick'||t.standalone).map(t=>publicTask(t,d)).sort((a,b)=>b.createdAt-a.createdAt));}
  function anchoredTasks(d,url,extraUrls){
   const urls=new Set([url,...extraUrls].map(canonicalizeSourceUrl).filter(Boolean));
   const page=listOf(d).filter(t=>t.kind==='quick'&&urls.has(canonicalizeSourceUrl(t.request.source.url))).sort((a,b)=>accepted(a)-accepted(b)),latest=new Map();
-  for(const t of page)for(const occurrence of t.occurrences)latest.set(occurrence,t.id);
-  return page.filter(t=>!t.supersededBy&&t.state!=='done'&&t.state!=='canceled'&&t.occurrences.every(o=>latest.get(o)===t.id));
+  const targetKey=(t,occurrence)=>JSON.stringify([taskEntry(t),occurrence]);
+  for(const t of page)for(const occurrence of t.occurrences)latest.set(targetKey(t,occurrence),t.id);
+  return page.filter(t=>!t.supersededBy&&t.state!=='done'&&t.state!=='canceled'&&t.occurrences.every(o=>latest.get(targetKey(t,o))===t.id));
  }
  async function pageTasks(url,extraUrls=[]){
   await initialized().catch(()=>{});
@@ -141,21 +147,39 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
      t.state='canceled';t.code='deleted-snippet';t.error=deletionError;delete t.output;stamp(t);return;
     }
    }
+   const passage={...request,text:request.selected},seen=new Set();
+   result.candidates=result.candidates.flatMap(candidate=>{
+    const term=passageCandidateRequest(passage,candidate),key=term&&formKey(term.selected);
+    if(!key||seen.has(key))return [];
+    seen.add(key);return [termIdentity(candidate,term.selected)];
+   });
    let snippet=t.replaceContextId?d.snippets.find(s=>s.id===t.replaceContextId):d.snippets.find(s=>s.hash===t.hashes[0]||s.hashAliases?.includes(t.hashes[0]));if(snippet&&t.regenerate){const cloudKey=await cloudSnippetKey({...snippet,provider});for(const other of d.snippets)if(other.id!==snippet.id&&await cloudSnippetKey(other)===cloudKey)throw failure('当前模型在同一原文已有另一条语境，已保留两条历史。请切换模型后重试。','model');Object.assign(snippet,{hash:t.hashes[0],hashAliases:[...new Set([snippet.hash,...(snippet.hashAliases||[])])].filter(hash=>hash!==t.hashes[0]).slice(0,24),meaning:result.meaning,explanation:result.explanation,uncertainty:result.uncertainty,candidates:result.candidates,provider,updatedAt:new Date(now()).toISOString()});}if(!snippet){snippet={id:crypto.randomUUID(),hash:t.hashes[0],text:request.selected,context:request.context,sentence:request.sentence,before:request.before,after:request.after,meaning:result.meaning,explanation:result.explanation,uncertainty:result.uncertainty,candidates:result.candidates,source:request.source,provider,createdAt:new Date(now()).toISOString()};d.snippets.push(snippet);}t.snippetId=snippet.id;
   }else{
-   const expanded=keyOf(result.expression.surface)!==keyOf(request.selected)?expandSelection(request,result.expression.surface):request;if(!expanded)throw failure('模型返回的表达边界与所选原文不一致，未收录。请核对完整表达后重试。','model');
-   if(!confirmed&&!request.entryId&&keyOf(result.expression.surface)!==keyOf(request.selected)&&result.expression.surface.length>request.selected.length+1){const hash=await contextKey(expanded,providerIdentity(t.config)),occurrence=await contextKey(expanded);if(!t.hashes.includes(hash))t.hashes.push(hash);if(!t.occurrences.includes(occurrence))t.occurrences.push(occurrence);t.state='confirm';t.output=output;t.error='';stamp(t);return;}
-   const existing=d.entries.find(e=>e.id===request.entryId),replacing=!!(t.regenerate&&t.replaceContextId);
-   if(request.entryId&&!existing)throw failure('表达已不存在，请重新划选。','model');
-   if(existing&&replacing&&keyOf(existing.canonical)!==keyOf(result.expression.canonical))throw failure('模型将已收录表达改成了另一个词条，已有解释已保留。请重新划选核对完整表达。','model');
-   // A contextual explanation belongs to the selected entry even when the model
-   // describes a larger idiom. Its proposed lexical identity is not an alias.
-   const expression={...result.expression,...(existing?{canonical:existing.canonical,surface:request.selected,kind:existing.kind}:{}),meaning:result.meaning,note:result.explanation,uncertainty:result.uncertainty};let actual=request;
-   if(original){expression.canonical=request.selected;expression.surface=request.selected;expression.kind=/\s/.test(request.selected)?'phrase':/[\-\u2010-\u2015]/u.test(request.selected)?'compound':'word';retainLexicalFields(expression,request.selected);}
-   else{
-    if(existing&&keyOf(existing.canonical)!==keyOf(result.expression.canonical))retainLexicalFields(expression,existing.canonical);
-    if(keyOf(expression.surface)!==keyOf(request.selected))actual=expanded;
+   const proposed=result.expression,same=formKey(proposed.surface)===formKey(request.selected),
+    expanded=same?request:expandSelection(request,proposed.surface);
+   if(!expanded)throw failure('模型返回的表达边界与所选原文不一致，未收录。请核对完整表达后重试。','model');
+   const interior=value=>formKey(value).replace(/^[\p{P}]+|[\p{P}]+$/gu,'');
+   if(!confirmed&&!request.entryId&&interior(expanded.selected)!==interior(request.selected)){
+    const hash=await contextKey(expanded,providerIdentity(t.config)),occurrence=await contextKey(expanded);
+    if(!t.hashes.includes(hash))t.hashes.push(hash);if(!t.occurrences.includes(occurrence))t.occurrences.push(occurrence);
+    t.state='confirm';t.output={...output,data:{...result,expression:{...proposed,surface:expanded.selected}}};t.error='';stamp(t);return;
    }
+   const existing=repository.termEntry(d,request.entryId),replacing=!!(t.regenerate&&t.replaceContextId);
+   if(request.entryId&&!existing)throw failure('表达已不存在，请重新划选。','model');
+   if(existing&&replacing&&formKey(existing.canonical)!==formKey(proposed.canonical))throw failure('模型将已收录表达改成了另一个词条，已有解释已保留。请重新划选核对完整表达。','model');
+   const actual=existing||original?request:expanded;
+   if(actual.selected.length>160)throw failure('这段选区较长，请用句段解析，或划选其中一个表达。','model');
+   const explained={...proposed,meaning:result.meaning,note:result.explanation,uncertainty:result.uncertainty};
+   let expression;
+   if(original){
+    expression={...explained,canonical:actual.selected,surface:actual.selected,kind:expressionKind({canonical:actual.selected})};
+    retainLexicalFields(expression,actual.selected);
+   }else if(existing){
+    expression={...explained,canonical:existing.canonical,surface:actual.selected,kind:existing.kind};
+    // The contextual answer can describe a larger idiom without making it an
+    // alias or assigning its lexical metadata to the shorter saved word.
+    if(formKey(existing.canonical)!==formKey(proposed.canonical))retainLexicalFields(expression,existing.canonical);
+   }else expression=termIdentity(explained,actual.selected);
    const cloudKey=await cloudContextKey(expression.canonical,{...actual,provider});if(replacing)for(const context of d.contexts.filter(c=>c.entryId===existing?.id&&c.id!==t.replaceContextId))if(await cloudContextKey(existing.canonical,context)===cloudKey)throw failure('当前模型在同一原文已有另一条语境，已保留两条历史。请切换模型后重试。','model');if((d.deletedCloudContexts||[]).some(x=>x.revision>(t.deletionRevision||0)&&(x.key===cloudKey||x.contextId===t.replaceContextId))){t.state='canceled';t.error='这条语境已删除，迟到结果没有重新写入。';delete t.output;stamp(t);return;}
    if((d.deletedEntries||[]).some(x=>(x.revision?x.revision>(t.deletionRevision||0):x.at>=(t.acceptedAt||t.createdAt))&&(x.id===request.entryId||x.canonical===keyOf(expression.canonical)))){t.state='canceled';t.error='表达已删除，迟到的结果没有重新收录。';delete t.output;stamp(t);return;}
    const hash=await contextKey(actual,providerIdentity(t.config)),occurrence=await contextKey(actual);
@@ -164,7 +188,7 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    const saved=repository.applyTerm(d,expression,actual,hash,provider,request.entryId,{replace:replacing,contextId:t.replaceContextId,addAlias:!existing}),context=d.contexts.find(c=>c.entryId===saved.entry.id&&c.hash===hash);context.hashAliases=[...new Set([...(context.hashAliases||[]),...t.hashes])];t.entryId=saved.entry.id;t.resultHash=hash;
    const learn=saved.created||replacing?learningTask(d,saved.entry,t.config,{force:replacing}):listOf(d).find(v=>v.kind==='learn'&&v.entryId===saved.entry.id&&v.state!=='canceled');if(learn)t.learningId=learn.id;
   }
-  for(const other of listOf(d))if(other.id!==t.id&&other.kind==='quick'&&(other.acceptedAt||other.createdAt)<=(t.acceptedAt||t.createdAt)&&other.occurrences.some(o=>t.occurrences.includes(o)))other.supersededBy=t.id;
+  for(const other of listOf(d))if(other.id!==t.id&&other.kind==='quick'&&sameTarget(t,other)&&(other.acceptedAt||other.createdAt)<=(t.acceptedAt||t.createdAt)&&other.occurrences.some(o=>t.occurrences.includes(o)))other.supersededBy=t.id;
   t.state='done';t.error='';delete t.output;stamp(t);
  }
  async function saveOutput(id,attempt,output,options={}){
@@ -191,7 +215,7 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
     const e=d.entries.find(e=>e.id===t.entryId);if(!e){current.state='canceled';return false;}
     payload={canonical:e.canonical,baseMeanings:e.baseMeanings,partOfSpeech:e.partOfSpeech,note:e.note,missingPronunciation:!normalizeIpa(e.ipaUK)||!normalizeIpa(e.ipaUS),...(e.components?.length?{components:e.components}:{})};
    }else{
-    payload={...t.request};const e=t.request.kind==='term'&&t.request.entryId?d.entries.find(e=>e.id===t.request.entryId):null;
+    payload={...t.request};const e=t.request.kind==='term'&&t.request.entryId?repository.termEntry(d,t.request.entryId):null;
     if(t.request.kind==='term'&&t.request.entryId&&!e)throw failure('表达已不存在，请重新划选。','model');
     if(e)payload.target={canonical:e.canonical,kind:e.kind};
     if(t.regenerate){
