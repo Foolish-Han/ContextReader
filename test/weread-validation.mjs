@@ -7,6 +7,7 @@ import {join,resolve} from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import {extensionId} from '../src/shared/extension-id.mjs';
+import {clickCardControl} from './card-pointer.mjs';
 
 const live=process.argv.includes('--live');
 const out=resolve('test-results/weread-'+(live?'live-':'fixture-')+Date.now()),extension=join(out,'extension');
@@ -78,13 +79,7 @@ async function closeCard(){
  for(let attempt=0;;attempt++){try{await button.scrollIntoViewIfNeeded();break;}catch(error){if(attempt>=4||!error.message.includes('Element is not attached to the DOM'))throw error;await button.waitFor({state:'visible'});}}
  await settledCard();const owner=await frame.frameElement(),diagnostic={frameCount:page.frames().filter(f=>!f.isDetached()&&f.url().startsWith(origin+'/card.html')).length,parent:await page.evaluate(()=>({scrollY,host:document.querySelector('#context-reader-host').getBoundingClientRect().toJSON()})),iframe:await owner.evaluate(e=>e.getBoundingClientRect().toJSON()),box:await button.boundingBox(),inside:await button.evaluate(e=>{const r=e.getBoundingClientRect();return {rect:r.toJSON(),scrollY,rootScrollTop:document.documentElement.scrollTop,bodyScrollTop:document.body.scrollTop,hit:document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.outerHTML};})};(report.closeDiagnostics||=[]).push(diagnostic);
  try{
-  // A user moves onto the button before pressing. Wait for Chromium to route that
-  // move into the cross-process frame, rather than batching move, press and release.
-  const box=diagnostic.box;assert.ok(box,'close control must have a visible box');
-  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
-  await page.waitForFunction(()=>window.__wereadCloseProbe.events.some(e=>e.type==='pointermove'&&e.close&&e.trusted),null,{timeout:3000});
-  await page.mouse.down();
-  await page.mouse.up();
+  await clickCardControl(page,frame,'#close');
   await page.waitForFunction(()=>window.__wereadCloseProbe.events.some(e=>e.type==='click'),null,{timeout:3000});
   const events=await page.evaluate(()=>window.__wereadCloseProbe.events);
   assert.deepEqual(events.filter(e=>e.type!=='pointermove').map(e=>[e.type,e.close,e.trusted]),[['pointerdown',true,true],['pointerup',true,true],['click',true,true]],'the real press, release and click must reach #close');
