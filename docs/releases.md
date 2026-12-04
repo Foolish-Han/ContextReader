@@ -26,7 +26,7 @@
    npm run test:oauth
    ```
 
-3. 合并并确认 main 的 CI 为绿色。对该提交创建 `vX.Y.Z` 标签并推送。
+3. 合并并确认 main 的 CI 为绿色。对该提交创建 `vX.Y.Z` 标签并推送。 已推送的标签不移动；若修复发布阻断需要更改源码，用下一个 patch 版本。
 4. `release.yml` 会重新调用 CI，核对标签与版本，构建发行包和 SHA-256，并发布 GitHub Release。
 5. 检查 Release 的 tag、提交、ZIP 内容、校验值与下载结果。安装说明应让普通用户选择 `dist`，而不是配置开发者 OAuth 项目。
 6. 同步更新 Chrome 网上应用店与官网：

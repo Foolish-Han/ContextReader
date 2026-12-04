@@ -5,6 +5,7 @@ import http from 'node:http';import assert from 'node:assert/strict';
 import {extensionId} from '../src/shared/extension-id.mjs';
 import {locateOccurrence} from '../src/shared/core.mjs';
 import {markTypes,markPalette} from '../src/shared/marks.mjs';
+import {clickCardControl} from './card-pointer.mjs';
 const out=resolve('test-results/marks-'+Date.now()),extension=join(out,'extension');await mkdir(out,{recursive:true});await cp('dist',extension,{recursive:true});
 const manifest=JSON.parse(await readFile(join(extension,'manifest.json'),'utf8')),origin='chrome-extension://'+extensionId(manifest.key);
 const report={realBrowser:true,realX:false,realLlm:false,checks:[],screenshots:[],errors:[]},pass=name=>{report.checks.push(name);console.log('PASS '+name);};let calls=0,jackCalls=0;
@@ -38,13 +39,12 @@ async function waitCardFrame(page,timeoutMs=5000){
 async function settleFrame(page,frame){await frame.locator('.loading-text').waitFor({state:'detached'});await frame.evaluate(()=>document.fonts.ready);await page.locator('#context-reader-host').evaluate(async host=>{let last='',stable=0;for(let i=0;i<120;i++){await new Promise(requestAnimationFrame);const r=host.getBoundingClientRect(),next=[r.x,r.y,r.width,r.height].join(',');stable=next===last?stable+1:0;last=next;if(stable>=6)return;}throw new Error('Parent card geometry did not settle');});}
 async function clickFrameControl(page,frame,selector){
  const control=frame.locator(selector),record=async phase=>{const owner=await frame.frameElement();(report.pointerGeometry||=[]).push({selector,phase,parent:await page.evaluate(()=>({scrollY,viewport:{height:innerHeight,pageTop:visualViewport?.pageTop},host:document.querySelector('#context-reader-host').getBoundingClientRect().toJSON()})),iframe:await owner.evaluate(e=>e.getBoundingClientRect().toJSON()),box:await control.boundingBox(),inside:await control.evaluate(e=>{const rect=e.getBoundingClientRect(),hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2),content=document.querySelector('.card-content');return {rect:rect.toJSON(),scrollY,rootScrollTop:document.documentElement.scrollTop,bodyScrollTop:document.body.scrollTop,contentScrollTop:content?.scrollTop,hit:hit?.outerHTML};})});};
- // Complete the cross-frame scroll before settling. A second implicit scroll
- // inside click can move the parent after its target coordinates were checked.
+ // Complete the cross-frame scroll before settling and delivering the pointer.
  await record('before-scroll');
  // A completed learning task can replace the result markup before input.
  // Re-resolve only a detached scroll target; real action failures still fail.
  for(let attempt=0;;attempt++){try{await control.scrollIntoViewIfNeeded();break;}catch(error){if(attempt>=4||!error.message.includes('Element is not attached to the DOM'))throw error;await control.waitFor({state:'visible'});}}
- await settleFrame(page,frame);await record('after-scroll-and-settle');await control.click({scroll:'none'});
+ await settleFrame(page,frame);await record('after-scroll-and-settle');await clickCardControl(page,frame,selector);
 }
 const marked=()=>[...CSS.highlights.get('context-reader-known')||[]].map(r=>({text:r.toString(),parent:r.commonAncestorContainer.nodeType===3?r.commonAncestorContainer.parentElement.id:r.commonAncestorContainer.id}));
 const kinds=Object.keys(markTypes);
@@ -113,8 +113,7 @@ async function verifyLayeredReading(library){
   return frame;
  }
  async function close(frame){
-  await settleFrame(page,frame);
-  await frame.locator('#close').click({scroll:'none'});
+  await clickFrameControl(page,frame,'#close');
   await page.locator('#context-reader-host').waitFor({state:'detached'});await page.mouse.move(2,2);
  }
  const pills=frame=>frame.locator('.layer-pill');
@@ -287,7 +286,7 @@ async function verifyXReading(library){
   await frame.locator('#close').waitFor();return frame;
  }
  async function closeX(frame){
-  await settleFrame(x,frame);await frame.locator('#close').click({scroll:'none'});
+  await clickFrameControl(x,frame,'#close');
   await x.locator('#context-reader-host').waitFor({state:'detached'});await x.mouse.move(1,1);await x.evaluate(()=>getSelection().removeAllRanges());
  }
  async function select(text){
@@ -487,7 +486,7 @@ async function verifyLexicalReading(library){
   await page.mouse.move(box.right-1,box.y,{steps:10});await page.mouse.up();
   const frame=await waitCardFrame(page);await settleFrame(page,frame);return frame;
  };
- const close=async frame=>{await frame.locator('#close').click({scroll:'none'});await page.locator('#context-reader-host').waitFor({state:'detached'});await page.mouse.move(1,1);};
+ const close=async frame=>{await clickFrameControl(page,frame,'#close');await page.locator('#context-reader-host').waitFor({state:'detached'});await page.mouse.move(1,1);};
  const expected=[['context-reader-known','doomed'],['context-reader-phrase','designed to']];
  let frame=await drag('#clipped-word');
  assert.equal(await page.evaluate(()=>String(getSelection())),'doom','the native browser selection really stops before -ed');
@@ -562,7 +561,7 @@ try{
  while(Date.now()<learningDeadline){learningReady=(await rpc(library,'CR_SNAPSHOT')).entries[0]?.learning.status==='ready';if(learningReady)break;await new Promise(resolve=>setTimeout(resolve,25));}
  assert.ok(learningReady,'the saved expression must finish its learning request');
  assert.equal(await page.locator('#compound').innerHTML(),htmlBefore);assert.equal(calls,2);pass('explaining agnostic inside domain-agnostic immediately marks the saved occurrence without modifying article markup');
- await settleFrame(page,frame);await frame.locator('#close').click();await page.mouse.move(2,2);await page.evaluate(()=>getSelection().removeAllRanges());await page.waitForSelector('#context-reader-host',{state:'detached'});
+ await clickFrameControl(page,frame,'#close');await page.mouse.move(2,2);await page.evaluate(()=>getSelection().removeAllRanges());await page.waitForSelector('#context-reader-host',{state:'detached'});
  const words=await page.evaluate(marked);assert.equal(words.length,5);assert.ok(words.some(r=>r.parent==='split'));assert.ok(words.some(r=>r.parent==='linked'));assert.equal(words.some(r=>r.parent==='excluded'),false);pass('all article blocks, inline-split words and reading links mark; navigation, code and editors remain excluded');
  await page.locator('#linked').click();assert.ok(page.url().endsWith('#linked-result'));await page.locator('#hidden').evaluate(el=>el.classList.remove('hidden'));await page.waitForFunction(()=>CSS.highlights.get('context-reader-known').size===6);pass('link navigation and CSS-only visibility changes retain marking behavior');
  const pageBackgrounds=[];
@@ -594,7 +593,7 @@ try{
  await verifyLayeredReading(library);
  const detail=await context.newPage();await detail.goto(site+'/hierarchy');
  const cardFor=async()=>{const frame=await waitCardFrame(detail);await frame.locator('#close').waitFor({state:'attached'});await settleFrame(detail,frame);return frame;};
- const closeCard=async()=>{const frame=detail.frames().find(isCardFrame);if(frame){await settleFrame(detail,frame);await frame.locator('#close').click();await detail.locator('#context-reader-host').waitFor({state:'detached'});}await detail.mouse.move(1,1);await detail.evaluate(()=>getSelection().removeAllRanges());};
+ const closeCard=async()=>{const frame=detail.frames().find(isCardFrame);if(frame){await clickFrameControl(detail,frame,'#close');await detail.locator('#context-reader-host').waitFor({state:'detached'});}await detail.mouse.move(1,1);await detail.evaluate(()=>getSelection().removeAllRanges());};
  const select=async(id,text)=>{await closeCard();await detail.locator('#'+id).scrollIntoViewIfNeeded();await detail.evaluate(({id,text})=>{const el=document.getElementById(id),walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),nodes=[];let n,full='';while(n=walker.nextNode()){nodes.push({n,at:full.length});full+=n.textContent;}const at=full.indexOf(text),last=at+text.length;if(at<0)throw new Error('Selection missing');const first=nodes.findLast(x=>x.at<=at),end=nodes.findLast(x=>x.at<last),r=document.createRange();r.setStart(first.n,at-first.at);r.setEnd(end.n,last-end.at);getSelection().removeAllRanges();getSelection().addRange(r);el.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));},{id,text});return cardFor();};
  await rpc(library,'CR_IMPORT',{version:1,entries:[{id:'prior-fixture',canonical:'prior',aliases:['prior'],kind:'word',baseMeanings:['先验'],learning:{status:'empty'}}],contexts:[],snippets:[]});
  await detail.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.startContainer.parentElement.id==='prior-link'));

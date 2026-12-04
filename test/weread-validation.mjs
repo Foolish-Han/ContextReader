@@ -7,6 +7,7 @@ import {join,resolve} from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import {extensionId} from '../src/shared/extension-id.mjs';
+import {clickCardControl} from './card-pointer.mjs';
 
 const live=process.argv.includes('--live');
 const out=resolve('test-results/weread-'+(live?'live-':'fixture-')+Date.now()),extension=join(out,'extension');
@@ -34,6 +35,7 @@ body{margin:0;background:#fafafa;color:#242424;font:16px system-ui}header{paddin
 <div id="preRenderContainer" class="preRenderContainer"><div id="preRenderContent" class="preRenderContent"></div></div><div id="native-selection"></div>
 <div class="reader_float_review_writer" hidden><label>Native thought draft<textarea class="reader_float_review_writer_editor_textarea" placeholder="写下这一刻的想法"></textarea></label><button id="close-native-writer">Close native draft</button></div>
 <script>
+document.body.classList.toggle('dark',matchMedia('(prefers-color-scheme: dark)').matches);
 const paragraphs=${JSON.stringify([paragraph,wrappedParagraph,'A second fortune appears here.'])};
 window.fixture={nativeStarts:0,nativeMarks:0,nativeThoughts:0,glyphs:[],next:false};let dragStart=null,lastSelected=[];
 function dismissNative(){document.getElementById('native-selection').replaceChildren();document.querySelector('[data-wr-role="selectionToolbar"]')?.remove();lastSelected=[];}
@@ -73,10 +75,17 @@ async function card(){await page.locator('#context-reader-host').waitFor({timeou
 async function closeCard(){
  const frame=page.frames().filter(f=>!f.isDetached()&&f.url().startsWith(origin+'/card.html')).at(-1);assert.ok(frame,'a current annotation frame must exist before dismissal');const button=frame.locator('#close');await button.waitFor({state:'visible'});await frame.evaluate(()=>document.fonts.ready);
  const token=crypto.randomUUID();await page.evaluate(token=>{window.__wereadCloseProbe={token,host:document.querySelector('#context-reader-host'),events:[],messages:[],pageEvents:[]};if(!window.__wereadCloseListener){window.__wereadCloseListener=true;window.addEventListener('message',event=>{const d=window.__wereadCloseProbe;if(!d)return;if(event.data?.__wereadCloseProbe===d.token){d.source=event.source;d.events.push(event.data.event);}else if(event.data?.type==='cr-close')d.messages.push({origin:event.origin,currentSource:event.source===d.source,nonce:event.data.nonce});});for(const type of ['pointerdown','pointerup','click'])document.addEventListener(type,event=>{const d=window.__wereadCloseProbe;if(d)d.pageEvents.push({type,x:event.clientX,y:event.clientY,target:event.target?.id||event.target?.tagName});},true);}},token);
- await frame.evaluate(token=>{window.__wereadFrameEvents=[];for(const type of ['pointerdown','pointerup','click'])document.addEventListener(type,event=>{const detail={type,id:event.target.id,close:!!event.target.closest('#close'),x:event.clientX,y:event.clientY};window.__wereadFrameEvents.push(detail);parent.postMessage({__wereadCloseProbe:token,event:detail},'*');},{capture:true});},token);
+ await frame.evaluate(token=>{window.__wereadFrameEvents=[];for(const type of ['pointermove','pointerdown','pointerup','click'])document.addEventListener(type,event=>{const detail={type,id:event.target.id,close:!!event.target.closest('#close'),trusted:event.isTrusted,x:event.clientX,y:event.clientY};window.__wereadFrameEvents.push(detail);parent.postMessage({__wereadCloseProbe:token,event:detail},'*');},{capture:true});},token);
  for(let attempt=0;;attempt++){try{await button.scrollIntoViewIfNeeded();break;}catch(error){if(attempt>=4||!error.message.includes('Element is not attached to the DOM'))throw error;await button.waitFor({state:'visible'});}}
  await settledCard();const owner=await frame.frameElement(),diagnostic={frameCount:page.frames().filter(f=>!f.isDetached()&&f.url().startsWith(origin+'/card.html')).length,parent:await page.evaluate(()=>({scrollY,host:document.querySelector('#context-reader-host').getBoundingClientRect().toJSON()})),iframe:await owner.evaluate(e=>e.getBoundingClientRect().toJSON()),box:await button.boundingBox(),inside:await button.evaluate(e=>{const r=e.getBoundingClientRect();return {rect:r.toJSON(),scrollY,rootScrollTop:document.documentElement.scrollTop,bodyScrollTop:document.body.scrollTop,hit:document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.outerHTML};})};(report.closeDiagnostics||=[]).push(diagnostic);
- try{await button.click({scroll:'none'});await page.waitForFunction(()=>window.__wereadCloseProbe.events.some(e=>e.type==='click'),null,{timeout:3000});const events=await page.evaluate(()=>window.__wereadCloseProbe.events);assert.ok(events.some(e=>e.type==='click'&&e.close),'the real close click must reach #close: '+JSON.stringify(events));await page.mouse.move(1,1);await page.locator('#context-reader-host').waitFor({state:'detached'});}
+ try{
+  await clickCardControl(page,frame,'#close');
+  await page.waitForFunction(()=>window.__wereadCloseProbe.events.some(e=>e.type==='click'),null,{timeout:3000});
+  const events=await page.evaluate(()=>window.__wereadCloseProbe.events);
+  assert.deepEqual(events.filter(e=>e.type!=='pointermove').map(e=>[e.type,e.close,e.trusted]),[['pointerdown',true,true],['pointerup',true,true],['click',true,true]],'the real press, release and click must reach #close');
+  await page.mouse.move(1,1);
+  await page.locator('#context-reader-host').waitFor({state:'detached'});
+ }
  finally{Object.assign(diagnostic,await page.evaluate(box=>{const d=window.__wereadCloseProbe,hit=box&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {events:d.events,messages:d.messages,pageEvents:d.pageEvents,parentHit:hit?.id||hit?.tagName,hostPresent:!!document.querySelector('#context-reader-host'),sameHost:document.querySelector('#context-reader-host')===d.host};},diagnostic.box));if(!frame.isDetached())diagnostic.frameEvents=await frame.evaluate(()=>window.__wereadFrameEvents).catch(()=>null);}
 }
 async function wordRange(wanted){return page.evaluate(wanted=>{for(const scope of document.querySelectorAll('[data-cr-weread-scope]')){const nodes=[],walker=document.createTreeWalker(scope,NodeFilter.SHOW_TEXT);let node,raw='';while(node=walker.nextNode()){nodes.push({node,at:raw.length});raw+=node.textContent;}let normalized='',offsets=[],space=false;for(let i=0;i<raw.length;i++){if(/\s/.test(raw[i])){if(!space){normalized+=' ';offsets.push(i);}space=true;}else{normalized+=raw[i];offsets.push(i);space=false;}}const at=normalized.indexOf(wanted);if(at<0)continue;const from=offsets[at],end=offsets[at+wanted.length-1]+1,first=nodes.findLast(n=>n.at<=from),last=nodes.findLast(n=>n.at<end),range=document.createRange();range.setStart(first.node,from-first.at);range.setEnd(last.node,end-last.at);const a=first.node.parentElement.closest('[data-cr-weread-glyph]'),b=last.node.parentElement.closest('[data-cr-weread-glyph]');if(!a||!b)continue;return{text:range.toString(),first:a.getBoundingClientRect().toJSON(),last:b.getBoundingClientRect().toJSON(),scope:raw};}return null;},wanted);}
@@ -136,7 +145,29 @@ try{
   await page.locator('#reset').click();await page.waitForFunction(()=>!document.querySelector('[data-cr-weread-glyph]')&&!CSS.highlights.get('context-reader-known')?.size);await page.locator('#redraw').click();await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);pass('equal-size bitmap resets clear stale text before redraw');
   const tabId=await library.evaluate(async()=>{const tabs=await chrome.tabs.query({url:'https://weread.qq.com/*'});return tabs[0].id;});await rpc('CR_SET_SITE_ENABLED',{tabId,enabled:false});await page.waitForFunction(()=>!document.querySelector('[data-cr-weread-glyph]')&&!CSS.highlights.get('context-reader-known')?.size);await page.locator('#redraw').click();assert.equal(await page.locator('[data-cr-weread-glyph]').count(),0);await rpc('CR_SET_SITE_ENABLED',{tabId,enabled:true});await page.locator('#redraw').click();await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);assert.equal(calls,2);pass('origin opt-out stops capture and re-enable restores marks without model requests');
   const beforeTasks=(await rpc('CR_TASK_LIST')).length;await page.evaluate(()=>{const forged={kind:'term',selected:'malicious bridge request',sentence:'untrusted page',context:'untrusted page',source:{url:location.href,title:document.title}};window.postMessage({type:'CR_SUBMIT',payload:forged},location.origin);window.postMessage({channel:'context-reader-weread',type:'snapshot',page:location.pathname,revision:999999999,canvases:[{fontFamily:'invalid',glyphs:[{text:'forged',font:'20px Georgia',scaleX:NaN,scaleY:1}]}],request:forged},location.origin);window.postMessage({channel:'context-reader-weread',type:'submit',request:forged},location.origin);});await notifyPage();assert.equal((await rpc('CR_TASK_LIST')).length,beforeTasks);assert.equal(calls,2);pass('malformed page bridge messages cannot submit model tasks');
-  for(const dark of [false,true])for(const width of [1280,390]){await page.setViewportSize({width,height:1000});await page.emulateMedia({colorScheme:dark?'dark':'light'});await library.evaluate(appearance=>chrome.storage.local.set({appearance}),dark?'dark':'light');await page.evaluate(dark=>{document.body.classList.toggle('dark',dark);return window.paint();},dark);await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);await page.waitForFunction(()=>{const c=document.querySelector('canvas'),g=document.querySelector('[data-cr-weread-glyph]');if(!c||!g)return false;const r=c.getBoundingClientRect();return Math.abs(g.getBoundingClientRect().left-r.left-28*r.width/440)<1.5;});const target=await wordRange('fortune'),expected=await page.locator('canvas').first().evaluate(c=>{const r=c.getBoundingClientRect();return{x:r.left+28*r.width/440,y:r.top+136*r.height/570};});assert.ok(Math.abs(target.first.x-expected.x)<1.5);assert.ok(Math.abs(target.first.y+target.first.height/2-expected.y)<5);await nativeDrag('fortune');await card();await noToolbarOverlap();await snapshot((dark?'dark':'light')+'-'+width);await closeCard();await dismissNative();}
+  // A fresh navigation per viewport/theme tests the real reading path without
+  // changing DevTools device metrics on a previously active cross-process card.
+  await page.close();
+  for(const colorScheme of ['light','dark'])for(const width of [1280,390]){
+    await library.evaluate(appearance=>chrome.storage.local.set({appearance}),colorScheme);
+    page=await context.newPage();
+    if(page.viewportSize().width!==width)await page.setViewportSize({width,height:1000});
+    await page.emulateMedia({colorScheme});
+    await page.goto(fixtureUrl,{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);
+    await page.waitForFunction(()=>{const c=document.querySelector('canvas'),g=document.querySelector('[data-cr-weread-glyph]');if(!c||!g)return false;const r=c.getBoundingClientRect();return Math.abs(g.getBoundingClientRect().left-r.left-28*r.width/440)<1.5;});
+    const target=await wordRange('fortune'),expected=await page.locator('canvas').first().evaluate(c=>{const r=c.getBoundingClientRect();return{x:r.left+28*r.width/440,y:r.top+136*r.height/570};});
+    assert.ok(Math.abs(target.first.x-expected.x)<1.5);
+    assert.ok(Math.abs(target.first.y+target.first.height/2-expected.y)<5);
+    await nativeDrag('fortune');
+    frame=await card();
+    assert.equal(await frame.locator('html').getAttribute('data-theme'),colorScheme);
+    await noToolbarOverlap();
+    await snapshot(colorScheme+'-'+width);
+    await closeCard();
+    await dismissNative();
+    if(colorScheme!=='dark'||width!==390)await page.close();
+  }
   await nativeDrag('fortune');frame=await card();await frame.evaluate(()=>{window.__wereadExpandClicks=0;document.addEventListener('click',event=>{if(event.target.closest('#expand'))window.__wereadExpandClicks++;},true);});await frame.locator('#expand').click();assert.equal(await frame.evaluate(()=>window.__wereadExpandClicks),1,'the native mouse click must reach the settled expand control');await frame.locator('.reading-card.is-expanded').waitFor();await settledCard();await noToolbarOverlap();assert.equal(await frame.locator('#close').isVisible(),true);await notifyPage();assert.equal(await frame.locator('.reading-card.is-expanded').count(),1);await closeCard();await dismissNative();
   assert.equal(calls,2);pass('DPR-two geometry, light/dark themes and narrow native toolbar coexistence remain aligned');pass('expanded narrow cards settle beside native actions and preserve their state on background updates');
  }
