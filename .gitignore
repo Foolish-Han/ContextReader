@@ -3,6 +3,7 @@ node_modules/
 test-results/
 release/
 dist/
+dist-zotero/
 dist-site/
 auth/siwc-runtime.mjs
 vendor/siwc-local/dist/
@@ -40,6 +41,7 @@ docs/*
 docs/assets/*
 !docs/assets/v0.7/
 !docs/assets/v0.8/
+!docs/assets/v0.9/
 !docs/verification/
 docs/verification/*
 !docs/verification/project-v0.7.tap

@@ -17,13 +17,15 @@ flowchart LR
 
 | 目录 | 职责 |
 | --- | --- |
-| `src/content` | 正文匹配、已知/待生成标记、选区、语境锚定、浮框定位与网站开关 |
-| `src/ui` | 阅读卡、设置、知识库、任务、工具栏及共享组件/外观 |
-| `src/background` | 显式模型调用、持久队列、Google 身份与同步协调 |
-| `src/shared` | 输入校验、缓存键、模型结构/提示词、知识库与合并 |
+| `src/content` | Chrome 正文匹配、已知/待生成标记、选区、语境锚定、浮框定位与网站开关 |
+| `src/ui` | 阅读卡、设置、知识库、任务、工具栏、共享组件与跨端传输桥（`platform.mjs`） |
+| `src/background` | 平台无关 RPC 引擎（`engine.mjs`）、显式模型调用、持久队列、本机联动同步（`local-sync.mjs`）与 Google 同步协调 |
+| `src/shared` | 输入校验、缓存键、模型结构/提示词、知识库与合并、PDF 文本布局与跨行还原（`pdf-text.mjs`） |
+| `src/zotero` | Zotero 8–10 插件入口、PDF/EPUB/快照阅读器控制器、内容浮框宿主、隔离凭据库、本机同步路由与 Desktop OAuth |
+| `zotero` | Zotero 插件 bootstrap、首选项面板（`prefs.xhtml`）与 Fluent 多语言文案 |
 | `vendor/siwc-local` | 固定上游源码、测试、来源记录及原许可；产品的浏览器适配位于 `src/background/oauth.mjs` |
-| `extension` | manifest 构建输入、稳定公钥、公开 Google 应用 ID、图标和 HTML |
-| `test` | 单测、模拟网络服务、隔离浏览器验证；真人服务脚本单独使用 |
+| `extension` | Chrome manifest 构建输入、稳定公钥、公开 Google 应用 ID、图标和 HTML |
+| `test` | 单测、PDF 布局与同步测试、模拟网络服务、隔离浏览器与 Zotero 集成验证；真人服务脚本单独使用 |
 
 ## 正文与语境定位
 
@@ -66,3 +68,11 @@ Google 为每个设备保存独立快照。字段版本、删除标记、缓存�
 删除单条语境或句段会同步删除标记，并阻止对应的迟到任务写回。删句段移除原文标记和其笔记，不删除已经收录的候选词条。
 
 长期凭据不进入内容脚本、UI、导出或 Drive。[权限细节](privacy.md)与[完整模型调用](model-calling.md)。
+
+## Zotero 8–10 插件架构
+
+Zotero 插件与 Chrome 扩展共用 `src/shared/`、`src/background/engine.mjs` 与 `src/ui/`。阅读器控制器（`src/zotero/reader-controller.mjs`）读取 PDF 页面 `.textLayer` 文本节点与坐标，经 `src/shared/pdf-text.mjs` 重建段落、还原跨行连字符和连字、识别多栏与参考文献区（References），并将高亮绘制在 `.textLayer` 之前的独立 `.cr-pdf-marks` 覆盖层，不改写 `.textLayer` 内任何节点；阅读模式、EPUB 与网页快照则复用 CSS Custom Highlight API。
+
+共享卡片、知识库与设置页面从非特权 `resource://context-reader/` 源加载在 `<xul:iframe type="content">` 中，由 `src/zotero/ui-bridge.mjs` 通过 `content-document-global-created`、`Components.utils.exportFunction` 与 `Services.tm.dispatchToMainThread` 建立异步 JSON 通道，既避免 chrome 特权文档的 `innerHTML` 消毒问题，也不向界面暴露 XPCOM。
+
+词库与状态原子写入 Zotero 数据目录下的 `context-reader/`（不接触 `zotero.sqlite`）；API Key、ChatGPT 与 Google 令牌隔离存于 Zotero 个人资料目录的 `context-reader-vault.json`，由 Gecko NSS `nsISecretDecoderRing` 加密。`src/zotero/sync-server.mjs` 在 `127.0.0.1` 提供受随机配对令牌和来源校验保护的 `/context-reader/sync` 路由，与 Chrome 端的 `src/background/local-sync.mjs` 双向合并知识库 CRDT 载荷。

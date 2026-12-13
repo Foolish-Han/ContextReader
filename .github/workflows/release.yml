@@ -29,6 +29,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: npm run build:zotero
       - run: npm run verify:repo
       - run: npm run package
       - run: node scripts/release-notes.mjs
@@ -39,4 +40,9 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           test "$GITHUB_REF_NAME" = "v$version"
-          gh release create "$GITHUB_REF_NAME" "release/context-reader-$version.zip" "release/context-reader-$version.sha256" --verify-tag --title "Context Reader $GITHUB_REF_NAME" --notes-file .local/release-notes.md --repo "$GITHUB_REPOSITORY"
+          gh release create "$GITHUB_REF_NAME" \
+            "release/context-reader-$version.zip" \
+            "release/context-reader-$version.sha256" \
+            "dist-zotero/context-reader-zotero-$version.xpi" \
+            "dist-zotero/context-reader-zotero-$version.xpi.sha256" \
+            --verify-tag --title "Context Reader $GITHUB_REF_NAME" --notes-file .local/release-notes.md --repo "$GITHUB_REPOSITORY"

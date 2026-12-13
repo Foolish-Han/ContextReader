@@ -1,6 +1,7 @@
 import {
   rpc,announce,wireTabs,wireReadingTools,candidateCollection,rememberDisclosures,restoreDisclosures,
 } from './client.mjs';
+import {onPlatformMessage,postToCardHost,onCardHostMessage} from './platform.mjs';
 import {escapeHtml as e,norm,expandSelection,passageCandidateRequest} from '../shared/core.mjs';
 import {formKey} from '../shared/text.mjs';
 import {
@@ -19,7 +20,7 @@ const candidates=candidateCollection({
   render:()=>render({preserveScroll:true}),
   reportError:message=>{state.actionError=message;announce(message);},
 });
-const parentMessage=(type,payload={})=>parent.postMessage({type,nonce,...payload},'*');
+const parentMessage=(type,payload={})=>postToCardHost({type,nonce,...payload});
 let init,busy=false,lastHeight=0,lastExpanded=false,readRevision=0,lastMarkup='',renderedLayer,readingPinned=false;
 let prefetchPending=false,fallbackTimer,refreshTimer,trackedTaskId='',historicalBackfill=false;
 function pinReading(){readingPinned=true;parentMessage('cr-pin');}
@@ -83,9 +84,7 @@ function loadLayer(prefetched,focusId){
   render({focusId});
   fallbackTimer=setTimeout(()=>void refreshCard(),180);
 }
-window.addEventListener('message',event=>{
-  if(event.source!==parent||!event.isTrusted||event.data?.nonce!==nonce)return;
-  const message=event.data;
+onCardHostMessage(nonce,message=>{
   if(message.type==='cr-viewport'&&init){viewport(message.maxHeight);return;}
   if(message.type==='cr-data'&&prefetchPending){
     if(message.layerIndex!==undefined&&message.layerIndex!==init?.activeLayer)return;
@@ -298,7 +297,7 @@ async function refreshCard(){
     state.checking=false;state.readError=error.message;render({preserveScroll:true});
   }
 }
-chrome.runtime.onMessage.addListener(message=>{
+onPlatformMessage(message=>{
   if(!init||init.mode==='notice'||state.loading||!['CR_LIBRARY_CHANGED','CR_TASKS_CHANGED'].includes(message.type))return;
   // A publish invalidates earlier read snapshots. Coalesce its two notices.
   stopPrefetch();readRevision++;

@@ -1,6 +1,7 @@
 import {
-  rpc,$,brand,announce,wireTabs,wireReadingTools,candidateCollection,rememberDisclosures,restoreDisclosures,
+  rpc,$,brand,announce,wireTabs,wireReadingTools,candidateCollection,rememberDisclosures,restoreDisclosures,wireAppNavigation,
 } from './client.mjs';
+import {onPlatformMessage} from './platform.mjs';
 import {escapeHtml as e,keyOf,norm,expressionKind,sourceLabel,canonicalizeSourceUrl,passageCandidateRequest} from '../shared/core.mjs';
 import {
   historyHtml,learningHtml,termHeading,quote,closeIcon,bookIcon,baseMeaning,sourceLink,
@@ -396,6 +397,7 @@ async function refresh(){
   [snapshot,tasks]=data;
   renderList();await renderDetail();
 }
+wireAppNavigation(document);
 wireReadingTools(panel);
 list.addEventListener('click',event=>{
   const row=event.target.closest(rowSelector);
@@ -464,7 +466,7 @@ $('#import-file').addEventListener('change',async event=>{
   finally{event.target.value='';}
 });
 let refreshTimer;
-chrome.runtime.onMessage.addListener(message=>{
+onPlatformMessage(message=>{
   if(['CR_LIBRARY_CHANGED','CR_TASKS_CHANGED'].includes(message.type)){
     clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>void refresh().catch(error=>announce(error.message)),40);
   }

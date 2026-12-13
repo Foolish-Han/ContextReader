@@ -3,11 +3,31 @@ export {norm,keyOf,makeMatcher,locateOccurrence,expandSelection} from './text.mj
 export const VERSION = 1;
 export const DEFAULTS = Object.freeze({ mode: 'oauth', model: '', oauthModel:'gpt-6-luna', oauthProfileId:'', baseUrl: 'https://api.openai.com/v1', protocol: 'responses', rememberKey: false });
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ZOTERO_SOURCE=/^zotero:\/\/(open-pdf|select)\/(library|groups\/(\d+))\/items\/([A-Z0-9]{8})(?:\?([a-z0-9=&_-]*))?$/i;
+export function parseZoteroSourceUrl(value) {
+  if(typeof value!=='string')return null;
+  const match=value.trim().match(ZOTERO_SOURCE);
+  if(!match)return null;
+  const action=match[1].toLowerCase(),libraryPath=match[3]?`groups/${match[3]}`:'library',itemKey=match[4].toUpperCase();
+  const params=new URLSearchParams(match[5]||'');
+  const rawPage=params.get('page'),page=rawPage&&/^[1-9]\d{0,5}$/.test(rawPage)?Number(rawPage):0;
+  const rawAnnotation=params.get('annotation'),annotation=rawAnnotation&&/^[A-Z0-9]{8}$/i.test(rawAnnotation)?rawAnnotation.toUpperCase():'';
+  const query=new URLSearchParams();
+  if(page)query.set('page',String(page));
+  if(annotation)query.set('annotation',annotation);
+  const base=`zotero://${action}/${libraryPath}/items/${itemKey}`;
+  return {action,libraryType:match[3]?'group':'user',groupId:match[3]?Number(match[3]):0,itemKey,page,annotation,base,url:query.size?`${base}?${query}`:base};
+}
+export const isZoteroSourceUrl=value=>!!parseZoteroSourceUrl(value);
 export function safeUrl(value) {
+  const zotero=parseZoteroSourceUrl(value);
+  if(zotero)return zotero.url;
   try { const u = new URL(value); if (!['https:', 'http:'].includes(u.protocol)) return ''; u.username = ''; u.password = ''; u.hash = ''; for (const name of [...u.searchParams.keys()]) if (/^(utm_|token$|auth$|session$|key$|signature$)/i.test(name)) u.searchParams.delete(name); return u.href; } catch { return ''; }
 }
 const X_HOSTS = new Set(['x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com']);
 export function canonicalizeSourceUrl(value) {
+  const zotero=parseZoteroSourceUrl(value);
+  if(zotero)return zotero.base;
   const safe=safeUrl(value);if(!safe)return '';
   const url=new URL(safe);if(!X_HOSTS.has(url.hostname))return safe;
   const tweet=url.pathname.match(/^\/([a-z0-9_]+)\/status\/(\d+)(?:\/(?:photo|video)(?:\/.*)?|\/(?:analytics|quotes|likes|retweets))?\/?$/i);
@@ -15,6 +35,8 @@ export function canonicalizeSourceUrl(value) {
   url.hostname='x.com';return url.href;
 }
 export function sourceOriginKey(value) {
+  const zotero=parseZoteroSourceUrl(value);
+  if(zotero)return zotero.base;
   try {
     const url=new URL(value);
     if(url.protocol==='https:'&&X_HOSTS.has(url.hostname))return 'https://x.com';
@@ -179,7 +201,10 @@ export function passageCandidateRequest(snippet,candidate){
     ...selectionEdges(context,start,end),source:snippet.source,entryId:''};
 }
 export function errorText(error) { return String(error?.message || error || '请求未完成。').replace(/(?:sk-[\w-]{8,}|Bearer\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+)/gi, '[已隐藏]').slice(0, 500); }
-export function sourceLabel(source) { try { return new URL(source.url).hostname.replace(/^www\./, ''); } catch { return source.title || '原文'; } }
+export function sourceLabel(source) {
+  if(isZoteroSourceUrl(source?.url))return norm(source?.title)||'Zotero 文献';
+  try { return new URL(source.url).hostname.replace(/^www\./, ''); } catch { return source?.title || '原文'; }
+}
 export function emptyLibrary() { return { version: VERSION, entries: [], contexts: [], snippets: [] }; }
 export function expressionKind(expression){
   const canonical=formText(expression.canonical);

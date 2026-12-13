@@ -1,5 +1,5 @@
 import {
-  escapeHtml as e, expressionKind, safeUrl, canonicalizeSourceUrl, sourceLabel, cleanPronunciationUncertainty, norm,
+  escapeHtml as e, expressionKind, safeUrl, canonicalizeSourceUrl, sourceLabel, cleanPronunciationUncertainty, norm, isZoteroSourceUrl,
 } from '../shared/core.mjs';
 import {icon} from './icons.mjs';
 import {literalRanges,locateOccurrence} from '../shared/text.mjs';
@@ -24,7 +24,11 @@ export function quote(text='',surface='',occurrence){
   return `<blockquote class="source-quote" lang="en">${content}</blockquote>`;
 }
 export function sourceLink(source={}){
-  const url=canonicalizeSourceUrl(source.url),label=e(sourceLabel(source));
+  const safe=safeUrl(source.url),label=e(sourceLabel(source));
+  if(isZoteroSourceUrl(safe)){
+    return `<a href="${e(safe)}" data-zotero-source="${e(safe)}">${label}${icon('external')}</a>`;
+  }
+  const url=canonicalizeSourceUrl(safe);
   return url?`<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${label}${icon('external')}</a>`:label;
 }
 const historyDate=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'short',day:'numeric'});

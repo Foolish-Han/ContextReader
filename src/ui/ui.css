@@ -41,6 +41,9 @@ button,a,input,textarea,select,summary {-webkit-tap-highlight-color:transparent}
 ::-webkit-scrollbar-thumb {background:var(--sand-a6);border-radius:8px}
 ::-webkit-scrollbar-thumb:hover {background:var(--sand-a8)}
 ::-webkit-scrollbar-button {display:none;width:0;height:0}
+@supports (-moz-appearance:none){
+  * {scrollbar-width:thin;scrollbar-color:var(--sand-a6) transparent}
+}
 
 /* Shared controls. Border radii follow container padding rather than repeating. */
 .button,.small-button {display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:9px 16px;border:.5px solid transparent;border-radius:var(--radius-inner);font-size:var(--text-small);font-weight:550;line-height:1.5;transition:background-color 250ms ease-out,border-color 250ms ease-out}
@@ -76,6 +79,8 @@ html.card-document {background:transparent;overflow:hidden}
 .card-surface {margin:0;padding:10px;overflow:hidden;background:transparent;font-size:var(--text-body)}
 .reading-card {--card-gutter:20px;display:flex;flex-direction:column;max-height:calc(var(--card-max,700px) - 20px);min-height:0;overflow:hidden;border:.5px solid var(--sand-a6);border-radius:20px;background:var(--surface);box-shadow:0 12px 40px var(--black-a3),0 2px 8px var(--black-a2)}
 .dark .reading-card {border-color:var(--sand-a6);box-shadow:0 12px 40px var(--black-a7),inset 0 .5px var(--sand-a5)}
+.zotero-ui .reading-card {background:var(--paper);box-shadow:none}
+.zotero-ui.dark .reading-card {box-shadow:inset 0 .5px var(--sand-a5)}
 .card-header {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;min-height:49px;padding:5px 10px 5px 20px;border-bottom:.5px solid var(--sand-a5)}
 .card-brand {display:inline-flex;align-items:center;gap:9px;font-size:var(--text-small);font-weight:600;line-height:1.4;color:var(--ink)}
 .card-logo {display:inline-flex;align-items:center;color:var(--accent)}

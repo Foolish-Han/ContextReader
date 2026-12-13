@@ -1,6 +1,6 @@
 # 使用与排错
 
-本页使用 0.8.0 的按钮名称。可在扩展管理页查看版本。
+本页对应 0.9.0 的按钮名称。可在扩展或 Zotero 插件管理页查看版本。
 
 ## 页面不出现标记或划选入口
 
@@ -50,6 +50,12 @@ X（Twitter）的预览和详情可以复用同一处解释。若展开后原文
 如果点击连接看到“应用配置缺失”，请确认安装包与构建，而不是要求普通用户建立 Google 开发项目。更新后重新加载扩展并刷新设置。连接诊断会显示版本、扩展 ID 和公开 Client ID。
 
 Google 控制台处于 Testing 时，其他账号可能需要发布者加入测试用户；应用发布、验证和受众配置由维护者处理，见 [Google 接入](google-sync-setup.md)。
+
+## Zotero 插件与本机联动同步
+
+- **安装与开关：** 从 Release 下载 `context-reader-zotero-版本号.xpi`，在 Zotero「工具 → 插件 → 从文件安装插件」安装。阅读器工具栏右侧的「语境高亮」按钮可随时开关高亮；可在设置中开关「自动忽略参考文献区（References）」。
+- **与同机 Chrome 双向同步：** 在 Zotero「工具 → 语境 Context Reader → 模型与同步设置」展开「本机 Chrome 扩展联动同步」，复制配对令牌与本机地址（默认 `http://127.0.0.1:23119`），粘贴到 Chrome 扩展「设置 → 云端同步 → 本机 Zotero 联动同步」。如提示配对令牌无效，请在 Zotero 端重新复制并保存；若提示未检测到 Zotero，请确认 Zotero 正在运行且插件已启用。
+- **跨设备 Google Drive 同步：** Zotero 插件不内置私人开发者凭据，如需与 Chrome 经同一 Google Drive 应用数据区跨设备同步，可在同一 Google Cloud 项目下创建 Desktop app OAuth 客户端并填入 Zotero 设置页。
 
 ## 备份与数据
 

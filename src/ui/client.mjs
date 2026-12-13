@@ -1,12 +1,29 @@
 import { bookIcon } from './components.mjs';
 import {icon} from './icons.mjs';
 import {selectSpeechVoice,speechRateFor} from '../shared/speech.mjs';
-let port;const pending=new Map();
-const disconnected=()=>Object.assign(new Error('扩展连接已中断，请重试。'),{code:'disconnected'});
-function connect(){if(port)return port;port=chrome.runtime.connect({name:'cr-rpc'});port.onMessage.addListener(message=>{const job=pending.get(message.id);if(!job)return;if(message.progress){job.progress?.(message.progress);return;}pending.delete(message.id);clearInterval(job.keepalive);message.ok?job.resolve(message.data):job.reject(new Error(message.error||'操作未完成。'));});port.onDisconnect.addListener(()=>{port=null;for(const job of pending.values()){clearInterval(job.keepalive);job.reject(disconnected());}pending.clear();});return port;}
-function request(type,payload,progress){return new Promise((resolve,reject)=>{const id=crypto.randomUUID();const current=connect();const keepalive=setInterval(()=>{try{current.postMessage({type:'ping'});}catch{}},10000);pending.set(id,{resolve,reject,progress,keepalive});try{current.postMessage({id,type,payload});}catch{pending.delete(id);clearInterval(keepalive);port=null;reject(disconnected());}});}
-const reconnectReads=new Set(['CR_CARD_LOAD','CR_GET_PASSAGE','CR_GET_ENTRY','CR_GET_SETTINGS','CR_SNAPSHOT','CR_TASK_GET','CR_TASK_LOOKUP','CR_TASK_LIST','CR_SITE_STATE','CR_OAUTH_STATE','CR_CLOUD_STATE']);
-export async function rpc(type,payload={},progress){try{return await request(type,payload,progress);}catch(error){if(error.code!=='disconnected'||!reconnectReads.has(type))throw error;await new Promise(r=>setTimeout(r,50));return request(type,payload,progress);}}
+import {platformRpc,isZoteroUi} from './platform.mjs';
+export const rpc=(type,payload={},progress)=>platformRpc(type,payload,progress);
+export function wireAppNavigation(root=document){
+  if(!isZoteroUi())return;
+  root.addEventListener('click',event=>{
+    if(event.defaultPrevented)return;
+    const link=event.target.closest('a[href]');
+    if(!link)return;
+    const href=link.getAttribute('href')||'';
+    if(href==='library.html'||href.startsWith('library.html?')){
+      event.preventDefault();
+      const params=new URL(href,location.href).searchParams;
+      void rpc('CR_OPEN_LIBRARY',{view:params.get('view')||'',id:params.get('entry')||'',taskId:params.get('task')||''}).catch(()=>{});
+    }else if(href==='options.html'||href.startsWith('options.html#')){
+      event.preventDefault();
+      const hash=href.includes('#')?href.slice(href.indexOf('#')+1):'';
+      void rpc('CR_OPEN_SETTINGS',{hash}).catch(()=>{});
+    }else if(/^https?:\/\//i.test(href)){
+      event.preventDefault();
+      void rpc('CR_OPEN_SOURCE',{url:href}).catch(error=>announce(error.message));
+    }
+  });
+}
 export const $=selector=>document.querySelector(selector);
 export function announce(text){const node=$('#live-status');if(node)node.textContent=node.textContent===text?text+'\u00a0':text;}
 export function flash(text,error=false){const node=$('#status');if(node){node.textContent=text;node.className=error?'status error':'status';node.setAttribute('role',error?'alert':'status');}}
@@ -112,7 +129,7 @@ function copySelection(text){
   if(ranges.length){selection.removeAllRanges();for(const range of ranges)selection.addRange(range);}
  }
 }
-const copyTimers=new WeakMap();
+const copyTimers=new WeakMap(),copyOriginals=new WeakMap();
 export async function copyText(text,button){
  let copied=false;
  // Embedded reading cards can be on HTTP sites or outside the frame's
@@ -122,18 +139,35 @@ export async function copyText(text,button){
  }
  if(!copied)copied=copySelection(text);
  clearTimeout(copyTimers.get(button));
+ if(!copyOriginals.has(button))copyOriginals.set(button,{html:button.innerHTML,hasLabel:button.textContent.trim().length>0});
+ const original=copyOriginals.get(button);
  button.toggleAttribute('data-copy-failed',!copied);
  if(copied)button.dataset.copied='true';else delete button.dataset.copied;
- button.innerHTML=icon(copied?'check':'alert');
+ button.innerHTML=original.hasLabel?(icon(copied?'check':'alert')+(copied?'已复制':'复制失败')):icon(copied?'check':'alert');
  announce(copied?'已复制':'没有复制成功，请选中文字后复制。');
  copyTimers.set(button,setTimeout(()=>{
   delete button.dataset.copied;delete button.dataset.copyFailed;
-  button.innerHTML=icon('copy');
+  button.innerHTML=original.html;
  },1400));
 }
 
 export function wireReadingTools(root){
  root.addEventListener('click',event=>{
+  if(event.defaultPrevented)return;
+  const source=event.target.closest('a[data-zotero-source]');
+  if(source){
+   event.preventDefault();
+   void rpc('CR_OPEN_SOURCE',{url:source.dataset.zoteroSource}).catch(error=>announce(error.message));
+   return;
+  }
+  if(isZoteroUi()){
+   const ext=event.target.closest('a[href^="http://"],a[href^="https://"]');
+   if(ext){
+    event.preventDefault();
+    void rpc('CR_OPEN_SOURCE',{url:ext.getAttribute('href')}).catch(error=>announce(error.message));
+    return;
+   }
+  }
   const button=event.target.closest('button[data-speak],button[data-copy]');
   if(!button)return;
   if(button.hasAttribute('data-speak'))void speakExpression(button.dataset.speak,button.dataset.lang,button);

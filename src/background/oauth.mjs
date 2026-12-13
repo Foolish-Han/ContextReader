@@ -10,22 +10,36 @@ const failure=(code,message)=>Object.assign(new Error(message),{code});
 const random=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
 const publicError=error=>({code:error.code||'connection_error',message:({access_denied:'本次登录或订阅授权未获允许。',invalid_grant:'授权已失效，请重新登录。',cancelled:'本次登录已取消。',account_mismatch:'登录账号与所选账号不同，请选择原账号或添加账号。',expired:'登录已超时，请重新登录。',invalid_id_token:'无法验证 ChatGPT 身份，请重新登录。'})[error.code]||'ChatGPT 连接未完成，请重试登录。'});
 
-export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.fetch(...args),now=Date.now,vault=createCredentialVault()}={}){
+export function createOAuth({
+  localStorage,
+  sessionStorage,
+  openAuth,
+  closeAuth=async()=>{},
+  finishAuth=async()=>{},
+  fetch:request=(...args)=>globalThis.fetch(...args),
+  now=Date.now,
+  vault=createCredentialVault(),
+  callbackUrl=OAUTH_CALLBACK,
+  agentNameHint='Context Reader',
+  AbortControllerCtor=globalThis.AbortController,
+  AbortSignalCtor=globalThis.AbortSignal,
+  ResponseCtor=globalThis.Response,
+}={}){
  const refreshes=new Map(),keys=new Map();
  let discoveryPromise,serial=Promise.resolve(),activeExchange=false,controller,activeAttemptId,migration;
  const exclusive=fn=>{const next=serial.then(fn);serial=next.catch(()=>{});return next;};
- const local=async()=>({profiles:[],...(await chrome.storage.local.get(LOCAL))[LOCAL]});
+ const local=async()=>({profiles:[],...(await localStorage.get(LOCAL))[LOCAL]});
  async function migrate(){
-  migration??=(async()=>{const previous=(await chrome.storage.session.get(SESSION))[SESSION];if(previous?.connections){
+  migration??=(async()=>{const previous=(await sessionStorage.get(SESSION))[SESSION];if(previous?.connections){
    await vault.write({...await vault.read(),...previous.connections});
-   const {connections,...runtime}=previous;await chrome.storage.session.set({[SESSION]:runtime});
+   const {connections,...runtime}=previous;await sessionStorage.set({[SESSION]:runtime});
   }})().catch(error=>{migration=undefined;throw error;});return migration;
  }
- const session=async()=>{await migrate();return {...(await chrome.storage.session.get(SESSION))[SESSION],connections:await vault.read()};};
- const saveLocal=value=>chrome.storage.local.set({[LOCAL]:value});
- const saveSession=async value=>{await vault.write(value.connections);const {connections,...runtime}=value;await chrome.storage.session.set({[SESSION]:runtime});};
+ const session=async()=>{await migrate();return {...(await sessionStorage.get(SESSION))[SESSION],connections:await vault.read()};};
+ const saveLocal=value=>localStorage.set({[LOCAL]:value});
+ const saveSession=async value=>{await vault.write(value.connections);const {connections,...runtime}=value;await sessionStorage.set({[SESSION]:runtime});};
  async function json(url,options={}){
-  let response;try{response=await request(url,{...options,redirect:'error',signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)});}catch(error){if(options.signal?.aborted)throw failure('cancelled','本次操作已取消。');throw failure('network_error','无法连接 OpenAI，请检查网络后重试。');}
+  let response;try{response=await request(url,{...options,redirect:'error',signal:options.signal?AbortSignalCtor.any([options.signal,AbortSignalCtor.timeout(30000)]):AbortSignalCtor.timeout(30000)});}catch(error){if(options.signal?.aborted)throw failure('cancelled','本次操作已取消。');throw failure('network_error','无法连接 OpenAI，请检查网络后重试。');}
   let data;try{data=await response.json();}catch{throw failure('invalid_response','OpenAI 返回了无法读取的响应。');}
   if(!response.ok){const code=typeof data.error==='string'?data.error:data.error?.code;throw Object.assign(failure(/^[a-z_]{1,80}$/.test(code)?code:'service_error','OpenAI 暂未完成请求，请稍后重试。'),{status:response.status,retryable:response.status===429||response.status>=500});}
   return data;
@@ -42,7 +56,7 @@ export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.f
  async function identity(idToken,clientId,nonce,receivedAt){
   if(typeof idToken!=='string')throw failure('invalid_id_token','OpenAI 未返回可验证的身份。');
   const config=await discovery();let resolver=keys.get(config.jwks_uri);
-  if(!resolver){resolver=createRemoteJWKSet(new URL(config.jwks_uri),{[customFetch]:async(url,options)=>{try{const response=await request(url,{...options,redirect:'error'});if(response.status!==200)throw new Error();const body=await response.json();if(!Array.isArray(body.keys))throw new Error();return Response.json(body);}catch{throw failure('identity_verification_unavailable','暂时无法读取 OpenAI 身份验证密钥，登录已保留，请稍后重试。');}},timeoutDuration:15000});keys.set(config.jwks_uri,resolver);}
+  if(!resolver){resolver=createRemoteJWKSet(new URL(config.jwks_uri),{[customFetch]:async(url,options)=>{try{const response=await request(url,{...options,redirect:'error'});if(response.status!==200)throw new Error();const body=await response.json();if(!Array.isArray(body.keys))throw new Error();return ResponseCtor.json(body);}catch{throw failure('identity_verification_unavailable','暂时无法读取 OpenAI 身份验证密钥，登录已保留，请稍后重试。');}},timeoutDuration:15000});keys.set(config.jwks_uri,resolver);}
   let payload;try{({payload}=await jwtVerify(idToken,resolver,{issuer:ISSUER,audience:clientId,algorithms:['RS256'],clockTolerance:5,requiredClaims:['iss','aud','exp','iat','sub'],...(receivedAt?{currentDate:new Date(receivedAt)}:{})}));}catch(error){keys.delete(config.jwks_uri);if(error.code==='identity_verification_unavailable')throw error;if(['ERR_JWKS_TIMEOUT','ERR_JWKS_NO_MATCHING_KEY','ERR_JWKS_INVALID'].includes(error.code)||error instanceof TypeError)throw failure('identity_verification_unavailable','暂时无法读取 OpenAI 身份验证密钥，登录已保留，请稍后重试。');throw failure('invalid_id_token','无法验证 ChatGPT 身份，请重新登录。');}
   if(typeof payload.sub!=='string'||!payload.sub||(nonce!==undefined&&payload.nonce!==nonce)||(payload.azp!==undefined&&payload.azp!==clientId)||(Array.isArray(payload.aud)&&payload.aud.length>1&&payload.azp!==clientId))throw failure('invalid_id_token','ChatGPT 身份与本次登录不符。');
   return {subject:payload.sub,identity:{...(typeof payload.email==='string'?{email:payload.email}:{}),...(typeof payload.name==='string'?{name:payload.name}:{})}};
@@ -68,26 +82,25 @@ export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.f
   meta.hostId||='urn:uuid:'+crypto.randomUUID();await saveLocal(meta);
   const config=await discovery(),id=random(),verifier=random(),nonce=random();
   const challenge=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
-  const url=new URL(config.authorization_endpoint);url.search=new URLSearchParams({client_id:previous?.clientId||'dynamic_agent_client',response_type:'code',redirect_uri:OAUTH_CALLBACK,scope:SCOPES,resource:RESOURCE,state:id,nonce,code_challenge_method:'S256',code_challenge:challenge,ext_agent_host_id:meta.hostId});
-  if(!previous?.clientId)url.searchParams.set('agent_name_hint','Context Reader');
+  const url=new URL(config.authorization_endpoint);url.search=new URLSearchParams({client_id:previous?.clientId||'dynamic_agent_client',response_type:'code',redirect_uri:callbackUrl,scope:SCOPES,resource:RESOURCE,state:id,nonce,code_challenge_method:'S256',code_challenge:challenge,ext_agent_host_id:meta.hostId});
+  if(!previous?.clientId)url.searchParams.set('agent_name_hint',agentNameHint);
   if(previous?.identity?.email)url.searchParams.set('login_hint',previous.identity.email);
   if(input.reconsent)url.searchParams.set('prompt','consent');
-  const tab=await chrome.tabs.create({url:'about:blank'});
-  current.attempt={id,status:'pending',created:now(),tabId:tab.id,profileId:previous?.id||crypto.randomUUID(),clientId:previous?.clientId,subject:previous?.subject,verifier,nonce};await saveSession(current);
-  try{await chrome.tabs.update(tab.id,{url:url.href});}catch(error){delete current.attempt;await saveSession(current);await chrome.tabs.remove(tab.id).catch(()=>{});throw error;}
+  const handle=await openAuth({id,url:url.href,onCallback:callbackUrlString=>void callback({type:'main_frame',frameId:0,tabId:handle.tabId,url:callbackUrlString})});
+  current.attempt={id,status:'pending',created:now(),tabId:handle.tabId,profileId:previous?.id||crypto.randomUUID(),clientId:previous?.clientId,subject:previous?.subject,verifier,nonce};await saveSession(current);
+  try{if(handle.navigate)await handle.navigate(url.href);}catch(error){delete current.attempt;await saveSession(current);await closeAuth(handle.tabId).catch(()=>{});throw error;}
   return {attemptId:id};
  });}
- async function finishTab(tabId){await chrome.tabs.update(tabId,{url:chrome.runtime.getURL('oauth-result.html')}).catch(()=>{});}
  async function callback(details){
   if(details.type!=='main_frame'||details.frameId!==0)return false;
   let url;try{url=new URL(details.url);}catch{return false;}
-  if(url.origin+url.pathname!==OAUTH_CALLBACK||url.hash)return false;
+  if(url.origin+url.pathname!==callbackUrl||url.hash)return false;
   return exclusive(async()=>{
    const current=await session(),attempt=current.attempt;
-   if(!attempt||attempt.status!=='pending'||details.tabId!==attempt.tabId||url.searchParams.getAll('state').length!==1||url.searchParams.get('state')!==attempt.id)return false;
-   activeExchange=true;activeAttemptId=attempt.id;controller=new AbortController();
+   if(!attempt||attempt.status!=='pending'||(attempt.tabId!==undefined&&details.tabId!==attempt.tabId)||url.searchParams.getAll('state').length!==1||url.searchParams.get('state')!==attempt.id)return false;
+   activeExchange=true;activeAttemptId=attempt.id;controller=new AbortControllerCtor();
    current.attempt={id:attempt.id,profileId:attempt.profileId,tabId:attempt.tabId,created:attempt.created,status:'exchanging'};await saveSession(current);
-   await finishTab(attempt.tabId);
+   await finishAuth(attempt.tabId);
    try{
     if(attempt.created+600000<=now())throw failure('expired','登录已超时，请重新登录。');
     if(url.searchParams.has('error'))throw failure(url.searchParams.get('error'),'本次登录没有完成。');
@@ -97,7 +110,7 @@ export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.f
     if(!profile){profile={id:attempt.profileId,clientId,label:'ChatGPT 账号'};meta.profiles.push(profile);}else profile.clientId=clientId;
     // Registration survives a failed one-time code exchange. No code is replayed.
     await saveLocal(meta);
-    const data=await tokens({grant_type:'authorization_code',client_id:clientId,code,code_verifier:attempt.verifier,redirect_uri:OAUTH_CALLBACK},controller.signal);
+    const data=await tokens({grant_type:'authorization_code',client_id:clientId,code,code_verifier:attempt.verifier,redirect_uri:callbackUrl},controller.signal);
     const connection={...fields(data),...await identity(data.id_token,clientId,attempt.nonce),idToken:data.id_token};
     if(attempt.subject&&connection.subject!==attempt.subject)throw failure('account_mismatch','登录账号与所选账号不同，请选择原账号或添加账号。');
     controller.signal.throwIfAborted();
@@ -116,10 +129,10 @@ export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.f
   const result=current.attempt;return {status:result.status==='exchanging'?'pending':result.status,...(result.error?{error:result.error}:{}),...(result.status==='complete'?{session:(await state()).session}:{})};
  });}
  async function cancel(id){if(activeAttemptId===id)controller?.abort();return exclusive(async()=>{
-  const current=await session();if(current.attempt?.id===id){const tabId=current.attempt.tabId;current.attempt={id,status:'cancelled'};await saveSession(current);if(tabId!==undefined)await chrome.tabs.remove(tabId).catch(()=>{});}return {cancelled:true};
+  const current=await session();if(current.attempt?.id===id){const tabId=current.attempt.tabId;current.attempt={id,status:'cancelled'};await saveSession(current);if(tabId!==undefined)await closeAuth(tabId).catch(()=>{});}return {cancelled:true};
  });}
  async function tabClosed(tabId){const current=await session();if(current.attempt?.tabId===tabId&&current.attempt.status==='pending')await cancel(current.attempt.id);}
- async function select(id){controller?.abort();return exclusive(async()=>{const meta=await local();if(!meta.profiles.some(p=>p.id===id))throw failure('account_mismatch','所选账号已不存在。');const current=await session();if(current.attempt?.status==='pending'){const {id:attemptId,tabId}=current.attempt;current.attempt={id:attemptId,status:'cancelled'};await saveSession(current);await chrome.tabs.remove(tabId).catch(()=>{});}meta.selected=id;await saveLocal(meta);return state();});}
+ async function select(id){controller?.abort();return exclusive(async()=>{const meta=await local();if(!meta.profiles.some(p=>p.id===id))throw failure('account_mismatch','所选账号已不存在。');const current=await session();if(current.attempt?.status==='pending'){const {id:attemptId,tabId}=current.attempt;current.attempt={id:attemptId,status:'cancelled'};await saveSession(current);if(tabId!==undefined)await closeAuth(tabId).catch(()=>{});}meta.selected=id;await saveLocal(meta);return state();});}
  async function access(profileId,{signal}={}){
   const meta=await local(),current=await session(),connection=current.connections[profileId],profile=meta.profiles.find(p=>p.id===profileId);
   if(profileId&&meta.selected===profileId&&refreshes.has(profileId))return refreshes.get(profileId);
@@ -174,11 +187,27 @@ export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.f
   const meta=await local(),current=await session(),profile=meta.profiles.find(p=>p.id===profileId);
   if(!profileId||meta.selected!==profileId)throw failure('account_mismatch','账号已切换，请重新选择后退出。');
   const token=current.connections[profileId]?.pendingRefresh?.refreshToken||current.connections[profileId]?.refreshToken;delete current.connections[profileId];
-  if(current.attempt){const tabId=current.attempt.tabId;delete current.attempt;await saveSession(current);if(tabId!==undefined)await chrome.tabs.remove(tabId).catch(()=>{});}else await saveSession(current);
+  if(current.attempt){const tabId=current.attempt.tabId;delete current.attempt;await saveSession(current);if(tabId!==undefined)await closeAuth(tabId).catch(()=>{});}else await saveSession(current);
   // Keep the account/client mapping for later reauthorization on this host.
   await saveLocal(meta);
-  if(token)try{const config=await discovery();if(!config.revocation_endpoint)throw new Error();const response=await request(config.revocation_endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:profile.clientId,token,token_type_hint:'refresh_token'})});if(!response.ok)throw new Error();}catch{throw failure('revocation_failed','已清除本机登录，但无法确认远程撤销。可在 ChatGPT 设置中撤销应用授权。');}
+  if(token)try{const config=await discovery();if(!config.revocation_endpoint)throw new Error();const response=await request(config.revocation_endpoint,{method:'POST',redirect:'error',signal:AbortSignalCtor.timeout(15000),headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:profile.clientId,token,token_type_hint:'refresh_token'})});if(!response.ok)throw new Error();}catch{throw failure('revocation_failed','已清除本机登录，但无法确认远程撤销。可在 ChatGPT 设置中撤销应用授权。');}
   return state();
  });}
  return {state,begin,callback,poll,cancel,tabClosed,select,access,disconnect};
+}
+
+export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.fetch(...args),now=Date.now,vault=createCredentialVault()}={}){
+ return createOAuth({
+  localStorage:chrome.storage.local,
+  sessionStorage:chrome.storage.session,
+  openAuth:async()=>{
+   const tab=await chrome.tabs.create({url:'about:blank'});
+   return {tabId:tab.id,navigate:url=>chrome.tabs.update(tab.id,{url})};
+  },
+  closeAuth:tabId=>chrome.tabs.remove(tabId),
+  finishAuth:tabId=>chrome.tabs.update(tabId,{url:chrome.runtime.getURL('oauth-result.html')}),
+  fetch:request,
+  now,
+  vault,
+ });
 }

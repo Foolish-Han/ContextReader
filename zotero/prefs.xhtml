@@ -1,0 +1,49 @@
+<vbox xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+      xmlns:html="http://www.w3.org/1999/xhtml"
+      id="context-reader-prefpane"
+      onload="ContextReaderPrefs_init()">
+  <groupbox>
+    <label><html:h2>语境 Context Reader</html:h2></label>
+    <description>在 Zotero 论文阅读器中自动高亮已收录词汇与短语、悬停回看释义（零模型调用），并与 Chrome 扩展共享同一份词库。</description>
+    <hbox style="margin-top: 10px; gap: 8px;">
+      <button id="cr-pref-open-library" label="打开语境知识库"/>
+      <button id="cr-pref-open-settings" label="打开模型与同步设置"/>
+    </hbox>
+    <description id="cr-pref-summary" style="margin-top: 10px; opacity: 0.78;"></description>
+  </groupbox>
+  <groupbox>
+    <label><html:h2>阅读标记</html:h2></label>
+    <checkbox id="cr-pref-marks-enabled" label="在 Zotero 阅读器中自动高亮已收录表达（PDF / 阅读模式 / EPUB / 网页快照）"/>
+    <checkbox id="cr-pref-skip-refs" label="自动忽略论文参考文献区（References）"/>
+  </groupbox>
+  <html:script><![CDATA[
+    async function ContextReaderPrefs_init() {
+      const api = Zotero.ContextReader;
+      const summary = document.getElementById('cr-pref-summary');
+      const marksBox = document.getElementById('cr-pref-marks-enabled');
+      const refsBox = document.getElementById('cr-pref-skip-refs');
+      document.getElementById('cr-pref-open-library')?.addEventListener('command', () => api?.openLibrary());
+      document.getElementById('cr-pref-open-settings')?.addEventListener('command', () => api?.openSettings());
+      if (!api) {
+        if (summary) summary.textContent = '语境插件尚未初始化完成。';
+        return;
+      }
+      try {
+        const [snap, zState, cloud] = await Promise.all([
+          api.rpc('CR_SNAPSHOT'),
+          api.rpc('CR_ZOTERO_STATE'),
+          api.rpc('CR_CLOUD_STATE'),
+        ]);
+        if (marksBox) marksBox.checked = !!zState.marksEnabled;
+        if (refsBox) refsBox.checked = !!zState.skipReferences;
+        if (summary) {
+          summary.textContent = `已收录 ${snap.entries.length} 条表达、${snap.contexts.length} 条语境；Google 同步：${cloud.enabled ? cloud.status : '未连接'}；本机联动端口：${zState.syncEndpoint}`;
+        }
+      } catch (e) {
+        if (summary) summary.textContent = '读取状态失败：' + (e?.message || e);
+      }
+      marksBox?.addEventListener('command', () => api.rpc('CR_ZOTERO_CONFIG', { marksEnabled: !!marksBox.checked }));
+      refsBox?.addEventListener('command', () => api.rpc('CR_ZOTERO_CONFIG', { skipReferences: !!refsBox.checked }));
+    }
+  ]]></html:script>
+</vbox>

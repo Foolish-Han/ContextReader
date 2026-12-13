@@ -1,6 +1,6 @@
 # Chrome 网上应用店 · 语境 Context Reader
 
-更新于 2026-12-04。固定条目：[公开详情](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp)，扩展 ID `banjmjolcpgknnlnkkbghnegkenohofp`。沿用商店现有的发布者、地区和可见性；日常版本更新不新建条目。
+更新于 2026-12-13。固定条目：[公开详情](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp)，扩展 ID `banjmjolcpgknnlnkkbghnegkenohofp`。沿用商店现有的发布者、地区和可见性；日常版本更新不新建条目。
 
 ## 商店说明
 
@@ -24,7 +24,7 @@
 
 官网：https://foolish-han.cn/products/contextreader/
 反馈：https://github.com/Foolish-Han/ContextReader/issues
-0.8.2：修复划词截断、短语误标和旧语境回看。
+0.9.0：新增 Zotero 论文插件支持，可与同机 Chrome 扩展经 127.0.0.1 配对令牌双向共享词库，并统一跨端后台引擎。
 ```
 
 ## 商店素材
@@ -45,6 +45,7 @@
 
 | 版本 | 改动 |
 | --- | --- |
+| 0.9.0 | 新增 Chrome ↔ Zotero 本机联动同步与跨端引擎支持，支持 Zotero 论文来源回跳。 |
 | 0.8.2 | 补齐截断划词，分开标记短语和单词，按原文位置恢复可核对的旧解释。 |
 | 0.8.0 | 分层标记、阅读卡片改版、发音和站点适配。 |
 
