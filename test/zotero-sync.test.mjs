@@ -9,6 +9,7 @@ import {createRepository} from '../src/shared/store.mjs';
 import {createLocalSync} from '../src/background/local-sync.mjs';
 import {createZoteroSyncServer} from '../src/zotero/sync-server.mjs';
 import {createZoteroGoogleIdentity} from '../src/zotero/google-auth.mjs';
+import {createAtomicJsonFile,createZoteroStateStore} from '../src/zotero/runtime.mjs';
 
 function memoryAdapter(){
   let saved;
@@ -188,4 +189,115 @@ test('Zotero Google Desktop OAuth performs PKCE loopback exchange, refreshes sil
   await identity.clearAllCachedAuthTokens();
   assert.equal(storedTokens,null);
   assert.equal(tokenCalls.length,2);
+});
+
+test('Zotero Google OAuth invalidates cached tokens when Desktop Client ID changes',async()=>{
+  let storedTokens=null;
+  const vault={
+    getGoogleTokens:async()=>structuredClone(storedTokens),
+    setGoogleTokens:async v=>{storedTokens=structuredClone(v);},
+    clearGoogleTokens:async()=>{storedTokens=null;},
+  };
+  let activeClientId='111111111111-clienta.apps.googleusercontent.com';
+  let launchedUrl='',authCount=0;
+
+  const identity=createZoteroGoogleIdentity({
+    vault,
+    getConfig:async()=>({clientId:activeClientId,clientSecret:'sec'}),
+    launchUrl:url=>{launchedUrl=url;authCount++;},
+    now:()=>1_700_000_000_000,
+    startLoopback:({expectedPath})=>{
+      const callbackUrl=`http://127.0.0.1:54322${expectedPath}`;
+      return {
+        port:54322,
+        callbackUrl,
+        promise:Promise.resolve().then(()=>{
+          const u=new URL(launchedUrl);
+          const cb=new URL(callbackUrl+`?code=CODE_${authCount}&state=${encodeURIComponent(u.searchParams.get('state'))}`);
+          return {url:cb.href,path:cb.pathname,searchParams:cb.searchParams};
+        }),
+        close(){},
+      };
+    },
+    fetcher:async(_url,options)=>{
+      const params=Object.fromEntries(new URLSearchParams(String(options.body)));
+      return Response.json({access_token:'TOK_'+params.client_id,refresh_token:'REF_'+params.client_id,expires_in:3600,scope:'https://www.googleapis.com/auth/drive.appdata'});
+    },
+  });
+
+  const a=await identity.getAuthToken({interactive:true});
+  assert.equal(a.token,'TOK_111111111111-clienta.apps.googleusercontent.com');
+  assert.equal(authCount,1);
+
+  // Switch to a new Desktop Client ID -> unexpired Client A token MUST NOT be reused
+  activeClientId='222222222222-clientb.apps.googleusercontent.com';
+  await assert.rejects(()=>identity.getAuthToken({interactive:false}),/重新授权/);
+  const b=await identity.getAuthToken({interactive:true});
+  assert.equal(b.token,'TOK_222222222222-clientb.apps.googleusercontent.com');
+  assert.equal(authCount,2);
+});
+
+test('local sync rejects stale in-flight responses when pairing is reconfigured or disconnected',async()=>{
+  const chromeRepo=createRepository(memoryAdapter());
+  const repoA=createRepository(memoryAdapter());
+  const repoB=createRepository(memoryAdapter());
+  const reqA=sanitizeRequest({kind:'term',selected:'alpha',sentence:'Alpha test.',context:'Alpha test.',before:'',after:'test.',source:{url:'zotero://open-pdf/library/items/AAAA1111?page=1',title:'A'}});
+  const reqB=sanitizeRequest({kind:'term',selected:'beta',sentence:'Beta test.',context:'Beta test.',before:'',after:'test.',source:{url:'zotero://open-pdf/library/items/BBBB2222?page=1',title:'B'}});
+  await repoA.saveTerm({canonical:'alpha',surface:'alpha',kind:'word',ipaUK:'',ipaUS:'',partOfSpeech:'名词',baseMeanings:['甲'],meaning:'甲',note:''},reqA,'ha',{mode:'api',model:'m',service:'s'});
+  await repoB.saveTerm({canonical:'beta',surface:'beta',kind:'word',ipaUK:'',ipaUS:'',partOfSpeech:'名词',baseMeanings:['乙'],meaning:'乙',note:''},reqB,'hb',{mode:'api',model:'m',service:'s'});
+  const envA=(await repoA.cloudPayload()).envelope;
+  const envB=(await repoB.cloudPayload()).envelope;
+
+  let resolveA;
+  const seenTokens=[];
+  const fetcher=async(_url,options)=>{
+    const tok=options.headers['X-Context-Reader-Token'];
+    seenTokens.push(tok);
+    if(tok==='token-A'){
+      await new Promise(r=>{resolveA=r;});
+      return Response.json({ok:true,envelope:envA});
+    }
+    return Response.json({ok:true,envelope:envB});
+  };
+  const localSync=createLocalSync({repository:chromeRepo,storage:memoryStorage(),fetcher});
+  const pendingA=localSync.configure({enabled:true,endpoint:'http://127.0.0.1:23119',token:'token-A'});
+  while(!resolveA)await new Promise(r=>setTimeout(r,5));
+
+  // Switch to profile B while A is still in flight
+  const stateB=await localSync.configure({enabled:true,endpoint:'http://127.0.0.1:23120',token:'token-B'});
+  assert.equal(stateB.status,'synced');
+  // Now resolve stale A response -> MUST NOT merge alpha into chromeRepo
+  resolveA();
+  await pendingA;
+
+  const snap=await chromeRepo.snapshot();
+  assert.deepEqual(snap.entries.map(e=>e.canonical),['beta']);
+  assert.deepEqual(seenTokens,['token-A','token-B']);
+});
+
+test('Zotero atomic file storage propagates read/parse errors for existing files without overwriting data',async()=>{
+  const disk=new Map([['/data/context-reader/state.json','{"zoteroConfig":{"marksEnabled":true}}']]);
+  let failReads=true,writes=0;
+  const io={
+    exists:async p=>disk.has(p),
+    readUTF8:async p=>{if(failReads)throw new Error('EIO transient disk error');return disk.get(p);},
+    writeUTF8:async(p,v)=>{writes++;disk.set(p,v);},
+    makeDirectory:async()=>{},
+  };
+  const pathUtils={parent:p=>p.slice(0,p.lastIndexOf('/')),join:(...parts)=>parts.join('/')};
+
+  // Absent file returns null cleanly
+  const missing=createAtomicJsonFile('/data/context-reader/absent.json',{io,pathUtils});
+  assert.equal(await missing.read(),null);
+
+  // Existing file failing read propagates error and prevents stateStore from overwriting saved config
+  const store=createZoteroStateStore('/data',{io,pathUtils});
+  await assert.rejects(()=>store.get('zoteroConfig'),{code:'storage_read_failed'});
+  await assert.rejects(()=>store.set({zoteroConfig:{marksEnabled:false}}),{code:'storage_read_failed'});
+  assert.equal(writes,0);
+
+  // Once disk recovers, saved config is intact
+  failReads=false;
+  const recovered=await store.get('zoteroConfig');
+  assert.deepEqual(recovered.zoteroConfig,{marksEnabled:true});
 });

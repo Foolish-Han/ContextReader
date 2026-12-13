@@ -335,8 +335,10 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
           if(clientId&&!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(clientId)){
             throw new Error('Google Desktop Client ID 格式不正确。');
           }
+          const changedClient=clientId!==cachedConfig.googleClientId;
           await saveZoteroConfig({googleClientId:clientId});
           if(payload.clientSecret)await vault.setGoogleSecret(String(payload.clientSecret).trim());
+          if(changedClient)await googleIdentity.clearAllCachedAuthTokens().catch(()=>{});
           broadcastUi({type:'CR_CLOUD_CHANGED'});
           return {saved:true};
         }

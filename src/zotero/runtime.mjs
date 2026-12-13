@@ -57,10 +57,10 @@ export function resolveRuntimeApis(){
   };
 }
 
-export function createAtomicJsonFile(filePath){
+export function createAtomicJsonFile(filePath,{io=globalThis.IOUtils,pathUtils=globalThis.PathUtils}={}){
   let queue=Promise.resolve();
-  const dir=PathUtils.parent(filePath);
-  const ensureDir=()=>IOUtils.makeDirectory(dir,{createAncestors:true,ignoreExisting:true});
+  const dir=pathUtils.parent(filePath);
+  const ensureDir=()=>io.makeDirectory(dir,{createAncestors:true,ignoreExisting:true});
 
   const enqueue=fn=>{
     const next=queue.then(fn);
@@ -71,26 +71,31 @@ export function createAtomicJsonFile(filePath){
   return {
     path:filePath,
     read:()=>enqueue(async()=>{
+      if(!await io.exists(filePath))return null;
       try{
-        if(!await IOUtils.exists(filePath))return null;
-        const raw=await IOUtils.readUTF8(filePath);
-        return raw?JSON.parse(raw):null;
+        const raw=await io.readUTF8(filePath);
+        if(!raw||!raw.trim())throw new Error('Existing JSON file is empty.');
+        return JSON.parse(raw);
       }catch(error){
-        Zotero.logError?.(error);
-        return null;
+        globalThis.Zotero?.logError?.(error);
+        throw Object.assign(
+          new Error('无法读取已有本地数据文件，已中止覆盖以保护原数据。'),
+          {code:'storage_read_failed',cause:error}
+        );
       }
     }),
     write:value=>enqueue(async()=>{
       await ensureDir();
       const json=JSON.stringify(value);
-      await IOUtils.writeUTF8(filePath,json,{tmpPath:filePath+'.tmp'});
+      await io.writeUTF8(filePath,json,{tmpPath:filePath+'.tmp'});
     }),
   };
 }
 
-export function createZoteroLibraryAdapter(dataDir=Zotero.DataDirectory.dir){
-  const filePath=PathUtils.join(dataDir,'context-reader','library.json');
-  const file=createAtomicJsonFile(filePath);
+export function createZoteroLibraryAdapter(dataDir=Zotero.DataDirectory.dir,opts={}){
+  const pathUtils=opts.pathUtils||globalThis.PathUtils;
+  const filePath=pathUtils.join(dataDir,'context-reader','library.json');
+  const file=createAtomicJsonFile(filePath,opts);
   return {
     path:filePath,
     read:async()=>file.read(),
@@ -101,9 +106,10 @@ export function createZoteroLibraryAdapter(dataDir=Zotero.DataDirectory.dir){
   };
 }
 
-export function createZoteroStateStore(dataDir=Zotero.DataDirectory.dir){
-  const filePath=PathUtils.join(dataDir,'context-reader','state.json');
-  const file=createAtomicJsonFile(filePath);
+export function createZoteroStateStore(dataDir=Zotero.DataDirectory.dir,opts={}){
+  const pathUtils=opts.pathUtils||globalThis.PathUtils;
+  const filePath=pathUtils.join(dataDir,'context-reader','state.json');
+  const file=createAtomicJsonFile(filePath,opts);
   let cache=null,loading=null,queue=Promise.resolve();
 
   async function load(){

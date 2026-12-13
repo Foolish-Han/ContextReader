@@ -106,20 +106,45 @@ test('separates multi-column paragraphs and skips References section when reques
   assert.equal(matchPdfLayout(layout,matcher,{skipReferences:true}).matches.length,2);
 });
 
-test('disambiguates repeated words on the same page by selection rects and locates saved anchors',()=>{
+test('disambiguates repeated words within the same span by character-range rects and locates saved anchors',()=>{
   const layout=buildPdfLayout([
-    span(1,'The bank stands near the river bank.',72,100,240),
+    span(1,'The bank lends money. We sat on the bank.',72,100,287),
   ]);
-  const source={url:'zotero://open-pdf/library/items/ABCD1234?page=2',title:'Paper · p. 2'};
-  const req=requestForPdfSelection(layout,'bank',[{left:260,top:100,right:310,bottom:114}],source);
+  const source={url:'zotero://open-pdf/library/items/ABCD1234?page=2',title:'Paper (p.2)'};
+  // Second 'bank' sits near the end of the span (x ~ 325..352)
+  const req=requestForPdfSelection(layout,'bank',[{left:322,top:100,right:356,bottom:114}],source);
   assert.ok(req);
   assert.equal(req.selected,'bank');
-  assert.equal(req.sentence,'The bank stands near the river bank.');
-  assert.equal(req.context,'The bank stands near the river bank.');
+  assert.equal(req.sentence,'We sat on the bank.');
+  assert.equal(req.before,'The bank lends money. We sat on the');
+  assert.equal(req.after,'.');
 
-  const secondReq={...req,before:'The bank stands near the river',after:'.'};
-  const located=locatePdfAnchor(layout,secondReq);
+  const located=locatePdfAnchor(layout,req);
   assert.ok(located);
   assert.equal(located.surface,'bank');
-  assert.deepEqual(located.slices,[{spanId:1,rawStart:31,rawEnd:35}]);
+  assert.deepEqual(located.slices,[{spanId:1,rawStart:36,rawEnd:40}]);
+});
+
+test('preserves reference-section skipping across continuation pages and resumes on Appendix',()=>{
+  const page1=buildPdfLayout([
+    span(1,'Body mentions tacitly.',50,100,150),
+    span(2,'References',50,150,80,16),
+    span(3,'[1] Doe, tacitly learned, 2025.',50,180,200,12),
+  ],{pageIndex:0});
+  assert.equal(page1.hasReferenceHeading,true);
+  assert.equal(page1.endsInReferences,true);
+
+  const page2=buildPdfLayout([
+    span(4,'[2] Smith, tacitly verified, 2026.',50,100,200,12),
+    span(5,'Appendix A',50,160,90,16),
+    span(6,'Appendix discusses tacitly in detail.',50,190,220,12),
+  ],{pageIndex:1,startsInReferences:page1.endsInReferences});
+  assert.equal(page2.hasAppendixHeading,true);
+  assert.equal(page2.paragraphs[0].isReferenceSection,true);
+  assert.equal(page2.paragraphs[2].isReferenceSection,false);
+
+  const matcher=makeMatcher([{id:'t',canonical:'tacitly'}]);
+  assert.equal(matchPdfLayout(page1,matcher,{skipReferences:true}).matches.length,1);
+  assert.equal(matchPdfLayout(page2,matcher,{skipReferences:true}).matches.length,1);
+  assert.equal(matchPdfLayout(page2,matcher,{skipReferences:true}).matches[0].paragraph.index,2);
 });

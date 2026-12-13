@@ -7,6 +7,7 @@ const LIGATURES=new Map([
 const LINE_END_HYPHEN=/([\p{L}\p{M}])[\-\u00ad\u2010\u2011]$/u;
 const STARTS_LETTER=/^[\p{L}\p{M}]/u;
 const REFERENCE_HEADING=/^(?:\d+\.?\s*)?(?:references|bibliography|works cited|acknowledg(?:e)?ments?)$/i;
+const APPENDIX_HEADING=/^(?:appendix|appendices|supplementary\s+(?:material|information|data))(?:\s+[A-Z0-9]+)?(?:\s*[:.\-].*)?$/i;
 
 function expandLigatures(text) {
   let out='';
@@ -191,9 +192,11 @@ export function slicesForRange(projection,start,end) {
 
 const sliceSignature=slices=>slices.map(s=>`${s.spanId}:${s.rawStart}-${s.rawEnd}`).join('|');
 
-export function buildPdfLayout(rawSpans,{pageIndex=0}={}) {
+export function buildPdfLayout(rawSpans,{pageIndex=0,startsInReferences=false}={}) {
   const lines=groupLines(rawSpans);
-  if (!lines.length) return {pageIndex,paragraphs:[],spansById:new Map()};
+  if (!lines.length) {
+    return {pageIndex,paragraphs:[],spansById:new Map(),hasReferenceHeading:false,hasAppendixHeading:false,endsInReferences:!!startsInReferences};
+  }
   const bodyHeight=median(lines.map(l=>l.height),12);
   const groups=[];
   let current=[lines[0]];
@@ -208,7 +211,9 @@ export function buildPdfLayout(rawSpans,{pageIndex=0}={}) {
   groups.push(current);
 
   const spansById=new Map();
-  let inReferences=false;
+  let inReferences=!!startsInReferences;
+  let hasReferenceHeading=false;
+  let hasAppendixHeading=false;
   const paragraphs=groups.map((paraLines,index)=>{
     const spans=paraLines.flatMap(l=>l.spans);
     for (const s of spans) spansById.set(s.id,s);
@@ -216,7 +221,9 @@ export function buildPdfLayout(rawSpans,{pageIndex=0}={}) {
     const hyphenated=buildProjection(paraLines,{dehyphenate:false});
     const heading=norm(joined.text);
     const isRefHeading=heading.length<=40&&REFERENCE_HEADING.test(heading);
-    if (isRefHeading) inReferences=true;
+    const isAppendixHeading=inReferences&&heading.length<=60&&APPENDIX_HEADING.test(heading);
+    if (isRefHeading) { inReferences=true; hasReferenceHeading=true; }
+    else if (isAppendixHeading) { inReferences=false; hasAppendixHeading=true; }
     return {
       index,
       pageIndex,
@@ -229,7 +236,7 @@ export function buildPdfLayout(rawSpans,{pageIndex=0}={}) {
       isReferenceSection:inReferences,
     };
   });
-  return {pageIndex,paragraphs,spansById};
+  return {pageIndex,paragraphs,spansById,hasReferenceHeading,hasAppendixHeading,endsInReferences:inReferences};
 }
 
 export function buildPdfRequest(paragraph,start,end,source,kind,projectionName='joined') {
@@ -349,7 +356,28 @@ function rectOverlapArea(a,b) {
   return x*y;
 }
 
-export function requestForPdfSelection(layout,selectedText,selectionRects=[],source={url:'',title:''},kind) {
+function rectDistanceSq(a,b) {
+  const dx=Math.max(0,a.left-b.right,b.left-a.right);
+  const dy=Math.max(0,a.top-b.bottom,b.top-a.bottom);
+  return dx*dx+dy*dy;
+}
+
+function estimatedSliceRects(layout,slices) {
+  const rects=[];
+  for (const sl of slices) {
+    const sp=layout.spansById.get(sl.spanId);
+    if (!sp) continue;
+    const len=Math.max(1,sp.text.length);
+    const lo=Math.max(0,Math.min(1,sl.rawStart/len));
+    const hi=Math.max(lo,Math.min(1,sl.rawEnd/len));
+    const left=sp.left+sp.width*lo;
+    const right=sp.left+sp.width*hi;
+    rects.push({left,top:sp.top,right:Math.max(left,right),bottom:sp.bottom});
+  }
+  return rects;
+}
+
+export function requestForPdfSelection(layout,selectedText,selectionRects=[],source={url:'',title:''},kind,{rectsForSlices=null}={}) {
   const cleanSelected=norm(selectedText);
   if (!cleanSelected) return null;
 
@@ -363,12 +391,14 @@ export function requestForPdfSelection(layout,selectedText,selectionRects=[],sou
       const spans=literalRanges(projection.text,needle,{whole:false});
       for (const span of spans) {
         const slices=slicesForRange(projection,span.start,span.end);
-        let overlap=0;
+        let overlap=0,distance=Infinity;
         if (selectionRects?.length&&slices.length) {
-          for (const sl of slices) {
-            const sp=layout.spansById.get(sl.spanId);
-            if (!sp) continue;
-            for (const sr of selectionRects) overlap+=rectOverlapArea(sp,sr);
+          const sliceBoxes=(typeof rectsForSlices==='function'?rectsForSlices(slices):null)||estimatedSliceRects(layout,slices);
+          for (const box of sliceBoxes) {
+            for (const sr of selectionRects) {
+              overlap+=rectOverlapArea(box,sr);
+              distance=Math.min(distance,rectDistanceSq(box,sr));
+            }
           }
         }
         candidates.push({
@@ -377,6 +407,7 @@ export function requestForPdfSelection(layout,selectedText,selectionRects=[],sou
           start:span.start,
           end:span.end,
           overlap,
+          distance,
           exact:formKey(projection.text.slice(span.start,span.end))===formKey(needle),
         });
       }
@@ -394,7 +425,7 @@ export function requestForPdfSelection(layout,selectedText,selectionRects=[],sou
   }
 
   if (candidates.length) {
-    candidates.sort((a,b)=>b.overlap-a.overlap||Number(b.exact)-Number(a.exact));
+    candidates.sort((a,b)=>b.overlap-a.overlap||a.distance-b.distance||Number(b.exact)-Number(a.exact));
     const best=candidates[0];
     const req=buildPdfRequest(best.paragraph,best.start,best.end,source,kind,best.projectionName);
     if (req) return req;

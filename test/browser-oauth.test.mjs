@@ -121,3 +121,11 @@ test('an existing session login migrates into the encrypted vault without new au
  f.chrome.storage.session.data.chatgptSession={connections:{legacy:{accessToken:'synthetic-access',refreshToken:'synthetic-rotated-refresh',subject:'reader',scopes:['chatgpt.tokens.use.direct'],expiresAt:Date.now()+3600000}}};
  assert.equal((await f.service.state()).session.status,'connected');assert.equal(f.chrome.storage.session.data.chatgptSession.connections,undefined);f.chrome.storage.session.data.chatgptSession=undefined;f.restart();assert.equal((await f.service.access('legacy')).accessToken,'synthetic-access');assert.equal(f.calls.length,0);
 });
+test('a closed authorization tab during receipt navigation does not strand the OAuth exchange',async()=>{
+ const f=await fixture(),a=await f.begin();
+ f.chrome.tabs.update=async()=>{throw new Error('No tab with id: '+a.tab.id);};
+ assert.equal(await f.callback(a),true);
+ const result=await f.service.poll(a.attemptId);
+ assert.equal(result.status,'complete');
+ assert.equal(result.session.sharing,true);
+});

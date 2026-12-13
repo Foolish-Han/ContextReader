@@ -100,8 +100,8 @@ export function createOAuth({
    if(!attempt||attempt.status!=='pending'||(attempt.tabId!==undefined&&details.tabId!==attempt.tabId)||url.searchParams.getAll('state').length!==1||url.searchParams.get('state')!==attempt.id)return false;
    activeExchange=true;activeAttemptId=attempt.id;controller=new AbortControllerCtor();
    current.attempt={id:attempt.id,profileId:attempt.profileId,tabId:attempt.tabId,created:attempt.created,status:'exchanging'};await saveSession(current);
-   await finishAuth(attempt.tabId);
    try{
+    await Promise.resolve().then(()=>finishAuth(attempt.tabId)).catch(()=>{});
     if(attempt.created+600000<=now())throw failure('expired','登录已超时，请重新登录。');
     if(url.searchParams.has('error'))throw failure(url.searchParams.get('error'),'本次登录没有完成。');
     const supplied=url.searchParams.get('client_id'),clientId=supplied||attempt.clientId,code=url.searchParams.get('code');
@@ -204,8 +204,8 @@ export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.f
    const tab=await chrome.tabs.create({url:'about:blank'});
    return {tabId:tab.id,navigate:url=>chrome.tabs.update(tab.id,{url})};
   },
-  closeAuth:tabId=>chrome.tabs.remove(tabId),
-  finishAuth:tabId=>chrome.tabs.update(tabId,{url:chrome.runtime.getURL('oauth-result.html')}),
+  closeAuth:tabId=>chrome.tabs.remove(tabId).catch(()=>{}),
+  finishAuth:tabId=>chrome.tabs.update(tabId,{url:chrome.runtime.getURL('oauth-result.html')}).catch(()=>{}),
   fetch:request,
   now,
   vault,

@@ -69,7 +69,12 @@ export function createZoteroGoogleIdentity({
     if(!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(clientId||'')){
       throw new Error('缺少 Google Desktop OAuth Client ID。');
     }
-    const stored=await loadStored();
+    let stored=await loadStored();
+    if(stored&&stored.clientId!==clientId){
+      stored=null;
+      memoryToken=null;
+      await vault.clearGoogleTokens().catch(()=>{});
+    }
     if(stored?.accessToken&&stored.expiresAt>now()+30000){
       return {token:stored.accessToken,grantedScopes:stored.scopes||scopes};
     }
@@ -84,6 +89,7 @@ export function createZoteroGoogleIdentity({
         const data=await tokenRequest(body);
         if(!data.access_token)throw new Error('Google 未返回访问令牌。');
         const next={
+          clientId,
           accessToken:data.access_token,
           refreshToken:data.refresh_token||stored.refreshToken,
           expiresAt:now()+Math.max(60,Number(data.expires_in)||3600)*1000,
@@ -144,6 +150,7 @@ export function createZoteroGoogleIdentity({
       if(!data.access_token)throw new Error('Google 未返回访问令牌。');
       const grantedScopes=typeof data.scope==='string'?data.scope.split(/\s+/).filter(Boolean):scopes;
       const next={
+        clientId,
         accessToken:data.access_token,
         refreshToken:data.refresh_token||stored?.refreshToken||'',
         expiresAt:now()+Math.max(60,Number(data.expires_in)||3600)*1000,

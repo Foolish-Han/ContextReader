@@ -252,7 +252,9 @@ export function createReaderController({
       viewWin,
       view,
       isPdf,
-      pages:new Map(), // pageEl -> { pageIndex, layout, marks, pageRect }
+      pages:new Map(), // pageEl -> { pageIndex, layout, nodeById, marks, pageRect }
+      refStartPage:Infinity,
+      appendixAfterRefPage:Infinity,
       htmlMarks:[],
       htmlNodeHits:new WeakMap(),
       htmlStyle:null,
@@ -307,8 +309,11 @@ export function createReaderController({
         return;
       }
       const dark=isViewDark(state.view,viewWin);
-      const pageEls=[...viewDoc.querySelectorAll('.page[data-page-number]')];
-      const activeSet=new Set(pageEls);
+      const pageEls=[...viewDoc.querySelectorAll('.page[data-page-number]')]
+        .map(el=>({el,pageNum:parseInt(el.dataset.pageNumber,10)}))
+        .filter(item=>Number.isInteger(item.pageNum)&&item.pageNum>=1)
+        .sort((a,b)=>a.pageNum-b.pageNum);
+      const activeSet=new Set(pageEls.map(item=>item.el));
       for(const el of [...state.pages.keys()])if(!activeSet.has(el))state.pages.delete(el);
 
       const anchors=[
@@ -317,9 +322,10 @@ export function createReaderController({
       ];
       const foundTaskIds=new Set();
 
-      for(const pageEl of pageEls){
-        const pageNum=parseInt(pageEl.dataset.pageNumber,10);
-        if(!Number.isInteger(pageNum)||pageNum<1)continue;
+      // Pass 1: extract visible pages in reading order and update document-level
+      // References / Appendix page boundaries so multi-page bibliographies stay skipped.
+      const prepared=[];
+      for(const {el:pageEl,pageNum} of pageEls){
         const pageIndex=pageNum-1;
         const extracted=extractPdfPageSpans(viewDoc,pageEl);
         if(!extracted||!extracted.spans.length){
@@ -327,8 +333,27 @@ export function createReaderController({
           state.pages.delete(pageEl);
           continue;
         }
+        const probe=buildPdfLayout(extracted.spans,{
+          pageIndex,
+          startsInReferences:pageIndex>state.refStartPage&&pageIndex<state.appendixAfterRefPage,
+        });
+        if(probe.hasReferenceHeading&&pageIndex<state.refStartPage){
+          state.refStartPage=pageIndex;
+          if(state.appendixAfterRefPage<=pageIndex)state.appendixAfterRefPage=Infinity;
+        }
+        if(probe.hasAppendixHeading&&pageIndex>state.refStartPage&&pageIndex<state.appendixAfterRefPage){
+          state.appendixAfterRefPage=pageIndex;
+        }
+        prepared.push({pageEl,pageIndex,extracted,probe});
+      }
+
+      // Pass 2: finalize layouts using up-to-date document reference boundaries and paint overlays.
+      for(const {pageEl,pageIndex,extracted,probe} of prepared){
         const {spans,nodeById,pageRect}=extracted;
-        const layout=buildPdfLayout(spans,{pageIndex});
+        const startsInReferences=pageIndex>state.refStartPage&&pageIndex<state.appendixAfterRefPage;
+        const layout=(startsInReferences&&!probe.paragraphs[0]?.isReferenceSection&&!probe.hasAppendixHeading)
+          ?buildPdfLayout(spans,{pageIndex,startsInReferences})
+          :probe;
         const source=sourceForReader(reader,pageIndex);
         const {matches,overlaps}=matchPdfLayout(layout,matcher,{skipReferences:cfg.skipReferences});
         const pageMarks=[];
@@ -393,7 +418,7 @@ export function createReaderController({
         let layer=pageEl.querySelector('.cr-pdf-marks[data-cr-owned="1"]');
         if(!pageMarks.length){
           layer?.remove();
-          state.pages.set(pageEl,{pageIndex,layout,marks:[],pageRect});
+          state.pages.set(pageEl,{pageIndex,layout,nodeById,marks:[],pageRect});
           continue;
         }
         if(!layer){
@@ -415,7 +440,7 @@ export function createReaderController({
           const oRects=rectsForSlices(viewDoc,nodeById,pageRect,overlap.slices);
           for(const r of oRects)layer.appendChild(createMarkBox(viewDoc,r,'overlap',dark));
         }
-        state.pages.set(pageEl,{pageIndex,layout,marks:pageMarks,pageRect});
+        state.pages.set(pageEl,{pageIndex,layout,nodeById,marks:pageMarks,pageRect});
       }
 
       if(state.pageTasks.length){
@@ -757,7 +782,10 @@ export function createReaderController({
         let pageData=pageEl&&state.pages.get(pageEl);
         if(pageEl&&!pageData){
           const extracted=extractPdfPageSpans(win.document,pageEl);
-          if(extracted?.spans.length)pageData={layout:buildPdfLayout(extracted.spans,{pageIndex}),pageRect:extracted.pageRect};
+          if(extracted?.spans.length){
+            const startsInReferences=pageIndex>state.refStartPage&&pageIndex<state.appendixAfterRefPage;
+            pageData={layout:buildPdfLayout(extracted.spans,{pageIndex,startsInReferences}),nodeById:extracted.nodeById,pageRect:extracted.pageRect};
+          }
         }
         if(pageData?.layout){
           const selRects=[];
@@ -771,7 +799,10 @@ export function createReaderController({
               selRects.push({left:Math.min(x1,x2),top:Math.min(y1,y2),right:Math.max(x1,x2),bottom:Math.max(y1,y2)});
             }
           }
-          const req=requestForPdfSelection(pageData.layout,text,selRects,source,forcedKind);
+          const sliceMeasurer=pageData.nodeById&&pageData.pageRect
+            ?slices=>rectsForSlices(win.document,pageData.nodeById,pageData.pageRect,slices)
+            :null;
+          const req=requestForPdfSelection(pageData.layout,text,selRects,source,forcedKind,{rectsForSlices:sliceMeasurer});
           if(req)return req;
         }
       }
