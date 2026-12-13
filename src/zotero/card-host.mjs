@@ -10,7 +10,7 @@ const UNCACHEABLE=new Set(['queued','preparing','running','confirm']);
 // expand smoothly, and never be clipped by PDF page containers.
 export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardUrl}){
   let host=null,frame=null,glass=null,win=null,nonce='',pinned=false,hovering=false;
-  let anchorRect=null,frameExpanded=false,geometryLocked=false,pendingGeometry=null;
+  let anchorRect=null,frameExpanded=false,frameWidth=430,frameHeight=240,geometryLocked=false,pendingGeometry=null;
   let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,cardMaxHeight=720;
   let closeTimer=null,cacheRevision=0,initCard=null,lastWinW=0,lastWinH=0,frameBridge=null;
   const cardCache=new Map();
@@ -65,13 +65,22 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     let y=anchorRect.bottom+8;
     let maxHeight=Math.min(820,vh-28);
     const above=anchorRect.top-20,below=vh-y-12,moreAbove=above>below,room=Math.max(above,below);
-    if(activeMarks.length&&room>=120){
+    const anchorOnScreen=anchorRect.left>=0&&anchorRect.right<=vw&&anchorRect.top>=0&&anchorRect.bottom<=vh;
+    const rightRoom=anchorOnScreen?vw-(anchorRect.right+2)-12:0,leftRoom=anchorOnScreen?anchorRect.left-2-12:0;
+    if(activeMarks.length<=1&&room<360&&h>room+24&&(rightRoom>=w||leftRoom>=w)){
+      maxHeight=Math.min(820,vh-28);
+      h=Math.min(h,maxHeight);
+      x=Math.max(12,Math.min(rightRoom>=w?anchorRect.right+2:anchorRect.left-w-2,vw-w-12));
+      y=Math.max(12,Math.min(anchorRect.top-24,vh-h-12));
+    }else if(activeMarks.length&&room>=120){
       maxHeight=Math.min(maxHeight,room);
       h=Math.min(h,maxHeight);
       if(moreAbove)y=Math.max(12,anchorRect.top-h-8);
     }else if(y+h>vh-12||anchorRect.bottom>vh/2&&anchorRect.top>=h+20){
       y=Math.max(12,anchorRect.top-h-8);
     }
+    x=Math.max(12,Math.min(x,vw-w-12));
+    y=Math.max(12,Math.min(y,vh-h-12));
     if(cardMaxHeight!==maxHeight){
       cardMaxHeight=maxHeight;
       postToCard({type:'cr-viewport',nonce,maxHeight});
@@ -116,7 +125,9 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     }
     if(message.type==='cr-size'){
       frameExpanded=!!message.expanded;
-      position(Math.max(88,Math.min(820,Number(message.height)||240)),frameExpanded?478:430);
+      frameWidth=Number(message.width)||(frameExpanded?478:430);
+      frameHeight=Math.max(84,Math.min(820,Number(message.height)||240));
+      position(frameHeight,frameWidth);
     }
     if(message.type==='cr-pointer'){
       if(message.inside===true)trackPointer(true);
@@ -146,7 +157,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     if(w===lastWinW&&h===lastWinH)return;
     lastWinW=w;lastWinH=h;
     if(!pinned){close();return;}
-    position(host.clientHeight||240,frameExpanded?478:430);
+    position(frameHeight||host.clientHeight||240,frameWidth||(frameExpanded?478:430));
   }
 
   function detachWindowListeners(){
@@ -166,7 +177,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     geometryLocked=false;pendingGeometry=null;
     try{host?.remove();}catch{}
     host=null;frame=null;glass=null;nonce='';initCard=null;
-    pinned=false;hovering=false;frameExpanded=false;
+    pinned=false;hovering=false;frameExpanded=false;frameWidth=430;frameHeight=240;
     activeMarks=[];activeLayers=[];activeLayerIndex=0;
   }
 
@@ -185,8 +196,8 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     const dark=isDark();
     const openNonce=nonce=crypto.randomUUID();
     const revision=++layerRevision;
-    let prefetched=cachedLayer(primary)?.result,initSent=false;
-    if(primary.key&&prefetched===undefined){
+    let prefetched=payload.autoSubmit?undefined:cachedLayer(primary)?.result,initSent=false;
+    if(primary.key&&!payload.autoSubmit&&prefetched===undefined){
       void prefetchLayer(primary,result=>{
         if(nonce!==openNonce||activeLayerIndex!==0||layerRevision!==revision)return;
         prefetched=result;
@@ -248,8 +259,10 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
 
     host.appendChild(openedFrame);
     doc.documentElement.appendChild(host);
+    const compactStart=payload.mode==='selection'&&!payload.autoSubmit;
+    frameWidth=compactStart?368:430;frameHeight=compactStart?112:220;
     openedFrame.setAttribute('src',`${getCardUrl()}?theme=${dark?'dark':'light'}#${openNonce}`);
-    position(payload.mode==='selection'?128:220);
+    position(frameHeight,frameWidth);
   }
 
   function updateTheme(){

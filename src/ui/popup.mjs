@@ -51,7 +51,9 @@ function updateMetrics(){
   const count=$('#page-count');if(!count)return;
   count.textContent=`本页已识别 ${page.count||0} 处`;
   const pending=$('#page-pending');
-  pending.hidden=!(page.pendingCount>0);pending.textContent=`进行中 ${page.pendingCount||0}`;
+  pending.hidden=!(page.pendingCount>0);
+  if(page.pendingCount>0)pending.innerHTML=`<span class="status-dot is-pending" aria-hidden="true"></span>进行中 ${page.pendingCount}`;
+  else pending.textContent='';
   const button=$('#toggle-marks'),pressed=String(!page.marks);
   if(button.getAttribute('aria-pressed')!==pressed){
     button.setAttribute('aria-pressed',pressed);button.innerHTML=icon(page.marks?'eye-off':'eye')+markAction();

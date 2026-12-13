@@ -21,7 +21,7 @@ const candidates=candidateCollection({
   reportError:message=>{state.actionError=message;announce(message);},
 });
 const parentMessage=(type,payload={})=>postToCardHost({type,nonce,...payload});
-let init,busy=false,lastHeight=0,lastExpanded=false,readRevision=0,lastMarkup='',renderedLayer,readingPinned=false;
+let init,busy=false,lastHeight=0,lastWidth=0,lastExpanded=false,desiredWidth=430,readRevision=0,lastMarkup='',renderedLayer,readingPinned=false;
 let prefetchPending=false,fallbackTimer,refreshTimer,trackedTaskId='',historicalBackfill=false;
 function pinReading(){readingPinned=true;parentMessage('cr-pin');}
 
@@ -49,11 +49,20 @@ root.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)&&ev
 document.addEventListener('keyup',event=>{if(['Enter',' '].includes(event.key))finishInteraction();},{capture:true});
 window.addEventListener('blur',finishInteraction);
 
-new ResizeObserver(()=>{
-  const height=Math.ceil(document.body.getBoundingClientRect().height);
-  if(Math.abs(height-lastHeight)<1&&lastExpanded===state.expanded)return;
-  lastHeight=height;lastExpanded=state.expanded;parentMessage('cr-size',{height,expanded:state.expanded});
-}).observe(document.body);
+function naturalHeight(){
+  const bodyH=Math.ceil(document.body.getBoundingClientRect().height);
+  const content=root.querySelector('.card-content');
+  if(!content)return bodyH;
+  const overflow=Math.max(0,Math.ceil(content.scrollHeight-content.clientHeight));
+  return Math.min(820,bodyH+overflow);
+}
+function reportSize(){
+  const height=naturalHeight();
+  if(Math.abs(height-lastHeight)<1&&lastExpanded===state.expanded&&lastWidth===desiredWidth)return;
+  lastHeight=height;lastExpanded=state.expanded;lastWidth=desiredWidth;
+  parentMessage('cr-size',{height,expanded:state.expanded,width:desiredWidth});
+}
+new ResizeObserver(reportSize).observe(document.body);
 document.addEventListener('keydown',event=>{
   if(event.key==='Escape'){parentMessage('cr-close');return;}
   if(event.key==='Enter'&&init?.mode==='selection'&&!event.target.closest('button,a,summary,input,textarea')){
@@ -85,7 +94,7 @@ function loadLayer(prefetched,focusId){
   fallbackTimer=setTimeout(()=>void refreshCard(),180);
 }
 onCardHostMessage(nonce,message=>{
-  if(message.type==='cr-viewport'&&init){viewport(message.maxHeight);return;}
+  if(message.type==='cr-viewport'&&init){viewport(message.maxHeight);lastHeight=0;requestAnimationFrame(reportSize);return;}
   if(message.type==='cr-data'&&prefetchPending){
     if(message.layerIndex!==undefined&&message.layerIndex!==init?.activeLayer)return;
     stopPrefetch();readRevision++;
@@ -104,6 +113,11 @@ onCardHostMessage(nonce,message=>{
   if(message.type!=='cr-init'||init)return;
   init=message.payload;viewport(init.maxHeight);
   if(init.mode==='notice'){state.checking=false;render();return;}
+  if(init.autoSubmit&&init.mode==='selection'&&init.request){
+    state.checking=false;
+    void submit(init.request);
+    return;
+  }
   loadLayer(init.prefetched);
 });
 parentMessage('cr-ready');
@@ -124,15 +138,12 @@ function sentenceChoice(r){
 }
 function selectionCard(r,known=false){
   const passage=r.kind==='passage',canExpand=!!sentenceChoice(r);
-  const hint=init.completedWord?'已补全选区里截断的词。'
-    :passage?'按所选范围解析，值得留下的表达可单独收录。'
-    :known?'这个表达已收录，可以补上这处的意思。'
-    :canExpand?'查词会收录这个表达，解析整句则保存句意。':'解释并收录这个表达，在原文中标出。';
-  return header(selectionLabel(r))+`<div class="card-content selection-content">${preview(r.selected)}</div>
+  const note=init.completedWord?'已补全选区里截断的词。':known?'已收录，可补充此处的语境含义。':'';
+  return `<div class="selection-bar-head"><span class="card-logo" aria-hidden="true">${bookIcon}</span><span class="card-label sr-only">${e(selectionLabel(r))}</span><div class="card-content selection-content">${preview(r.selected)}</div><button type="button" class="icon-button selection-close" id="close" aria-label="关闭">${closeIcon}</button></div>
   <footer class="selection-footer">
     <div class="action-row"><button type="button" class="button primary" id="run">${passage?'解析所选句段':known?'解释此处':'查词并收录'}</button>
     ${canExpand?`<button type="button" class="button secondary" id="sentence">${icon('corner-down-right')}${passage?'扩至所在整句':'解析所在整句'}</button>`:''}</div>
-    <p class="selection-hint">${hint}</p>
+    ${note?`<p class="selection-hint">${note}</p>`:''}
   </footer>`;
 }
 function expandToSentence(){
@@ -145,8 +156,8 @@ function bind(){
   click('#close',()=>parentMessage('cr-close'));
   click('#run',()=>submit(init.request));
   click('#sentence',expandToSentence);
-  click('#expand',()=>{state.expanded=true;pinReading();render({focusId:'entry-tab-usage'});});
-  click('#collapse',()=>{state.expanded=false;render({focusId:'expand'});});
+  click('#expand',event=>{state.expanded=true;pinReading();render(event.detail===0?{focusId:'entry-tab-usage'}:{});});
+  click('#collapse',event=>{state.expanded=false;render(event.detail===0?{focusId:'expand'}:{});});
   click('#settings',()=>rpc('CR_OPEN_SETTINGS').catch(showActionError));
   click('#library',()=>rpc('CR_OPEN_LIBRARY',{id:state.data?.entry?.id}).catch(showActionError));
   click('#regenerate',()=>regenerate(false));
@@ -209,14 +220,19 @@ function passageCard(s){
     <p class="micro-copy card-footnote"><span class="status-dot" aria-hidden="true"></span>句段已保存，只收录你选择的表达。</p>
   </div>`;
 }
+function skeletonHtml(){
+  return '<div class="skeleton-lines" aria-hidden="true"><span class="skeleton-line"></span><span class="skeleton-line is-short"></span></div>';
+}
 function taskCard(task,entry){
   const live=liveStates.has(task.state);
+  const ahead=task.state==='queued'&&task.ahead?`前面还有 ${task.ahead} 项，`:'';
   return header('生成任务')+`<div class="card-content task-receipt" data-task-id="${e(task.id)}">${entry?termHeading(entry):preview(task.selected)}
     <p class="task-state ${live?'':'needs-attention'}" role="status"><span class="status-dot ${live?'is-pending':''}" aria-hidden="true"></span>${e(taskLabel(task))}</p>
-    ${task.error?`<p class="explanation">${e(task.error)}</p>`:`<p class="explanation">${task.state==='queued'&&task.ahead?`前面还有 ${task.ahead} 项。`:''}${live?'可以继续读，完成后自动收录。':'已有的解释会保留。'}</p>`}
+    ${live?skeletonHtml():''}
+    ${task.error?`<p class="task-error" role="alert">${e(task.error)}</p>`:`<p class="micro-copy task-hint">${ahead}${live?'关闭浮层仍会继续，完成后自动收录。':'已有的解释会保留。'}</p>`}
     ${entry?baseMeaning(entry):''}
     <div class="action-row"><button type="button" class="text-button" id="tasks">查看任务</button>${taskActions(task)}</div>
-    ${live?'<p class="micro-copy">关闭浮层或文章，任务仍会继续。</p>':''}${actionError()}
+    ${actionError()}
   </div>`;
 }
 function boundaryCard(data){
@@ -225,7 +241,7 @@ function boundaryCard(data){
     <p class="boundary-status" role="status">${icon('help')}待确认，尚未收录</p>
     <div class="selection-caption">所选 ${e(data.request.selected)}</div><h1 class="term-title${word.length>18?' is-long':''}" lang="en">${e(word)}</h1>
     <p class="context-meaning">${e(data.result.meaning)}</p><p class="explanation">橙色双线是原选区，虚线是建议补全的范围。请选择要收录的边界。</p>
-    <div class="action-row"><button type="button" class="button primary" data-commit="full">收录完整表达</button><button type="button" class="text-button" data-commit="original">保留原选区</button><button type="button" class="text-button" data-task-cancel="${e(data.pendingId)}">取消</button></div>
+    <div class="action-row"><button type="button" class="button primary" data-commit="full">收录完整表达</button><button type="button" class="button secondary" data-commit="original">保留原选区</button><button type="button" class="text-button" data-task-cancel="${e(data.pendingId)}">取消</button></div>
     ${actionError()}
   </div>`;
 }
@@ -235,24 +251,25 @@ function render({preserveScroll=false,focusId}={}){
   if(interactionActive){pendingRender={preserveScroll,focusId:focusId||pendingRender?.focusId};return;}
   const {data,task}=state,entry=data?.entry||init.entry;
   const passage=state.request?.kind==='passage'||init.mode==='passage';
-  let html;
+  let html,isSelection=false;
   if(init.mode==='notice')html=header()+`<div class="card-content notice-content"><p>${e(init.message)}</p></div>`;
   else if(state.loading||state.checking&&!entry){
     const r=state.request||init.request;
-    html=header(init.mode==='selection'?selectionLabel(r):undefined)+`<div class="card-content">${entry?termHeading(entry):preview(r.selected)}<p class="loading-text" role="status">${state.loading?'正在提交…':'正在查找已存解释…'}</p></div>`;
+    html=header(init.mode==='selection'?selectionLabel(r):undefined)+`<div class="card-content">${entry?termHeading(entry):preview(r.selected)}<p class="loading-text" role="status"><span class="status-dot is-pending" aria-hidden="true"></span>${state.loading?'正在提交生成…':'正在查找已存解释…'}</p>${state.loading?skeletonHtml():''}</div>`;
   }else if(state.submitError){
     html=header()+`<div class="card-content"><h1 class="compact-title">解释没有完成</h1><p class="error" role="alert">${e(state.submitError)}</p><div class="action-row"><button type="button" class="button primary" id="retry">重试</button><button type="button" class="text-button" id="settings">连接设置</button></div></div>`;
   }else if(task&&task.state!=='done'&&task.state!=='confirm')html=taskCard(task,entry);
   else if(data?.kind==='boundary')html=boundaryCard(data);
   else if(data?.kind==='passage')html=passageCard(data.snippet);
-  else if(init.mode==='selection'&&data?.entry&&!data.current&&!task)html=selectionCard(init.request,true);
+  else if(init.mode==='selection'&&data?.entry&&!data.current&&!task){isSelection=true;html=selectionCard(init.request,true);}
   else if(data?.entry||entry&&init.mode==='known'&&(state.checking||state.readError))html=knownCard(entry,data?.current,data?.contexts||[]);
   else if(state.readError)html=header()+`<div class="card-content">${readRetry()}</div>`;
   else if(passage||init.mode==='known')html=header()+`<div class="card-content notice-content"><p>${passage?'这条句段解释已不存在。':'这个表达已不在知识库。'}</p></div>`;
-  else html=selectionCard(init.request);
+  else{isSelection=true;html=selectionCard(init.request);}
 
-  root.className='reading-card'+(state.expanded?' is-expanded':'');
-  if(html===lastMarkup)return;
+  desiredWidth=state.expanded?478:(isSelection&&(init.request?.selected?.length||0)<=44?368:430);
+  root.className='reading-card'+(state.expanded?' is-expanded':'')+(isSelection?' is-selection':'');
+  if(html===lastMarkup){reportSize();return;}
   const focus=focusId||(preserveScroll?document.activeElement?.id:'');
   const scroll=preserveScroll?root.querySelector('.card-content')?.scrollTop||0:0;
   if(renderedLayer===init.activeLayer)rememberDisclosures(root,disclosures);
@@ -263,6 +280,7 @@ function render({preserveScroll=false,focusId}={}){
   bind();
   if(preserveScroll)root.querySelector('.card-content')?.scrollTo(0,scroll);
   if(focus)root.querySelector('#'+CSS.escape(focus))?.focus({preventScroll:true});
+  reportSize();
 }
 
 function applyRead(result,{preserveScroll=true,focusId}={}){

@@ -24,7 +24,7 @@ const taskDate=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',ho
 
 let [snapshot,tasks]=await Promise.all([rpc('CR_SNAPSHOT'),rpc('CR_TASK_LIST'),appearanceReady]);
 let view=params.get('view')==='tasks'?'tasks':'entries',selected=params.get(view==='tasks'?'task':'entry')||'';
-let detailOpen=!!selected,query='',tab='usage',sort='recent',entryFilter='all',taskFilter='all';
+let detailOpen=!!selected,userClosedDetail=false,query='',tab='usage',sort='recent',entryFilter='all',taskFilter='all';
 let detailRevision=0,refreshRevision=0;
 
 $('#app').innerHTML=`<header class="app-header">${brand()}<nav aria-label="知识库工具">
@@ -44,7 +44,7 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav aria-label="知�
         <select id="sort" aria-label="表达排序"><option value="recent">最近更新</option><option value="contexts">语境最多</option><option value="alphabetical">按字母</option></select>
       </label>
     </div>
-    <label class="search-box"><span class="sr-only">搜索知识库</span><input id="search" type="search" placeholder="查找表达、含义、拆解或原句" aria-keyshortcuts="/" autocomplete="off">${icon('search')}<kbd aria-hidden="true">/</kbd></label>
+    <label class="search-box"><span class="sr-only">搜索知识库</span><input id="search" type="search" placeholder="查找表达、含义、拆解或原句" aria-keyshortcuts="/" autocomplete="off">${icon('search')}<kbd aria-hidden="true">/</kbd><button type="button" class="icon-button search-clear" id="search-clear" aria-label="清空搜索" hidden>${closeIcon}</button></label>
     <div class="collection-filters entry-filters" role="group" aria-label="筛选表达">${filterControls(entryFilters,'data-entry-filter')}</div>
     <div class="collection-filters task-filters" role="group" aria-label="筛选任务" hidden>${filterControls(taskFilters,'data-filter')}</div>
   </header>
@@ -57,7 +57,7 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav aria-label="知�
   <div class="action-row"><button class="button secondary" value="cancel" autofocus>取消</button><button class="button primary" id="confirm-action" value="confirm">确认</button></div>
 </form></dialog>`;
 
-const layout=$('.library-layout'),list=$('#list'),search=$('#search'),panel=$('#reader-detail'),dialog=$('#confirm-dialog');
+const layout=$('.library-layout'),list=$('#list'),search=$('#search'),searchClear=$('#search-clear'),panel=$('#reader-detail'),dialog=$('#confirm-dialog');
 const rowSelector='[data-entry],[data-task]',rowId=row=>row.dataset.entry||row.dataset.task;
 let listMarkup='',detailMarkup='',detailKey='',detailOwner='';
 const disclosures=new Map();
@@ -110,14 +110,17 @@ function renderCollection(){
     return `<div class="collection-empty"><span class="empty-mark" aria-hidden="true">${icon(entries?'book':'passage')}</span><h3>${title}</h3><p>${hint}</p>${!filtered?'<a class="text-link" href="options.html">模型连接设置</a>':''}</div>`;
   }
   return visible.map(({item,match})=>{
-    if(!entries)return `<button type="button" class="entry-row snippet-row" data-entry="${e(item.id)}">
+    if(!entries){
+      const src=sourceLabel(item.source);
+      return `<button type="button" class="entry-row snippet-row" data-entry="${e(item.id)}">
       <p class="snippet-summary">${e(item.meaning)}</p><p lang="en">${e(item.text.slice(0,160))}${item.text.length>160?'…':''}</p>
-      ${searchMatch(match)}<span class="row-meta">${e(sourceLabel(item.source))}</span></button>`;
-    const source=sources.get(item.id)?.source,ipa=item.ipaUS||item.ipaUK||item.ipa;
+      ${searchMatch(match)}<span class="row-meta" title="${e(src)}">${e(src)}</span></button>`;
+    }
+    const source=sources.get(item.id)?.source,src=source?sourceLabel(source):'',ipa=item.ipaUS||item.ipaUK||item.ipa;
     return `<button type="button" class="entry-row" data-entry="${e(item.id)}">
       <div class="row-word"><span lang="en">${e(item.canonical)}</span>${ipa?`<span class="row-ipa">${e(ipa)}</span>`:''}${item.paused?'<span class="subtle-badge paused-badge">暂停标记</span>':''}</div>
       <p>${e(item.baseMeanings.join('；'))}</p>${searchMatch(match)}
-      <div class="row-meta"><span>${item.contextCount} 条语境</span>${source?`<span>${e(sourceLabel(source))}</span>`:''}</div>
+      <div class="row-meta"><span>${item.contextCount} 条语境</span>${src?`<span class="row-source" title="${e(src)}">${e(src)}</span>`:''}</div>
     </button>`;
   }).join('');
 }
@@ -126,7 +129,7 @@ function renderTasks(){
   const items=tasks.filter(t=>(taskFilter==='all'||taskGroup(t)===taskFilter)&&keyOf([t.selected,t.source?.title,sourceLabel(t.source),t.original,taskLabel(t)].join(' ')).includes(needle));
   return `<p class="task-summary">${e(taskSummary(tasks).text)}</p>`+(items.length?items.map(t=>`<button type="button" class="entry-row task-row" data-task="${e(t.id)}">
     <div class="task-row-status ${taskGroup(t)==='attention'?'needs-attention':''}"><span class="status-dot ${taskGroup(t)==='active'?'is-pending':''}" aria-hidden="true"></span>${e(taskLabel(t))}</div>
-    <div class="row-word"><span lang="en">${e(t.selected)}</span></div><div class="row-meta"><span>${e(sourceLabel(t.source))}</span><time>${e(taskDate.format(t.createdAt))}</time></div></button>`).join('')
+    <div class="row-word"><span lang="en">${e(t.selected)}</span></div><div class="row-meta"><span class="row-source" style="text-align:left" title="${e(sourceLabel(t.source))}">${e(sourceLabel(t.source))}</span><time>${e(taskDate.format(t.createdAt))}</time></div></button>`).join('')
     :`<div class="collection-empty"><h3>${needle?'没有找到匹配任务。':taskFilter==='active'?'没有正在生成的解释。':taskFilter==='attention'?'暂时没有需要处理的任务。':'还没有生成任务'}</h3><p>在文章中划选词句后提交解释。</p></div>`)
     +'<p class="task-retention">完成和取消记录保留 7 天；知识库不随记录清理。</p>';
 }
@@ -163,6 +166,11 @@ function renderList(){
   if(markup!==listMarkup){
     listMarkup=markup;list.innerHTML=markup;
     if(focused)[...list.querySelectorAll(rowSelector)].find(row=>rowId(row)===rowId(focused))?.focus({preventScroll:true});
+  }
+  searchClear.hidden=!query;
+  if(!narrow.matches&&!selected&&!userClosedDetail){
+    const first=list.querySelector(rowSelector);
+    if(first){selected=rowId(first);detailOpen=true;}
   }
   syncRows();
 }
@@ -301,11 +309,12 @@ async function renderDetail(){
 function clearDetailStatus(){detailStatus='';detailError=false;}
 function closeDetail(){
   const restore=syncRows();
-  selected='';detailOpen=false;clearDetailStatus();syncRows();void renderDetail();
+  selected='';detailOpen=false;userClosedDetail=true;clearDetailStatus();syncRows();void renderDetail();
   if(restore)restore.focus({preventScroll:true});else search.focus({preventScroll:true});
 }
 function selectRow(row,{reveal=false}={}){
   const id=rowId(row);
+  userClosedDetail=false;
   if(selected!==id){selected=id;tab='usage';clearDetailStatus();}
   detailOpen=reveal||!narrow.matches;
   syncRows();
@@ -314,7 +323,7 @@ function selectRow(row,{reveal=false}={}){
   });
 }
 function switchView(next,id=''){
-  view=next;selected=id;detailOpen=!!id;tab='usage';query='';search.value='';clearDetailStatus();
+  view=next;selected=id;detailOpen=!!id;userClosedDetail=false;tab='usage';query='';search.value='';clearDetailStatus();
   if(id){if(next==='tasks')taskFilter='all';else if(next==='entries')entryFilter='all';}
   $('.library-main').scrollTop=0;renderList();void renderDetail();
 }
@@ -418,6 +427,9 @@ list.addEventListener('keydown',event=>{
 search.addEventListener('keydown',event=>{if(event.key==='ArrowDown')navigateRows(event,null);});
 search.addEventListener('input',()=>{
   query=search.value;$('.library-main').scrollTop=0;renderList();
+});
+searchClear.addEventListener('click',()=>{
+  query='';search.value='';$('.library-main').scrollTop=0;renderList();search.focus({preventScroll:true});
 });
 document.addEventListener('keydown',event=>{
   if(dialog.open)return;

@@ -84,6 +84,19 @@ const llmServer=http.createServer(async(req,res)=>{
         {english:'The skill was honed tacitly over years.',chinese:'这项技能是在多年里隐性磨练出来的。'},
       ],
     };
+  }else if(selected.toLowerCase()==='honed'){
+    payload={
+      kind:'term',
+      expression:{
+        canonical:'hone',surface:'honed',kind:'word',
+        ipaUK:'/həʊn/',ipaUS:'/hoʊn/',partOfSpeech:'动词',
+        components:[],
+        baseMeanings:['磨炼','精进'],meaning:'通过持续练习来磨炼提升',note:'常用于 hone a skill。',
+      },
+      meaning:'排查问题的能力可以脱离具体领域单独磨炼。',
+      explanation:'be honed 表示经过长期练习使能力更加敏锐娴熟。',
+      uncertainty:'',candidates:[],
+    };
   }else if(selected.toLowerCase().includes('designed to')){
     payload={
       kind:'term',
@@ -487,6 +500,89 @@ try{
   assert.ok(afterSyncMarks.pdfMarks>pdfResult.stats.pdfMarks,'Newly synced Chrome word must highlight immediately in open Zotero PDF');
   pass('bidirectional Chrome <-> Zotero shared vocabulary sync merges both directions and highlights synced word in open PDF');
 
+  // 5b. Dogfood REAL Zotero selection popup UI + ONE-CLICK generation (zero second click!)
+  const popupInspect=await m.evalAsync(`
+    const [done]=arguments;
+    (async()=>{
+      try{
+        const reader=Zotero.Reader._readers.at(-1);
+        const outerWin=reader._iframeWindow;
+        const outerDoc=outerWin.document;
+        const internal=reader._internalReader;
+        const view=internal._primaryView;
+        const popupPayload=Components.utils.cloneInto({
+          annotation:{text:'honed',position:{pageIndex:0,rects:[]}},
+          rect:[240,210,310,232],
+          anchorPoint:[275,232],
+        },outerWin);
+        if(view?._onSetSelectionPopup)view._onSetSelectionPopup(popupPayload);
+        else internal._updateState(Components.utils.cloneInto({primaryViewSelectionPopup:popupPayload},outerWin));
+        let box=null;
+        for(let i=0;i<30;i++){
+          box=outerDoc.querySelector('.selection-popup .cr-selection-actions');
+          if(box)break;
+          await Zotero.Promise.delay(80);
+        }
+        if(!box){done({ok:false,error:'Selection popup custom actions did not render'});return;}
+        await Zotero.Promise.delay(150);
+        const popupEl=box.closest('.selection-popup');
+        const buttons=[...box.querySelectorAll('button')];
+        const popupRect=popupEl.getBoundingClientRect().toJSON();
+        const btnMetrics=buttons.map(b=>({
+          text:b.textContent,
+          action:b.dataset.crAction,
+          rect:b.getBoundingClientRect().toJSON(),
+        }));
+        const containerBorderTop=reader._iframeWindow.getComputedStyle(box).borderTopWidth;
+        done({ok:true,popupRect,btnMetrics,containerBorderTop});
+      }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
+    })();
+  `,[]);
+  assert.equal(popupInspect.ok,true,popupInspect.error);
+  assert.equal(popupInspect.btnMetrics.length,2,'Selection popup must render both primary and secondary buttons');
+  assert.equal(popupInspect.btnMetrics[0].text,'查词');
+  assert.equal(popupInspect.btnMetrics[1].text,'析整句');
+  assert.ok(popupInspect.btnMetrics.every(b=>b.rect.height<=32&&b.rect.width>=44),'Buttons must stay crisp single-line pills: '+JSON.stringify(popupInspect.btnMetrics));
+  assert.ok(Math.abs(popupInspect.btnMetrics[0].rect.top-popupInspect.btnMetrics[1].rect.top)<2,'Buttons must align on one single row');
+  assert.ok(popupInspect.btnMetrics[1].rect.right<=popupInspect.popupRect.right+1,'Buttons must stay cleanly inside Zotero 182px popup width');
+  assert.equal(popupInspect.containerBorderTop,'0px','No duplicate double border inside Zotero custom-sections');
+
+  // Capture screenshot of the REAL Zotero selection popup!
+  await m.screenshot(join(out,'zotero-selection-popup.png'));
+  report.screenshots.push('zotero-selection-popup.png');
+
+  // Click primary '查词' button -> MUST dismiss Zotero popup AND immediately generate in ONE click!
+  const oneClickRes=await m.evalAsync(`
+    const [done]=arguments;
+    (async()=>{
+      try{
+        const reader=Zotero.Reader._readers.at(-1);
+        const outerDoc=reader._iframeWindow.document;
+        const primaryBtn=outerDoc.querySelector('.selection-popup .cr-sel-btn.is-primary');
+        primaryBtn.click();
+        await Zotero.Promise.delay(120);
+        const popupDismissed=!outerDoc.querySelector('.selection-popup');
+        let sawSelectionConfirm=false,renderedTitle='',renderedMeaning='';
+        for(let i=0;i<60;i++){
+          const frame=Zotero.ContextReader.cardHost.frameElement;
+          const doc=frame?.contentDocument;
+          if(doc?.querySelector('.selection-footer #run'))sawSelectionConfirm=true;
+          renderedTitle=doc?.querySelector('.term-title')?.textContent||'';
+          renderedMeaning=doc?.querySelector('.context-meaning')?.textContent||'';
+          if(renderedTitle==='hone'&&renderedMeaning)break;
+          await Zotero.Promise.delay(100);
+        }
+        Zotero.ContextReader.cardHost.close();
+        done({ok:true,popupDismissed,sawSelectionConfirm,renderedTitle,renderedMeaning});
+      }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
+    })();
+  `,[]);
+  assert.equal(oneClickRes.ok,true,oneClickRes.error);
+  assert.equal(oneClickRes.popupDismissed,true,'Clicking Zotero selection action must immediately dismiss Zotero native popup');
+  assert.equal(oneClickRes.sawSelectionConfirm,false,'Clicking Zotero selection action must NOT show a second confirmation click');
+  assert.equal(oneClickRes.renderedTitle,'hone');
+  pass('Zotero selection popup renders crisp 1-row buttons with zero double divider and generates in ONE click');
+
   // 6. Open native Zotero Library Tab & Settings Tab + test Zotero deep-link jump
   const tabsRes=await m.evalAsync(`
     const [attKey,done]=arguments;
@@ -495,33 +591,39 @@ try{
         await Zotero.ContextReader.openLibrary();
         await Zotero.Promise.delay(900);
         const libTab=Zotero.getMainWindow().document.querySelector('#cr-tab-library iframe');
-        let libRows=0,railText='';
+        let libRows=0,railText='',hasAutoDetail=false;
         for(let i=0;i<30;i++){
           libRows=libTab?.contentDocument?.querySelectorAll('.entry-row')?.length||0;
           railText=libTab?.contentDocument?.querySelector('.cloud-rail')?.textContent||'';
-          if(libRows>=4&&railText.includes('本机联动已就绪'))break;
+          hasAutoDetail=!!libTab?.contentDocument?.querySelector('#reader-detail .term-title');
+          if(libRows>=5&&railText.includes('本机联动已就绪')&&hasAutoDetail)break;
           await Zotero.Promise.delay(100);
         }
         await Zotero.ContextReader.openSettings();
         await Zotero.Promise.delay(900);
         const optTab=Zotero.getMainWindow().document.querySelector('#cr-tab-settings iframe');
-        let hasZoteroReading=false,hasPairToken=false;
+        let hasZoteroReading=false,hasZoteroNavLink=false,hasPairToken=false,hasSummaryStatus=false;
         for(let i=0;i<30;i++){
           hasZoteroReading=!!optTab?.contentDocument?.querySelector('#zotero-reading');
+          hasZoteroNavLink=!!optTab?.contentDocument?.querySelector('.settings-nav a[href="#zotero-reading"]');
           hasPairToken=!!optTab?.contentDocument?.querySelector('#zotero-pair-token')?.textContent;
-          if(hasZoteroReading&&hasPairToken)break;
+          hasSummaryStatus=!!optTab?.contentDocument?.querySelector('.summary-status')?.textContent?.includes('已就绪');
+          if(hasZoteroReading&&hasZoteroNavLink&&hasPairToken&&hasSummaryStatus)break;
           await Zotero.Promise.delay(100);
         }
-        done({ok:true,libRows,railText,hasZoteroReading,hasPairToken});
+        done({ok:true,libRows,railText,hasAutoDetail,hasZoteroReading,hasZoteroNavLink,hasPairToken,hasSummaryStatus});
       }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
     })();
   `,[pdfResult.attKey]);
   assert.equal(tabsRes.ok,true,tabsRes.error);
-  assert.equal(tabsRes.libRows,4);
+  assert.equal(tabsRes.libRows,5);
+  assert.equal(tabsRes.hasAutoDetail,true,'Zotero Library tab should auto-select the first entry on wide desktop');
   assert.ok(tabsRes.railText.includes('本机联动已就绪'),`Expected calm local-sync rail status, got: ${tabsRes.railText}`);
   assert.ok(!tabsRes.railText.includes('应用配置缺失'),'Zotero sidebar should not show scary missing-config warning');
   assert.equal(tabsRes.hasZoteroReading,true);
+  assert.equal(tabsRes.hasZoteroNavLink,true,'Zotero Settings sidebar must include 论文阅读 navigation link');
   assert.equal(tabsRes.hasPairToken,true);
+  assert.equal(tabsRes.hasSummaryStatus,true,'Local sync summary must surface live ready status');
 
   // Screenshot Settings tab (scrolled to cloud/Zotero section) before jumping back to PDF
   await m.evalAsync(`const [done]=arguments;(async()=>{const f=Zotero.getMainWindow().document.querySelector('#cr-tab-settings iframe');f?.contentDocument?.querySelector('#zotero-reading')?.scrollIntoView({block:'start'});await Zotero.Promise.delay(250);done(true);})();`,[]);

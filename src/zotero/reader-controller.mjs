@@ -167,7 +167,191 @@ export function createReaderController({
   let entries=[],matcher=()=>[],destroyed=false,pollTimer=null;
   const attachedViews=new Map(); // viewWin -> controller state
   const toolbarButtons=new Set();
+  const readerStyles=new Set();
   const readerListeners=[];
+
+  const SVG_NS='http://www.w3.org/2000/svg';
+  function createBookSvg(doc){
+    const svg=doc.createElementNS(SVG_NS,'svg');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('width','13');
+    svg.setAttribute('height','13');
+    svg.setAttribute('fill','none');
+    svg.setAttribute('stroke','currentColor');
+    svg.setAttribute('stroke-width','2');
+    svg.setAttribute('stroke-linecap','round');
+    svg.setAttribute('stroke-linejoin','round');
+    svg.setAttribute('aria-hidden','true');
+    for(const d of ['M12 7v14','M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z']){
+      const p=doc.createElementNS(SVG_NS,'path');
+      p.setAttribute('d',d);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+
+  const READER_UI_CSS=`
+    .selection-popup .custom-sections:has(.cr-selection-actions) { padding-top: 4px; }
+    .selection-popup .custom-sections .section:has(.cr-selection-actions) {
+      padding: 6px 0 0;
+      border-top: 0.5px solid var(--color-border50, color-mix(in srgb, var(--fill-primary, currentColor) 14%, transparent));
+    }
+    .cr-selection-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      width: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+    }
+    .cr-sel-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 28px;
+      min-width: 0;
+      padding: 0 9px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 550;
+      line-height: 1;
+      letter-spacing: -0.005em;
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+      box-sizing: border-box;
+      transition: background-color 140ms ease-out, border-color 140ms ease-out, opacity 140ms ease-out;
+    }
+    .cr-sel-btn:focus-visible {
+      outline: 2px solid #12a594;
+      outline-offset: 1px;
+    }
+    .cr-sel-btn svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
+    .cr-sel-btn.is-primary {
+      flex: 1.15 1 0;
+      border: 0.5px solid transparent;
+      background: #21201c;
+      color: #fdfdfc;
+    }
+    .cr-sel-btn.is-primary svg { color: #2dd4bf; }
+    .cr-sel-btn.is-primary:hover { background: #3b3a35; }
+    .cr-sel-btn.is-secondary {
+      flex: 0.95 1 0;
+      border: 0.5px solid var(--color-border, rgba(0, 0, 0, 0.14));
+      background: var(--fill-quinary, rgba(0, 0, 0, 0.04));
+      color: var(--fill-primary, #21201c);
+      font-weight: 500;
+    }
+    .cr-sel-btn.is-secondary:hover {
+      background: var(--fill-quarternary, rgba(0, 0, 0, 0.09));
+      border-color: var(--fill-tertiary, rgba(0, 0, 0, 0.22));
+    }
+    :root[data-color-scheme="dark"] .cr-sel-btn.is-primary {
+      background: #eeeeec;
+      color: #191918;
+    }
+    :root[data-color-scheme="dark"] .cr-sel-btn.is-primary svg { color: #0d9488; }
+    :root[data-color-scheme="dark"] .cr-sel-btn.is-primary:hover { background: #dcdad3; }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-color-scheme="light"]) .cr-sel-btn.is-primary {
+        background: #eeeeec;
+        color: #191918;
+      }
+      :root:not([data-color-scheme="light"]) .cr-sel-btn.is-primary svg { color: #0d9488; }
+      :root:not([data-color-scheme="light"]) .cr-sel-btn.is-primary:hover { background: #dcdad3; }
+    }
+    .cr-toolbar-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      width: auto !important;
+      min-width: auto !important;
+      padding: 0 10px !important;
+      height: 26px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      border: 0.5px solid var(--color-border, color-mix(in srgb, currentColor 24%, transparent));
+      background: transparent;
+      color: var(--fill-primary, currentColor);
+      transition: background-color 140ms ease-out, border-color 140ms ease-out, opacity 140ms ease-out;
+    }
+    .cr-toolbar-toggle:hover {
+      background: var(--fill-quinary, rgba(128, 128, 128, 0.12));
+      border-color: var(--fill-tertiary, color-mix(in srgb, currentColor 36%, transparent));
+    }
+    .cr-toolbar-toggle:focus-visible {
+      outline: 2px solid #12a594;
+      outline-offset: 1px;
+    }
+    .cr-toolbar-toggle .cr-toolbar-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      transition: background-color 160ms ease-out;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .cr-sel-btn, .cr-toolbar-toggle {
+        transition: background-color 140ms ease-out, border-color 140ms ease-out, opacity 140ms ease-out, scale 100ms ease-out;
+      }
+      .cr-sel-btn:active, .cr-toolbar-toggle:active { scale: 0.97; }
+    }
+  `;
+
+  function ensureReaderUiStyle(doc){
+    if(!doc?.head)return;
+    let styleEl=doc.getElementById('cr-reader-ui-style');
+    if(!styleEl){
+      styleEl=doc.createElementNS(XHTML,'style');
+      styleEl.id='cr-reader-ui-style';
+      styleEl.setAttribute('data-cr-owned','1');
+      doc.head.appendChild(styleEl);
+      readerStyles.add(styleEl);
+    }
+    if(styleEl.textContent!==READER_UI_CSS)styleEl.textContent=READER_UI_CSS;
+  }
+
+  function dismissZoteroSelectionPopup(reader){
+    try{
+      const internal=reader?._internalReader;
+      const views=Array.isArray(internal?._views)?internal._views:[internal?._primaryView,internal?._secondaryView].filter(Boolean);
+      for(const view of views){
+        try{view?._setSelectionRanges?.([]);}catch{}
+        try{view?._onSetSelectionPopup?.(null);}catch{}
+      }
+      const outerWin=reader?._iframeWindow;
+      if(internal?._updateState){
+        const patch={primaryViewSelectionPopup:null,secondaryViewSelectionPopup:null};
+        internal._updateState(outerWin&&typeof Components!=='undefined'?Components.utils.cloneInto(patch,outerWin):patch);
+      }
+    }catch{}
+    for(const {win:vw} of getActiveViews(reader)){
+      try{vw.getSelection?.()?.removeAllRanges?.();}catch{}
+    }
+  }
+
+  function selectionAnchorInMainWindow(reader,doc,fallbackRect,mainWin){
+    for(const {win:vw} of getActiveViews(reader)){
+      try{
+        const sel=vw.getSelection?.();
+        if(sel&&sel.rangeCount&&!sel.isCollapsed){
+          const r=sel.getRangeAt(0).getBoundingClientRect();
+          if(r&&r.width>0&&r.height>0)return toMainWindowRect(vw,mainWin,r);
+        }
+      }catch{}
+    }
+    return toMainWindowRect(doc.defaultView,mainWin,fallbackRect);
+  }
 
   function getActiveViews(reader){
     const result=[];
@@ -232,13 +416,13 @@ export function createReaderController({
     };
   }
 
-  function openSelectionRequest(original,anchorMainRect){
+  function openSelectionRequest(original,anchorMainRect,{autoSubmit=false}={}){
     if(!original?.selected)return;
     let request=completeTermSelection(original);
     const exact=request.kind==='term'?matcher(request.selected).filter(m=>m.start===0&&m.end===request.selected.length):[];
     if(exact.length===1)request={...request,entryId:exact[0].entry.id};
     cardHost.open(
-      {mode:'selection',request,completedWord:request.selected.length>original.selected.length},
+      {mode:'selection',request,completedWord:request.selected.length>original.selected.length,autoSubmit},
       anchorMainRect,
       {pin:true,stack:[],markPayloadFn:markPayload}
     );
@@ -824,36 +1008,50 @@ export function createReaderController({
         const {reader,doc,params,append}=event;
         const selectedText=norm(params?.annotation?.text||'');
         if(!selectedText||selectedText.length>1600)return;
+        ensureReaderUiStyle(doc);
         const container=doc.createElementNS(XHTML,'div');
         container.className='cr-selection-actions';
-        container.style.cssText='display:flex;align-items:center;gap:6px;padding:6px 8px;border-top:0.5px solid rgba(128,128,128,0.28);margin-top:4px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+        container.setAttribute('data-cr-owned','1');
 
-        const makeBtn=(label,primary,kind)=>{
+        const inferred=selectionKind(selectedText);
+        const makeBtn=(label,primary,kind,tooltip)=>{
           const btn=doc.createElementNS(XHTML,'button');
           btn.type='button';
-          btn.textContent=label;
-          btn.style.cssText=primary
-            ?'border:0;border-radius:8px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;background:#0d9488;color:#fff;'
-            :'border:0.5px solid rgba(128,128,128,0.4);border-radius:8px;padding:4px 9px;font-size:12px;cursor:pointer;background:transparent;color:inherit;';
+          btn.className=`cr-sel-btn ${primary?'is-primary':'is-secondary'}`;
+          btn.dataset.crAction=kind;
+          btn.title=tooltip;
+          if(primary){
+            btn.appendChild(createBookSvg(doc));
+          }
+          const span=doc.createElementNS(XHTML,'span');
+          span.textContent=label;
+          btn.appendChild(span);
           btn.addEventListener('click',ev=>{
             ev.stopPropagation();
             const mainWin=getMainWindow();
             if(!mainWin)return;
             const btnRect=btn.getBoundingClientRect();
-            const anchor=toMainWindowRect(doc.defaultView,mainWin,btnRect);
+            const anchor=selectionAnchorInMainWindow(reader,doc,btnRect,mainWin);
             let request=buildSelectionRequestForReader(reader,params,kind);
             if(request&&kind==='passage'&&inferred==='term'&&request.sentence&&request.sentence.length>request.selected.length){
               const expanded=expandSelection({...request,kind:'term'},request.sentence);
               if(expanded)request={...expanded,kind:'passage',sentence:expanded.selected,entryId:''};
             }
-            if(request)openSelectionRequest(request,anchor);
+            dismissZoteroSelectionPopup(reader);
+            if(request)openSelectionRequest(request,anchor,{autoSubmit:true});
           });
           return btn;
         };
 
-        const inferred=selectionKind(selectedText);
-        container.appendChild(makeBtn(inferred==='passage'?'语境解析句段':'语境查词并收录',true,inferred));
-        if(inferred==='term')container.appendChild(makeBtn('解析所在句',false,'passage'));
+        container.appendChild(makeBtn(
+          inferred==='passage'?'解析句段':'查词',
+          true,
+          inferred,
+          inferred==='passage'?'语境：立即解析所选句段':'语境：立即查词并收录'
+        ));
+        if(inferred==='term'){
+          container.appendChild(makeBtn('析整句',false,'passage','语境：立即解析所在整句'));
+        }
         append(container);
       }catch(error){
         Zotero.logError?.(error);
@@ -863,14 +1061,15 @@ export function createReaderController({
     const onToolbar=event=>{
       try{
         const {doc,append}=event;
+        ensureReaderUiStyle(doc);
         const btn=doc.createElementNS(XHTML,'button');
         btn.type='button';
         btn.className='toolbar-button cr-toolbar-toggle';
+        btn.setAttribute('data-cr-owned','1');
         btn.title='语境 Context Reader：切换上下文高亮';
         btn.setAttribute('aria-label','切换语境上下文高亮');
-        btn.style.cssText='display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto!important;min-width:auto!important;padding:0 10px!important;height:26px;border-radius:6px;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;flex-shrink:0;cursor:pointer;border:0.5px solid color-mix(in srgb,currentColor 28%,transparent);background:transparent;color:var(--fill-primary,currentColor);';
         const dot=doc.createElementNS(XHTML,'span');
-        dot.style.cssText='width:6px;height:6px;border-radius:50%;flex-shrink:0;';
+        dot.className='cr-toolbar-dot';
         const label=doc.createElementNS(XHTML,'span');
         label.textContent='语境高亮';
         btn.appendChild(dot);
@@ -878,7 +1077,7 @@ export function createReaderController({
         const syncBtn=()=>{
           const on=getConfig().marksEnabled;
           dot.style.backgroundColor=on?'#12a594':'#8e8c87';
-          btn.style.opacity=on?'1':'0.52';
+          btn.style.opacity=on?'1':'0.56';
           btn.setAttribute('aria-pressed',String(on));
         };
         syncBtn();
@@ -955,6 +1154,8 @@ export function createReaderController({
     readerListeners.length=0;
     for(const state of [...attachedViews.values()])state.dispose();
     attachedViews.clear();
+    for(const styleEl of readerStyles){try{styleEl.remove();}catch{}}
+    readerStyles.clear();
     toolbarButtons.clear();
     cardHost.close();
   }

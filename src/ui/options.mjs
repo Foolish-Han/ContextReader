@@ -66,6 +66,10 @@ wireAppNavigation(document);
 syncMode();renderAuth();renderModels();if(settings.mode==='oauth')void refreshAuth();
 mountCloudStatus($('#cloud'));
 if(isZoteroUi()){
+  const navLink=document.createElement('a');
+  navLink.href='#zotero-reading';
+  navLink.innerHTML=`${icon('book')}论文阅读`;
+  $('.settings-nav a[href="#appearance"]')?.before(navLink);
   const zoteroReading=document.createElement('section');
   zoteroReading.id='zotero-reading';
   zoteroReading.className='appearance-settings';
