@@ -1,5 +1,6 @@
 import {icon} from './icons.mjs';
 import {announce} from './client.mjs';
+import {getStoredAppearance,setStoredAppearance,onAppearanceStorageChange} from './platform.mjs';
 
 const modes=['system','light','dark'],names={system:'跟随系统',light:'浅色',dark:'深色'};
 const media=matchMedia('(prefers-color-scheme: dark)'),root=document.documentElement;
@@ -31,7 +32,7 @@ function refreshControls(){
 }
 export async function setAppearance(value){
  if(!modes.includes(value))return;
- await chrome.storage.local.set({appearance:value});
+ await setStoredAppearance(value);
 }
 export function themeButton(){
  return `<button type="button" class="icon-button theme-toggle" data-theme-toggle aria-label="${toggleLabel()}" title="${toggleLabel()}">${toggleIcon()}</button>`;
@@ -41,14 +42,13 @@ export function appearanceChoices(){
 }
 
 apply();
-chrome.storage.onChanged.addListener((changes,area)=>{
- if(area!=='local'||!changes.appearance)return;
- revision++;preference=valid(changes.appearance.newValue);apply();
+onAppearanceStorageChange(next=>{
+ revision++;preference=valid(next);apply();
 });
 export const appearanceReady=(async()=>{
  const version=revision;
  try{
-  const {appearance}=await chrome.storage.local.get('appearance');
+  const appearance=await getStoredAppearance();
   if(version===revision){preference=valid(appearance);apply();}
  }catch{/* The embedded or system scheme is already applied. */}
 })();

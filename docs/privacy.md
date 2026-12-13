@@ -11,6 +11,8 @@
 | 连接账号的显示名称、邮箱和服务账号标识 | 本机扩展存储，用于识别已连接账号 | 不随知识库同步或导出 |
 | 未完成的 ChatGPT 登录（state/nonce/PKCE） | TRUSTED_CONTEXTS 限制的 `chrome.storage.session`，浏览器退出时清除 | 不同步 |
 | 站点开关与外观 | 本机扩展存储 | 不同步 |
+| Zotero 词库与运行状态 | Zotero 数据目录 `context-reader/`（JSON，原子写入，不接触 `zotero.sqlite`） | 连接后同步（或经 `127.0.0.1` 与 Chrome 联动） |
+| Zotero 凭据（API Key / ChatGPT / Google 令牌） | Zotero 个人资料目录 `context-reader-vault.json`（Gecko NSS `nsISecretDecoderRing` 加密） | 不同步，不导出，不进入 Zotero 数据同步目录 |
 
 ## 发送什么
 
@@ -31,6 +33,8 @@
 - `webRequest`：仅监听 `127.0.0.1` 主框架导航，在本次登录标签页中校验准确回调路径、端口和随机 state 后接收 OAuth 结果。不监听文章请求正文。
 
 Google 仅申请 `drive.appdata`，使用该应用的隐藏数据空间，不提供一般 Drive 文件浏览权限。公开 Client ID 不赋予任何用户数据访问权，仍需本人授权。
+
+本机 Chrome ↔ Zotero 联动同步仅监听 `127.0.0.1` 环回地址，通过随机配对令牌和来源校验保护，只交换知识库 CRDT 载荷，绝不传输 API Key、ChatGPT 或 Google 凭据、任务队列或阅读偏好。
 
 ## Chrome 网上应用店数据使用
 

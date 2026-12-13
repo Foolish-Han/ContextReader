@@ -1,8 +1,9 @@
-import {rpc,$,brand,flash} from './client.mjs';
+import {rpc,$,brand,flash,wireAppNavigation} from './client.mjs';
 import {escapeHtml as e,validateEndpoint,DEFAULTS} from '../shared/core.mjs';
 import {mountCloudStatus} from './cloud-ui.mjs';
 import {icon} from './icons.mjs';
 import {themeButton,appearanceChoices,appearanceReady} from './appearance.mjs';
+import {requestOriginPermission,isZoteroUi} from './platform.mjs';
 let [settings]=await Promise.all([rpc('CR_GET_SETTINGS'),appearanceReady]);
 let connection={session:{status:'disconnected',sharing:false},profiles:[]},models=[],attemptId='',pollTimer,working=false;
 $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.html" class="inline-meta">${icon('back')}<span>知识库</span></a>${themeButton()}</nav></header>
@@ -55,14 +56,36 @@ async function poll(){clearTimeout(pollTimer);if(!attemptId)return;try{const res
 async function save(check=false,quiet=false){
  const data=Object.fromEntries(new FormData($('#settings-form')));data.rememberKey=$('[name=rememberKey]').checked;data.oauthModel=$('#oauth-model').value||settings.oauthModel;
  try{
-  if(data.mode==='api'){const origin=new URL(validateEndpoint(data.baseUrl)).origin+'/*';if(!(await chrome.permissions.request({origins:[origin]})))throw new Error('未授予模型服务访问权限，连接没有保存。');}
+  if(data.mode==='api'){const origin=new URL(validateEndpoint(data.baseUrl)).origin+'/*';if(!(await requestOriginPermission(origin)))throw new Error('未授予模型服务访问权限，连接没有保存。');}
   await rpc('CR_SAVE_SETTINGS',data);settings=await rpc('CR_GET_SETTINGS');syncKeyField();if(!quiet)flash(check?'正在检查连接…':'连接已保存。');
   if(check){const result=await rpc('CR_CHECK_CONNECTION');if(result.provider==='openai-sdk-oauth'){connection=result;models=result.models;renderAuth();renderModels();}flash(result.provider==='openai-sdk-oauth'?'独立 ChatGPT 授权可用，已读取账户模型。':'API 服务可连接，请实际查询验证所选模型。');}
  }catch(error){flash(error.message,true);}
 }
 document.querySelectorAll('[name=mode]').forEach(input=>input.addEventListener('change',()=>{flash('');syncMode();if(mode()==='oauth')void refreshAuth();}));$('#settings-form').addEventListener('submit',event=>{event.preventDefault();void save();});$('#check').addEventListener('click',()=>save(true));$('#oauth-model').addEventListener('change',()=>save(false,true));$('#forget').addEventListener('click',async()=>{await rpc('CR_FORGET_KEY');settings=await rpc('CR_GET_SETTINGS');syncKeyField();flash('已移除 API Key。');});
+wireAppNavigation(document);
 syncMode();renderAuth();renderModels();if(settings.mode==='oauth')void refreshAuth();
 mountCloudStatus($('#cloud'));
+if(isZoteroUi()){
+  const zoteroReading=document.createElement('section');
+  zoteroReading.id='zotero-reading';
+  zoteroReading.className='appearance-settings';
+  $('#appearance').before(zoteroReading);
+  const renderZoteroReading=async()=>{
+    try{
+      const zs=await rpc('CR_ZOTERO_STATE');
+      zoteroReading.innerHTML=`<h2>Zotero 论文阅读</h2>
+        <label class="check-field"><input type="checkbox" id="zotero-marks-enabled" ${zs.marksEnabled?'checked':''}>在 Zotero 阅读器中自动高亮已收录表达<small>支持 PDF、Zotero 10 阅读模式、EPUB 与网页快照；悬停查看释义不调用模型。</small></label>
+        <label class="check-field"><input type="checkbox" id="zotero-skip-refs" ${zs.skipReferences?'checked':''}>自动忽略参考文献区（References）<small>减少参考文献作者名和期刊缩写中的多余标记。</small></label>`;
+      $('#zotero-marks-enabled')?.addEventListener('change',async ev=>{
+        await rpc('CR_ZOTERO_CONFIG',{marksEnabled:ev.target.checked});
+      });
+      $('#zotero-skip-refs')?.addEventListener('change',async ev=>{
+        await rpc('CR_ZOTERO_CONFIG',{skipReferences:ev.target.checked});
+      });
+    }catch{}
+  };
+  void renderZoteroReading();
+}
 
 const sectionLinks=[...document.querySelectorAll('.settings-nav a')];
 const sectionIds=new Map(sectionLinks.map(link=>[$(link.hash),link]));

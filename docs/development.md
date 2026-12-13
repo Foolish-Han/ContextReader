@@ -1,6 +1,6 @@
 # 开发指南
 
-当前基线：0.8.2。改完扩展源码后，重建根目录的 `dist`，在 Chrome 重新加载扩展，再刷新正在阅读的网页。
+当前基线：0.9.0。改完源码后，重建根目录的 `dist`（Chrome）或 `dist-zotero/`（Zotero `.xpi`），重新加载扩展/插件再刷新文章。
 
 ## 环境
 
@@ -12,11 +12,13 @@
 git clone https://github.com/Foolish-Han/ContextReader.git
 cd ContextReader
 npm ci
-npm run build
+npm run build:all
 npm test
 npm run test:auth
 npm run verify:repo
 ```
+
+`npm run build` 构建 Chrome 扩展到根目录 `dist`；`npm run build:zotero` 构建 Zotero 8–10 插件到 `dist-zotero/context-reader-zotero-版本号.xpi` 与 `.sha256`（均由 `.gitignore` 和发布检查排除）。本机安装了 Zotero 10 时，可运行 `npm run test:zotero` 使用隔离 profile 与合成论文 PDF/模拟模型验证真实 `.xpi` 安装、PDF 高亮、悬停零调用卡片、Chrome 双向本机同步、原生标签页、深链跳转与卸载清理。
 
 `npm test` 会生成固定上游源码的测试运行时。产品使用 `src/background/oauth.mjs` 的浏览器适配，不构建或启动 Node 认证助手；`vendor` 的原始固定源码保留供来源审计和回归。
 

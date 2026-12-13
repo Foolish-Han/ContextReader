@@ -13,7 +13,7 @@ validateGoogleRelease(manifest,google.clientId);if(manifest.version!==version)th
 const files=validatePublishedPaths(execFileSync('git',['ls-files','-z'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean));if(!files.length)throw new Error('Release source must be tracked in Git');
 execFileSync('git',['rev-parse','--verify','HEAD'],{cwd:root,stdio:'pipe'});
 if(execFileSync('git',['status','--porcelain=v1','--untracked-files=no'],{cwd:root,encoding:'utf8'}).trim())throw new Error('Commit tracked source changes before packaging');
-for(const file of files){const source=join(root,file);if((await lstat(source)).isSymbolicLink())throw new Error('Refusing a source symlink: '+file);if(/\.(?:mjs|js|ts|json|md|txt|ps1|cmd|yml|yaml|html|svg|css)$/.test(file))assertNoSecrets(file,await readFile(source,'utf8'));}
+for(const file of files){const source=join(root,file);if((await lstat(source)).isSymbolicLink())throw new Error('Refusing a source symlink: '+file);if(/\.(?:mjs|js|ts|json|md|txt|ps1|cmd|yml|yaml|html|xhtml|ftl|svg|css)$/.test(file))assertNoSecrets(file,await readFile(source,'utf8'));}
 async function scanGenerated(directory){for(const entry of await readdir(directory,{withFileTypes:true})){const path=join(directory,entry.name);if(entry.isSymbolicLink())throw new Error('Generated output must not contain a symlink');if(entry.isDirectory())await scanGenerated(path);else if(/\.(?:js|mjs|json|html|css|txt|svg)$/.test(entry.name)||entry.name.endsWith('LICENSE'))assertNoSecrets(relative(root,path),await readFile(path,'utf8'));}}
 await scanGenerated(join(root,'dist'));
 await mkdir(release,{recursive:true});const name='context-reader-'+version,folder=join(release,name);

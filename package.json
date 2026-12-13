@@ -1,11 +1,13 @@
 {
   "name": "context-reader",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
-  "description": "A local-first contextual English reading extension for Chrome",
+  "description": "A local-first contextual English reading extension for Chrome and Zotero",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:zotero": "node scripts/build-zotero.mjs",
+    "build:all": "npm run build && npm run build:zotero",
     "build:site": "node scripts/build-site.mjs",
     "deploy:site": "node scripts/deploy-site.mjs",
     "test": "node scripts/build-auth-tests.mjs && node --test test/*.test.mjs",
@@ -25,7 +27,8 @@
     "test:oauth": "node test/oauth-browser.mjs",
     "configure:google": "node scripts/configure-google.mjs",
     "test:marks": "node test/marks-browser.mjs",
-    "test:weread": "node test/weread-validation.mjs"
+    "test:weread": "node test/weread-validation.mjs",
+    "test:zotero": "node test/zotero-integration.mjs"
   },
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
@@ -61,6 +64,7 @@
   },
   "keywords": [
     "chrome-extension",
+    "zotero-plugin",
     "english-learning",
     "contextual-reading",
     "llm",

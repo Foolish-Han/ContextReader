@@ -1,20 +1,20 @@
 import OpenAI from 'openai';
 import {validateEndpoint,errorText} from '../shared/core.mjs';
 import {QUICK_SCHEMA,promptFor,parseResult} from '../shared/model.mjs';
-export async function listOAuthModels(authorize,{signal}={}){
- const credential=await authorize();const response=await fetch('https://api.openai.com/v1/models',{headers:{Authorization:'Bearer '+credential.accessToken},signal,redirect:'error'});
+export async function listOAuthModels(authorize,{signal,fetcher=(...args)=>globalThis.fetch(...args)}={}){
+ const credential=await authorize();const response=await fetcher('https://api.openai.com/v1/models',{headers:{Authorization:'Bearer '+credential.accessToken},signal,redirect:'error'});
  const data=await response.json();if(!response.ok)throw new Error('ChatGPT 模型列表请求失败（HTTP '+response.status+'）。'+(data.error?.message||data.detail||'请检查订阅授权。'));
  if(!Array.isArray(data.models))throw new Error('ChatGPT 模型目录格式不正确。');
  return data.models.filter(m=>m.visibility==='list'&&typeof m.slug==='string').map(m=>({slug:m.slug,displayName:String(m.display_name||m.slug)}));
 }
-export async function infer(settings,apiKey,task,payload,{signal,onProgress=()=>{},authorize}={}){
+export async function infer(settings,apiKey,task,payload,{signal,onProgress=()=>{},authorize,fetcher}={}){
  const oauth=settings.mode==='oauth';
  if(oauth&&!authorize)throw new Error('请先独立登录 ChatGPT，并授权使用订阅额度。');
  if(!oauth&&!apiKey)throw new Error('请先在设置中填写 API Key。');
  if(!settings.model?.trim())throw new Error(oauth?'请先选择 ChatGPT 账户可用的模型。':'请先填写 Model Name。');
  // OAuth credentials exist only in this worker request's memory, never browser storage.
  const credential=oauth?await authorize():null;
- const client=new OpenAI({apiKey:oauth?credential.accessToken:apiKey,baseURL:oauth?'https://api.openai.com/v1':validateEndpoint(settings.baseUrl),dangerouslyAllowBrowser:true,maxRetries:0,timeout:110000,...(oauth?{organization:null,project:null,logLevel:'warn',fetchOptions:{redirect:'error'}}:{})});
+ const client=new OpenAI({apiKey:oauth?credential.accessToken:apiKey,baseURL:oauth?'https://api.openai.com/v1':validateEndpoint(settings.baseUrl),dangerouslyAllowBrowser:true,maxRetries:0,timeout:110000,...(fetcher?{fetch:fetcher}:{}),...(oauth?{organization:null,project:null,logLevel:'warn',fetchOptions:{redirect:'error'}}:{})});
  const prompt=promptFor(task,payload);let text='',usage=null,completed=false,requestId='';
  try{
   if(!oauth&&settings.protocol==='chat'){

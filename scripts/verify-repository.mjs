@@ -7,7 +7,7 @@ import {validateGoogleRelease} from './google-config.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const files=validatePublishedPaths(execFileSync('git',['ls-files','-z'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean));
 if(!files.length)throw new Error('No tracked publication files. Stage the intended source before verification.');
-const tracked=new Set(files),texts=new Set(['.md','.json','.js','.mjs','.ts','.txt','.ps1','.cmd','.html','.yml','.yaml','.css','.svg','.tap']);
+const tracked=new Set(files),texts=new Set(['.md','.json','.js','.mjs','.ts','.txt','.ps1','.cmd','.html','.xhtml','.ftl','.yml','.yaml','.css','.svg','.tap']);
 for(const file of files){const p=join(root,file);if((await lstat(p)).isSymbolicLink())throw new Error('Symlinks need explicit publication review: '+file);if(texts.has(extname(file))||['LICENSE','.gitignore','.gitattributes'].includes(file))assertNoSecrets(file,await readFile(p,'utf8'));}
 for(const file of ['README.md','LICENSE','THIRD_PARTY_NOTICES.md','CONTRIBUTING.md','SECURITY.md','CHANGELOG.md','.github/workflows/ci.yml','.github/workflows/release.yml'])if(!tracked.has(file))throw new Error('Required project file not tracked: '+file);
 const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8')),lock=JSON.parse(await readFile(join(root,'package-lock.json'),'utf8')),manifest=JSON.parse(await readFile(join(root,'dist/manifest.json'),'utf8')),google=JSON.parse(await readFile(join(root,'extension/google-oauth.json'),'utf8')),googleStore=JSON.parse(await readFile(join(root,'extension/google-oauth-store.json'),'utf8'));

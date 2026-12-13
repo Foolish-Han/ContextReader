@@ -2,6 +2,14 @@
 
 版本按 SemVer 记录。尚未发布的工作以 Issue 和路线图为准，不把计划写成已完成。
 
+## 0.9.0 — 2026-12-13
+
+- **新增 Zotero 8–10 论文阅读插件（`.xpi`）。** 在 Zotero PDF、阅读模式、EPUB 与网页快照中自动高亮已收录单词、短语与复合词；PDF 采用独立覆盖层绘标，不修改 `.textLayer` DOM，不干扰原生划选、批注与复制。
+- **学术论文 PDF 排版适配。** 还原 PDF 跨行断词（如 `imple-mentation`）、跨行连字符复合词（如 `domain-agnostic`）、连字（`fi`/`fl`/`ffi`）与多栏段落边界，并支持自动忽略参考文献区（References）。
+- **零调用悬停与原生界面。** 悬停 PDF 高亮词句即打开共享的 Ink & Vellum 阅读卡，不调用模型；在 Zotero 原生标签页中提供完整「语境知识库」与「语境设置」，支持 `zotero://open-pdf/...?page=N` 语境回跳与外链浏览器打开。
+- **Chrome ↔ Zotero 双向共享词库。** 内置经 `127.0.0.1` 配对令牌保护的本机 CRDT 增量同步服务（仅交换知识库，不传输任何凭据或任务），同时支持同项目 Google Drive Desktop PKCE 云端同步；Zotero 凭据隔离保存于个人资料目录并用 Gecko NSS `SecretDecoderRing` 加密，绝不写入 `zotero.sqlite` 或同步数据目录。
+- **统一跨端后台引擎与发布链。** 将 RPC 引擎抽取至 `src/background/engine.mjs`，CI 与 GitHub Release 同步构建并校验 Chrome 扩展与 Zotero `.xpi`。已通过 Zotero 10.0.10 隔离资料端到端集成测试及全部 7 套 Chrome 浏览器回归（使用模拟服务）。
+
 ## 0.8.2 — 2026-12-04
 
 - **划到半个词也能查。** 选中 `doomed` 里的 `doom` 时，先补全原文词形，再解释并标记整个词。能够核对原文的旧解释直接恢复，不用重新生成。

@@ -3,11 +3,11 @@
 [![CI](https://github.com/Foolish-Han/ContextReader/actions/workflows/ci.yml/badge.svg)](https://github.com/Foolish-Han/ContextReader/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Foolish-Han/ContextReader)](https://github.com/Foolish-Han/ContextReader/releases/latest)
 
-在英文原文中理解词句，保留自己的用法与语境积累。
+在英文网页与 Zotero 学术论文中理解词句，保留属于自己的用法与语境积累。
 
-A Chrome extension for contextual English reading, asynchronous LLM explanations, and a personal knowledge library with Google Drive sync.
+A local-first contextual English reading companion for Chrome and Zotero (8–10): asynchronous LLM explanations, a shared personal knowledge library, local Chrome ↔ Zotero sync, and Google Drive sync.
 
-[Chrome 商店安装](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) | [GitHub 手动安装](https://github.com/Foolish-Han/ContextReader/releases/latest) | [官网](https://foolish-han.cn/products/contextreader/) | [隐私政策](https://foolish-han.cn/products/contextreader/privacy.html) | [使用与排错](docs/troubleshooting.md) | [开发指南](docs/development.md) | [路线图](docs/roadmap.md) | [反馈问题](https://github.com/Foolish-Han/ContextReader/issues/new/choose)
+[Chrome 商店安装](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) | [GitHub 下载（Chrome + Zotero）](https://github.com/Foolish-Han/ContextReader/releases/latest) | [官网](https://foolish-han.cn/products/contextreader/) | [隐私政策](https://foolish-han.cn/products/contextreader/privacy.html) | [使用与排错](docs/troubleshooting.md) | [开发指南](docs/development.md) | [路线图](docs/roadmap.md) | [反馈问题](https://github.com/Foolish-Han/ContextReader/issues/new/choose)
 
 ## 阅读流程
 
@@ -48,6 +48,18 @@ A Chrome extension for contextual English reading, asynchronous LLM explanations
 
 </details>
 
+<details>
+<summary>Zotero 论文阅读与跨端同步（0.9.0）</summary>
+
+截图来自 0.9.0 的 Zotero 10 隔离资料集成回归，使用合成论文、模拟模型与测试词库。
+
+![Zotero PDF 单词、短语、跨行断词高亮并跳过参考文献](docs/assets/v0.9/zotero-pdf-highlights.png)
+![Zotero 悬停浮框零模型调用展示释义与英美音标](docs/assets/v0.9/zotero-hover-card.png)
+![Zotero 原生知识库标签页与本机联动状态](docs/assets/v0.9/zotero-library-tab.png)
+![Zotero 阅读与同步设置标签页](docs/assets/v0.9/zotero-settings-tab.png)
+
+</details>
+
 ## 安装
 
 推荐直接通过 [Chrome 网上应用店](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) 安装（扩展 ID：`banjmjolcpgknnlnkkbghnegkenohofp`），也可通过 GitHub Release 手动安装。两种模型连接方式均只需要 Chrome，无需运行认证脚本或本机服务。
@@ -59,6 +71,13 @@ A Chrome extension for contextual English reading, asynchronous LLM explanations
 升级时保留同一个安装目录与扩展 ID，在扩展管理页重新加载，再刷新文章。源码使用者按[开发指南](docs/development.md)构建主目录的 `dist`。Chrome 内部页、扩展页、内置 PDF 等受保护页面无法注入。
 
 GitHub 手动安装版与商店版的扩展 ID 不同，本机数据和登录不会自动共享。切换版本前，先从旧版知识库导出备份并保留旧版；在新版导入备份，按需重新连接账号，确认数据完整后再处理旧版。真实账号的跨版本 Drive 同步尚未完成验证。
+
+### Zotero 论文插件（Zotero 8–10）
+
+1. 从 [Releases](https://github.com/Foolish-Han/ContextReader/releases/latest) 下载 `context-reader-zotero-版本号.xpi`。
+2. 在 Zotero 中打开「工具 → 插件 → 齿轮图标 → 从文件安装插件」，选择下载的 `.xpi`。
+3. 通过「工具 → 语境 Context Reader → 模型与同步设置」配置 API Key 或 ChatGPT 订阅；在 PDF 阅读器划选词句即可查词并收录，悬停已标词句零调用回看语境，点击工具栏「语境高亮」随时开关高亮。
+4. **与同机 Chrome 共享词库：** 在 Zotero 语境设置页展开「本机 Chrome 扩展联动同步」复制配对令牌，粘贴到 Chrome 扩展「设置 → 云端同步 → 本机 Zotero 联动同步」，即可经由 `127.0.0.1` 双向同步（仅同步知识库，不传输任何凭据或任务）；也可在两端配置同一 Google Cloud 项目的 OAuth 客户端经 Google Drive 跨设备同步。
 
 ### API Key
 
@@ -99,11 +118,13 @@ API Key 使用对应服务的 API 额度。默认只保存到浏览器退出；�
 git clone https://github.com/Foolish-Han/ContextReader.git
 cd ContextReader
 npm ci
-npm run build
+npm run build:all
 npm test
 npm run test:auth
 npm run verify:repo
 ```
+
+`npm run build` 构建 Chrome 扩展到根目录 `dist`，`npm run build:zotero` 构建 Zotero 插件到 `dist-zotero/context-reader-zotero-版本号.xpi`（带 `.sha256`）。已安装 Zotero 10 的本机还可运行 `npm run test:zotero` 进行隔离资料端到端集成测试。
 
 浏览器回归在隔离 Chrome 中运行，使用模拟模型和 Google 服务，不使用真人账号或额度：
 

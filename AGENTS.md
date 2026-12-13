@@ -11,8 +11,8 @@
 
 ## Boundaries
 
-- UI: `src/ui/`; page matching/anchoring: `src/content/`; inference/tasks/sync: `src/background/`; knowledge persistence/merge: `src/shared/`.
-- `dist/`, `dist-site/`, generated auth runtimes, browser profiles, test-results and release archives are ignored build/runtime artifacts.
+- UI: `src/ui/`; page matching/anchoring: `src/content/`; inference/tasks/sync: `src/background/`; knowledge persistence/merge & PDF text layout: `src/shared/`; Zotero 8–10 plugin host/reader/bridge: `src/zotero/` and `zotero/`.
+- `dist/`, `dist-zotero/`, `dist-site/`, generated auth runtimes, browser profiles, test-results and release archives are ignored build/runtime artifacts.
 - Use the root `dist` for daily development. Run `npm run build`, reload the extension, and refresh articles. Do not copy builds into historical release folders.
 - Keep `extension/public-key.json` stable: it fixes extension ID `hndhiknbifkbmpebjflifdecfpcliddd` and its storage/OAuth origins. A public extension key and Google client ID are application identifiers, not secrets.
 - Google appDataFolder sync excludes credentials, tasks, appearance and site settings. Never claim a successful upload before Google acknowledges it.
