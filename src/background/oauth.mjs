@@ -1,14 +1,15 @@
 // Browser adaptation of the OpenAI Sign-in DevKit OAuth flow.
 // Sign-in with ChatGPT DevKit Noncommercial License v1.0: vendor/siwc-local/LICENSE.
 import {createCredentialVault} from './oauth-vault.mjs';
-import {createRemoteJWKSet, jwtVerify, customFetch} from 'jose';
+import {createLocalJWKSet, jwtVerify} from 'jose';
 const ISSUER='https://auth.openai.com',RESOURCE='https://api.openai.com/v1';
 export const OAUTH_CALLBACK='http://127.0.0.1:43821/auth/callback';
 const SCOPES='openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
 const LOCAL='chatgptAccounts',SESSION='chatgptSession';
+const JWKS_CACHE_MS=600000,JWKS_COOLDOWN_MS=30000;
 const failure=(code,message)=>Object.assign(new Error(message),{code});
 const random=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
-const publicError=error=>({code:error.code||'connection_error',message:({access_denied:'本次登录或订阅授权未获允许。',invalid_grant:'授权已失效，请重新登录。',cancelled:'本次登录已取消。',account_mismatch:'登录账号与所选账号不同，请选择原账号或添加账号。',expired:'登录已超时，请重新登录。',invalid_id_token:'无法验证 ChatGPT 身份，请重新登录。'})[error.code]||'ChatGPT 连接未完成，请重试登录。'});
+const publicError=error=>({code:error.code||'connection_error',message:({access_denied:'本次登录或订阅授权未获允许。',invalid_grant:'授权已失效，请重新登录。',cancelled:'本次登录已取消。',account_mismatch:'登录账号与所选账号不同，请选择原账号或添加账号。',expired:'登录已超时，请重新登录。',invalid_id_token:'无法验证 ChatGPT 身份，请重新登录。',identity_verification_unavailable:'暂时无法读取 OpenAI 身份验证密钥，请检查网络或代理后重试。',network_error:'无法连接 OpenAI，请检查网络或代理后重试。',loopback_unavailable:'本机回调端口 43821 已被占用，请关闭冲突程序后重试。'})[error.code]||'ChatGPT 连接未完成，请重试登录。'});
 
 export function createOAuth({
   localStorage,
@@ -53,10 +54,47 @@ export function createOAuth({
    }return data;
   }).catch(error=>{discoveryPromise=undefined;throw error;});return discoveryPromise;
  }
+ async function jwksResolver(jwksUri){
+  let entry=keys.get(jwksUri);
+  if(!entry){
+   entry={local:null,updatedAt:0,pending:null};
+   keys.set(jwksUri,entry);
+  }
+  const reload=async()=>{
+   if(!entry.pending){
+    entry.pending=(async()=>{
+     let response,body;
+     try{
+      response=await request(jwksUri,{method:'GET',redirect:'error',headers:{Accept:'application/json, application/jwk-set+json'},signal:AbortSignalCtor.timeout(15000)});
+      if(response.status!==200)throw new Error();
+      body=await response.json();
+      if(!Array.isArray(body.keys))throw new Error();
+      entry.local=createLocalJWKSet(body);
+      entry.updatedAt=now();
+     }catch{
+      throw failure('identity_verification_unavailable','暂时无法读取 OpenAI 身份验证密钥，登录已保留，请稍后重试。');
+     }
+    })().finally(()=>{entry.pending=null;});
+   }
+   await entry.pending;
+  };
+  return async(protectedHeader,token)=>{
+   if(!entry.local||now()>=entry.updatedAt+JWKS_CACHE_MS)await reload();
+   try{
+    return await entry.local(protectedHeader,token);
+   }catch(error){
+    if(error?.code==='ERR_JWKS_NO_MATCHING_KEY'&&now()>=entry.updatedAt+JWKS_COOLDOWN_MS){
+     await reload();
+     return entry.local(protectedHeader,token);
+    }
+    throw error;
+   }
+  };
+ }
  async function identity(idToken,clientId,nonce,receivedAt){
   if(typeof idToken!=='string')throw failure('invalid_id_token','OpenAI 未返回可验证的身份。');
-  const config=await discovery();let resolver=keys.get(config.jwks_uri);
-  if(!resolver){resolver=createRemoteJWKSet(new URL(config.jwks_uri),{[customFetch]:async(url,options)=>{try{const response=await request(url,{...options,redirect:'error'});if(response.status!==200)throw new Error();const body=await response.json();if(!Array.isArray(body.keys))throw new Error();return ResponseCtor.json(body);}catch{throw failure('identity_verification_unavailable','暂时无法读取 OpenAI 身份验证密钥，登录已保留，请稍后重试。');}},timeoutDuration:15000});keys.set(config.jwks_uri,resolver);}
+  const config=await discovery();
+  const resolver=await jwksResolver(config.jwks_uri);
   let payload;try{({payload}=await jwtVerify(idToken,resolver,{issuer:ISSUER,audience:clientId,algorithms:['RS256'],clockTolerance:5,requiredClaims:['iss','aud','exp','iat','sub'],...(receivedAt?{currentDate:new Date(receivedAt)}:{})}));}catch(error){keys.delete(config.jwks_uri);if(error.code==='identity_verification_unavailable')throw error;if(['ERR_JWKS_TIMEOUT','ERR_JWKS_NO_MATCHING_KEY','ERR_JWKS_INVALID'].includes(error.code)||error instanceof TypeError)throw failure('identity_verification_unavailable','暂时无法读取 OpenAI 身份验证密钥，登录已保留，请稍后重试。');throw failure('invalid_id_token','无法验证 ChatGPT 身份，请重新登录。');}
   if(typeof payload.sub!=='string'||!payload.sub||(nonce!==undefined&&payload.nonce!==nonce)||(payload.azp!==undefined&&payload.azp!==clientId)||(Array.isArray(payload.aud)&&payload.aud.length>1&&payload.azp!==clientId))throw failure('invalid_id_token','ChatGPT 身份与本次登录不符。');
   return {subject:payload.sub,identity:{...(typeof payload.email==='string'?{email:payload.email}:{}),...(typeof payload.name==='string'?{name:payload.name}:{})}};

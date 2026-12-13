@@ -1,6 +1,9 @@
-// Temporary 127.0.0.1 loopback HTTP listener using Gecko nsIServerSocket.
-// Used strictly during interactive OAuth flows (OpenAI SIWC and Google Desktop)
-// and closed immediately once the callback arrives, times out, or cancels.
+// Temporary 127.0.0.1 loopback HTTP listener backed by Gecko's built-in
+// HttpServer (chrome://remote/content/server/httpd.sys.mjs) so real Chromium
+// redirects always receive a complete, flushed HTTP/1.1 HTML receipt instead
+// of a prematurely reset socket (ERR_EMPTY_RESPONSE / ERR_CONNECTION_REFUSED).
+// Closed after a brief grace drain once the matching callback arrives, or
+// immediately on cancel, timeout, replacement, or plugin shutdown.
 
 const RECEIPT_HTML=(title,body)=>`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#faf9f7;color:#21201c;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
@@ -9,128 +12,163 @@ h1{margin:0 0 10px;font-size:20px;font-weight:600}p{margin:0;color:#63625c}
 @media(prefers-color-scheme:dark){body{background:#111110;color:#eeeeec}main{background:#191918;border-color:#2e2e2b}p{color:#b5b3ad}}</style>
 </head><body><main><h1>${title}</h1><p>${body}</p></main></body></html>`;
 
-function writeHttpResponse(outputStream,status,contentType,body){
-  const encoder=new TextEncoder();
-  const bodyBytes=encoder.encode(body);
-  const header=`HTTP/1.1 ${status}\r\nContent-Type: ${contentType}; charset=utf-8\r\nContent-Length: ${bodyBytes.length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n`;
-  const headerBytes=encoder.encode(header);
-  const full=new Uint8Array(headerBytes.length+bodyBytes.length);
-  full.set(headerBytes,0);
-  full.set(bodyBytes,headerBytes.length);
-  const binary=Cc['@mozilla.org/binaryoutputstream;1'].createInstance(Ci.nsIBinaryOutputStream);
-  binary.setOutputStream(outputStream);
-  binary.writeByteArray(full);
-  binary.flush();
-  binary.close();
+const encoder=new TextEncoder();
+const activeByPort=new Map();
+
+export function closeAllLoopbacks(){
+  for(const control of [...activeByPort.values()]){
+    try{control.stopNow();}catch{}
+  }
+  activeByPort.clear();
+}
+
+function loadHttpServerCtor(){
+  const mod=ChromeUtils.importESModule('chrome://remote/content/server/httpd.sys.mjs');
+  return mod.HttpServer||mod.nsHttpServer;
+}
+
+function writeUtf8Response(response,httpVersion,statusCode,statusText,contentType,body){
+  const bytes=encoder.encode(body);
+  response.setStatusLine(httpVersion||'1.1',statusCode,statusText);
+  response.setHeader('Content-Type',`${contentType}; charset=utf-8`,false);
+  response.setHeader('Content-Length',String(bytes.length),false);
+  response.setHeader('Cache-Control','no-store',false);
+  response.setHeader('Connection','close',false);
+  if(bytes.length>0){
+    const bin=Cc['@mozilla.org/binaryoutputstream;1'].createInstance(Ci.nsIBinaryOutputStream);
+    bin.setOutputStream(response.bodyOutputStream);
+    bin.writeByteArray(bytes);
+  }
 }
 
 export function startLoopbackListener({
   port=0,
   expectedPath='/auth/callback',
+  expectedState='',
   timeoutMs=600000,
+  graceMs=2500,
   title='语境 Context Reader',
   successMessage='已完成授权回调，请关闭此页面并返回 Zotero。',
 }={}){
-  const serverSocket=Cc['@mozilla.org/network/server-socket;1'].createInstance(Ci.nsIServerSocket);
+  // Stop any previous/draining listener on the same fixed port before re-binding.
+  if(port&&activeByPort.has(port)){
+    try{activeByPort.get(port).stopNow();}catch{}
+    activeByPort.delete(port);
+  }
+
+  const HttpServer=loadHttpServerCtor();
+  const server=new HttpServer();
+  let settled=false,stopped=false,matchedHtml='',timer=null,drainTimer=null;
+  let resolvePromise,rejectPromise;
+  const promise=new Promise((resolve,reject)=>{resolvePromise=resolve;rejectPromise=reject;});
+
+  let boundPort=0;
+
+  function stopNow(){
+    if(timer){clearTimeout(timer);timer=null;}
+    if(drainTimer){clearTimeout(drainTimer);drainTimer=null;}
+    if(boundPort&&activeByPort.get(boundPort)===control)activeByPort.delete(boundPort);
+    if(!stopped){
+      stopped=true;
+      try{server.stop(()=>{});}catch{}
+    }
+  }
+
+  function scheduleDrain(){
+    if(timer){clearTimeout(timer);timer=null;}
+    if(drainTimer||stopped)return;
+    drainTimer=setTimeout(()=>stopNow(),graceMs);
+  }
+
+  function fail(err){
+    if(settled)return;
+    settled=true;
+    stopNow();
+    rejectPromise(err);
+  }
+
+  server.registerPathHandler('/favicon.ico',(request,response)=>{
+    response.setStatusLine(request.httpVersion||'1.1',204,'No Content');
+    response.setHeader('Cache-Control','no-store',false);
+    response.setHeader('Connection','close',false);
+  });
+
+  server.registerPathHandler(expectedPath,(request,response)=>{
+    if(request.method!=='GET'){
+      writeUtf8Response(response,request.httpVersion,405,'Method Not Allowed','text/plain','Method Not Allowed');
+      return;
+    }
+    const query=request.queryString?`?${request.queryString}`:'';
+    const reqUrl=new URL(request.path+query,`http://127.0.0.1:${boundPort}`);
+
+    // During the brief post-callback grace drain, replay the receipt HTML cleanly
+    // (e.g. if the browser retries or the user hits reload) without re-triggering auth.
+    if(settled){
+      writeUtf8Response(response,request.httpVersion,200,'OK','text/html',matchedHtml||RECEIPT_HTML(title,successMessage));
+      return;
+    }
+
+    // Ignore stale callbacks from earlier tabs/attempts so they never kill an active login.
+    if(expectedState){
+      const states=reqUrl.searchParams.getAll('state');
+      if(states.length!==1||states[0]!==expectedState){
+        writeUtf8Response(
+          response,
+          request.httpVersion,
+          200,
+          'OK',
+          'text/html',
+          RECEIPT_HTML(title,'此授权链接已过期，请关闭此页面并在新打开的登录页面中完成授权。')
+        );
+        return;
+      }
+    }
+
+    const hasError=reqUrl.searchParams.has('error');
+    matchedHtml=RECEIPT_HTML(
+      title,
+      hasError?'本次登录未完成，请关闭此页面并返回 Zotero 查看详情。':successMessage
+    );
+    writeUtf8Response(response,request.httpVersion,200,'OK','text/html',matchedHtml);
+    settled=true;
+    scheduleDrain();
+    resolvePromise({url:reqUrl.href,path:reqUrl.pathname,searchParams:reqUrl.searchParams});
+  });
+
   try{
-    serverSocket.init(port,true,-1);
+    server.start(port?port:-1);
+    boundPort=server.identity.primaryPort;
+    // Register 127.0.0.1 explicitly alongside localhost so HttpServer accepts
+    // Host: 127.0.0.1:<port> requests from Chromium.
+    server.identity.add('http','127.0.0.1',boundPort);
   }catch(error){
+    try{server.stop(()=>{});}catch{}
     throw Object.assign(
       new Error(port?`本机回调端口 ${port} 已被占用，请关闭冲突程序后重试。`:'无法启动本机 OAuth 回调监听。'),
       {code:'loopback_unavailable',cause:error}
     );
   }
 
-  const boundPort=serverSocket.port;
   const callbackUrl=`http://127.0.0.1:${boundPort}${expectedPath}`;
-  let settled=false,timer=null;
-  let resolvePromise,rejectPromise;
-  const promise=new Promise((resolve,reject)=>{resolvePromise=resolve;rejectPromise=reject;});
+  const control={stopNow};
+  activeByPort.set(boundPort,control);
+  timer=setTimeout(()=>fail(Object.assign(new Error('登录已超时，请重试。'),{code:'expired'})),timeoutMs);
 
-  function close(){
-    if(timer){clearTimeout(timer);timer=null;}
-    try{serverSocket.close();}catch{}
-  }
-
-  function finish(err,value){
-    if(settled)return;
-    settled=true;
-    close();
-    if(err)rejectPromise(err);
-    else resolvePromise(value);
-  }
-
-  timer=setTimeout(()=>finish(Object.assign(new Error('登录已超时，请重试。'),{code:'expired'})),timeoutMs);
-
-  const listener={
-    onSocketAccepted(_socket,transport){
-      let input=null,output=null;
-      try{
-        input=transport.openInputStream(0,0,0);
-        output=transport.openOutputStream(Ci.nsITransport.OPEN_BLOCKING,0,0);
-        const asyncInput=input.QueryInterface(Ci.nsIAsyncInputStream);
-        const scriptInput=Cc['@mozilla.org/scriptableinputstream;1'].createInstance(Ci.nsIScriptableInputStream);
-        scriptInput.init(input);
-
-        let raw='';
-        const readNext=()=>{
-          try{
-            const avail=scriptInput.available();
-            if(avail>0)raw+=scriptInput.read(Math.min(avail,16384));
-            const endOfHeaders=raw.indexOf('\r\n\r\n');
-            if(endOfHeaders<0&&raw.length<16384&&avail>0){
-              asyncInput.asyncWait({onInputStreamReady:()=>readNext()},0,0,Services.tm.currentThread);
-              return;
-            }
-            const firstLine=raw.split('\r\n')[0]||'';
-            const match=firstLine.match(/^GET\s+(\S+)\s+HTTP\/1\.[01]$/i);
-            if(!match){
-              writeHttpResponse(output,'400 Bad Request','text/plain','Bad Request');
-              transport.close(Cr.NS_OK);
-              return;
-            }
-            const reqUrl=new URL(match[1],`http://127.0.0.1:${boundPort}`);
-            if(reqUrl.pathname!==expectedPath){
-              writeHttpResponse(output,'404 Not Found','text/plain','Not Found');
-              transport.close(Cr.NS_OK);
-              return;
-            }
-            const hasError=reqUrl.searchParams.has('error');
-            const html=RECEIPT_HTML(
-              title,
-              hasError?'本次登录未完成，请关闭此页面并返回 Zotero 查看详情。':successMessage
-            );
-            writeHttpResponse(output,'200 OK','text/html',html);
-            try{transport.close(Cr.NS_OK);}catch{}
-            finish(null,{url:reqUrl.href,path:reqUrl.pathname,searchParams:reqUrl.searchParams});
-          }catch{
-            try{transport.close(Cr.NS_OK);}catch{}
-          }
-        };
-
-        asyncInput.asyncWait({onInputStreamReady:()=>readNext()},0,0,Services.tm.currentThread);
-      }catch{
-        try{output?.close();}catch{}
-        try{input?.close();}catch{}
-        try{transport.close(Cr.NS_OK);}catch{}
-      }
-    },
-    onStopListening(){
-      if(!settled)finish(Object.assign(new Error('登录已取消。'),{code:'cancelled'}));
-    },
-  };
-
-  serverSocket.asyncListen(listener);
   return {
     port:boundPort,
     callbackUrl,
     promise,
+    get settled(){return settled;},
     close(){
       if(!settled){
-        settled=true;
-        close();
-        rejectPromise(Object.assign(new Error('登录已取消。'),{code:'cancelled'}));
+        fail(Object.assign(new Error('登录已取消。'),{code:'cancelled'}));
+      }else{
+        stopNow();
       }
+    },
+    finishGracefully(){
+      if(settled)scheduleDrain();
+      else fail(Object.assign(new Error('登录已取消。'),{code:'cancelled'}));
     },
   };
 }

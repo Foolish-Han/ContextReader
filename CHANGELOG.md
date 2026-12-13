@@ -2,6 +2,12 @@
 
 版本按 SemVer 记录。尚未发布的工作以 Issue 和路线图为准，不把计划写成已完成。
 
+## 0.9.1 — 2026-12-13
+
+- **修复 Zotero 端 ChatGPT 登录回调报错与身份验签失败。** 将本机 OAuth 回调监听切换至 Gecko 内置 `HttpServer` 并增加短时平滑排空与 `state` 校验，消除真实 Chromium 重定向时的 `ERR_EMPTY_RESPONSE` / `ERR_CONNECTION_REFUSED` 以及旧回调误关监听问题；改用 `createLocalJWKSet` + 注入式 `AbortSignal` 超时控制，修复 `jose` 在 Zotero 系统 ESM 下调用 `AbortSignal.timeout()` 导致的验签失败。
+- **修复 Chrome 扩展与 Zotero 本机联动同步连接失败。** Chrome 联动请求增加 `Zotero-Allowed-Request: true` 头，Zotero 端同步路由放行携带合法扩展 `Origin` 与配对令牌的浏览器请求（同时阻止网页 `Origin`、`Referer` 与 `no-cors`/`navigate` 请求，并将未收录状态码映射为标准 HTTP 状态），兼容已安装的 `0.9.0` 与新版扩展。
+- **增强登录容错与状态提示。** Chrome 扩展补充 `tabs.onUpdated` 回调兜底监听；设置页将登录失败提示直接展示在 ChatGPT 认证卡片内，并细化网络/验签/端口占用错误说明。
+
 ## 0.9.0 — 2026-12-13
 
 - **新增 Zotero 8–10 论文阅读插件（`.xpi`）。** 在 Zotero PDF、阅读模式、EPUB 与网页快照中自动高亮已收录单词、短语与复合词；PDF 采用独立覆盖层绘标，不修改 `.textLayer` DOM，不干扰原生划选、批注与复制。
