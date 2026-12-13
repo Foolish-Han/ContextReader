@@ -7,6 +7,8 @@ import {resolve,join} from 'node:path';
 import {createRepository} from '../src/shared/store.mjs';
 import {createLocalSync} from '../src/background/local-sync.mjs';
 import {sanitizeRequest} from '../src/shared/core.mjs';
+import {chromium} from 'playwright';
+import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 
 const root=resolve('.');
 const {version}=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
@@ -82,6 +84,19 @@ const llmServer=http.createServer(async(req,res)=>{
         {english:'The skill was honed tacitly over years.',chinese:'这项技能是在多年里隐性磨练出来的。'},
       ],
     };
+  }else if(selected.toLowerCase()==='honed'){
+    payload={
+      kind:'term',
+      expression:{
+        canonical:'hone',surface:'honed',kind:'word',
+        ipaUK:'/həʊn/',ipaUS:'/hoʊn/',partOfSpeech:'动词',
+        components:[],
+        baseMeanings:['磨炼','精进'],meaning:'通过持续练习来磨炼提升',note:'常用于 hone a skill。',
+      },
+      meaning:'排查问题的能力可以脱离具体领域单独磨炼。',
+      explanation:'be honed 表示经过长期练习使能力更加敏锐娴熟。',
+      uncertainty:'',candidates:[],
+    };
   }else if(selected.toLowerCase().includes('designed to')){
     payload={
       kind:'term',
@@ -138,12 +153,15 @@ const llmServer=http.createServer(async(req,res)=>{
 await new Promise(r=>llmServer.listen(0,'127.0.0.1',r));
 const llmBase=`http://127.0.0.1:${llmServer.address().port}/v1`;
 
-// Pick a free Marionette port so concurrent runs never collide
-const marionettePort=await new Promise((resolve,reject)=>{
+// Pick free Marionette & Zotero.Server HTTP ports so concurrent runs never collide
+// and real Zotero.Server.Endpoints browser-guard behavior is always exercised.
+const freePort=()=>new Promise((resolve,reject)=>{
   const s=net.createServer();
   s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});
   s.on('error',reject);
 });
+const marionettePort=await freePort();
+const zoteroHttpPort=await freePort();
 
 await writeFile(join(profileDir,'user.js'),`
 user_pref("extensions.zotero.dataDir", ${JSON.stringify(dataDir)});
@@ -151,6 +169,8 @@ user_pref("extensions.zotero.useDataDir", true);
 user_pref("extensions.zotero.firstRun2", false);
 user_pref("extensions.zotero.firstRunGuidance.shown", true);
 user_pref("extensions.zotero.sync.autoSync", false);
+user_pref("extensions.zotero.httpServer.enabled", true);
+user_pref("extensions.zotero.httpServer.port", ${zoteroHttpPort});
 user_pref("app.update.enabled", false);
 user_pref("app.update.auto", false);
 user_pref("marionette.port", ${marionettePort});
@@ -412,7 +432,8 @@ try{
   await m.screenshot(join(out,'zotero-hover-card.png'));
   report.screenshots.push('zotero-hover-card.png');
 
-  // 5. Bidirectional Shared Vocab Sync with simulated Chrome extension over loopback!
+  // 5. Bidirectional Shared Vocab Sync with browser-like Chrome extension headers over real Zotero.Server!
+  assert.equal(saveRes.syncEndpoint,`http://127.0.0.1:${zoteroHttpPort}`,'Plugin must bind onto real Zotero.Server');
   let chromeSaved;
   const chromeRepo=createRepository({read:async()=>structuredClone(chromeSaved),write:async v=>{chromeSaved=structuredClone(v);}});
   const webReq=sanitizeRequest({
@@ -424,10 +445,36 @@ try{
     partOfSpeech:'名词',baseMeanings:['机缘巧合'],meaning:'意外发现的好运气',note:'',
   },webReq,'chrome-hash-1',{mode:'api',model:'m',service:'openai-sdk'});
 
+  const browserHeaders={
+    'User-Agent':'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+    'Origin':'chrome-extension://hndhiknbifkbmpebjflifdecfpcliddd',
+    'Sec-Fetch-Mode':'cors',
+  };
+  // Verify web origins and invalid pairing tokens are rejected cleanly (HTTP 403, not socket drop!)
+  const evilOriginRes=await fetch(`${saveRes.syncEndpoint}/context-reader/sync`,{
+    method:'POST',
+    headers:{...browserHeaders,'Origin':'https://evil.example','Content-Type':'application/json','X-Context-Reader-Token':saveRes.syncToken},
+    body:JSON.stringify({envelope:{version:1}}),
+  });
+  assert.equal(evilOriginRes.status,403);
+  const badTokenRes=await fetch(`${saveRes.syncEndpoint}/context-reader/sync`,{
+    method:'POST',
+    headers:{...browserHeaders,'Content-Type':'application/json','X-Context-Reader-Token':'wrong-token'},
+    body:JSON.stringify({envelope:{version:1}}),
+  });
+  assert.equal(badTokenRes.status,403);
+  // Verify legacy Chrome v0.9.0 client (without Zotero-Allowed-Request) ALSO connects cleanly
+  const legacyGetRes=await fetch(`${saveRes.syncEndpoint}/context-reader/sync`,{
+    method:'GET',
+    headers:{...browserHeaders,'X-Context-Reader-Token':saveRes.syncToken},
+  });
+  assert.equal(legacyGetRes.status,200);
+
   const localStore={};
   const chromeLocalSync=createLocalSync({
     repository:chromeRepo,
     storage:{get:async k=>({[k]:structuredClone(localStore[k])}),set:async p=>Object.assign(localStore,structuredClone(p))},
+    fetcher:(url,opts)=>fetch(url,{...opts,headers:{...browserHeaders,...opts.headers}}),
   });
   const syncState=await chromeLocalSync.configure({enabled:true,endpoint:saveRes.syncEndpoint,token:saveRes.syncToken});
   assert.equal(syncState.status,'synced');
@@ -453,6 +500,89 @@ try{
   assert.ok(afterSyncMarks.pdfMarks>pdfResult.stats.pdfMarks,'Newly synced Chrome word must highlight immediately in open Zotero PDF');
   pass('bidirectional Chrome <-> Zotero shared vocabulary sync merges both directions and highlights synced word in open PDF');
 
+  // 5b. Dogfood REAL Zotero selection popup UI + ONE-CLICK generation (zero second click!)
+  const popupInspect=await m.evalAsync(`
+    const [done]=arguments;
+    (async()=>{
+      try{
+        const reader=Zotero.Reader._readers.at(-1);
+        const outerWin=reader._iframeWindow;
+        const outerDoc=outerWin.document;
+        const internal=reader._internalReader;
+        const view=internal._primaryView;
+        const popupPayload=Components.utils.cloneInto({
+          annotation:{text:'honed',position:{pageIndex:0,rects:[]}},
+          rect:[240,210,310,232],
+          anchorPoint:[275,232],
+        },outerWin);
+        if(view?._onSetSelectionPopup)view._onSetSelectionPopup(popupPayload);
+        else internal._updateState(Components.utils.cloneInto({primaryViewSelectionPopup:popupPayload},outerWin));
+        let box=null;
+        for(let i=0;i<30;i++){
+          box=outerDoc.querySelector('.selection-popup .cr-selection-actions');
+          if(box)break;
+          await Zotero.Promise.delay(80);
+        }
+        if(!box){done({ok:false,error:'Selection popup custom actions did not render'});return;}
+        await Zotero.Promise.delay(150);
+        const popupEl=box.closest('.selection-popup');
+        const buttons=[...box.querySelectorAll('button')];
+        const popupRect=popupEl.getBoundingClientRect().toJSON();
+        const btnMetrics=buttons.map(b=>({
+          text:b.textContent,
+          action:b.dataset.crAction,
+          rect:b.getBoundingClientRect().toJSON(),
+        }));
+        const containerBorderTop=reader._iframeWindow.getComputedStyle(box).borderTopWidth;
+        done({ok:true,popupRect,btnMetrics,containerBorderTop});
+      }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
+    })();
+  `,[]);
+  assert.equal(popupInspect.ok,true,popupInspect.error);
+  assert.equal(popupInspect.btnMetrics.length,2,'Selection popup must render both primary and secondary buttons');
+  assert.equal(popupInspect.btnMetrics[0].text,'查词');
+  assert.equal(popupInspect.btnMetrics[1].text,'析整句');
+  assert.ok(popupInspect.btnMetrics.every(b=>b.rect.height<=32&&b.rect.width>=44),'Buttons must stay crisp single-line pills: '+JSON.stringify(popupInspect.btnMetrics));
+  assert.ok(Math.abs(popupInspect.btnMetrics[0].rect.top-popupInspect.btnMetrics[1].rect.top)<2,'Buttons must align on one single row');
+  assert.ok(popupInspect.btnMetrics[1].rect.right<=popupInspect.popupRect.right+1,'Buttons must stay cleanly inside Zotero 182px popup width');
+  assert.equal(popupInspect.containerBorderTop,'0px','No duplicate double border inside Zotero custom-sections');
+
+  // Capture screenshot of the REAL Zotero selection popup!
+  await m.screenshot(join(out,'zotero-selection-popup.png'));
+  report.screenshots.push('zotero-selection-popup.png');
+
+  // Click primary '查词' button -> MUST dismiss Zotero popup AND immediately generate in ONE click!
+  const oneClickRes=await m.evalAsync(`
+    const [done]=arguments;
+    (async()=>{
+      try{
+        const reader=Zotero.Reader._readers.at(-1);
+        const outerDoc=reader._iframeWindow.document;
+        const primaryBtn=outerDoc.querySelector('.selection-popup .cr-sel-btn.is-primary');
+        primaryBtn.click();
+        await Zotero.Promise.delay(120);
+        const popupDismissed=!outerDoc.querySelector('.selection-popup');
+        let sawSelectionConfirm=false,renderedTitle='',renderedMeaning='';
+        for(let i=0;i<60;i++){
+          const frame=Zotero.ContextReader.cardHost.frameElement;
+          const doc=frame?.contentDocument;
+          if(doc?.querySelector('.selection-footer #run'))sawSelectionConfirm=true;
+          renderedTitle=doc?.querySelector('.term-title')?.textContent||'';
+          renderedMeaning=doc?.querySelector('.context-meaning')?.textContent||'';
+          if(renderedTitle==='hone'&&renderedMeaning)break;
+          await Zotero.Promise.delay(100);
+        }
+        Zotero.ContextReader.cardHost.close();
+        done({ok:true,popupDismissed,sawSelectionConfirm,renderedTitle,renderedMeaning});
+      }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
+    })();
+  `,[]);
+  assert.equal(oneClickRes.ok,true,oneClickRes.error);
+  assert.equal(oneClickRes.popupDismissed,true,'Clicking Zotero selection action must immediately dismiss Zotero native popup');
+  assert.equal(oneClickRes.sawSelectionConfirm,false,'Clicking Zotero selection action must NOT show a second confirmation click');
+  assert.equal(oneClickRes.renderedTitle,'hone');
+  pass('Zotero selection popup renders crisp 1-row buttons with zero double divider and generates in ONE click');
+
   // 6. Open native Zotero Library Tab & Settings Tab + test Zotero deep-link jump
   const tabsRes=await m.evalAsync(`
     const [attKey,done]=arguments;
@@ -461,33 +591,39 @@ try{
         await Zotero.ContextReader.openLibrary();
         await Zotero.Promise.delay(900);
         const libTab=Zotero.getMainWindow().document.querySelector('#cr-tab-library iframe');
-        let libRows=0,railText='';
+        let libRows=0,railText='',hasAutoDetail=false;
         for(let i=0;i<30;i++){
           libRows=libTab?.contentDocument?.querySelectorAll('.entry-row')?.length||0;
           railText=libTab?.contentDocument?.querySelector('.cloud-rail')?.textContent||'';
-          if(libRows>=4&&railText.includes('本机联动已就绪'))break;
+          hasAutoDetail=!!libTab?.contentDocument?.querySelector('#reader-detail .term-title');
+          if(libRows>=5&&railText.includes('本机联动已就绪')&&hasAutoDetail)break;
           await Zotero.Promise.delay(100);
         }
         await Zotero.ContextReader.openSettings();
         await Zotero.Promise.delay(900);
         const optTab=Zotero.getMainWindow().document.querySelector('#cr-tab-settings iframe');
-        let hasZoteroReading=false,hasPairToken=false;
+        let hasZoteroReading=false,hasZoteroNavLink=false,hasPairToken=false,hasSummaryStatus=false;
         for(let i=0;i<30;i++){
           hasZoteroReading=!!optTab?.contentDocument?.querySelector('#zotero-reading');
+          hasZoteroNavLink=!!optTab?.contentDocument?.querySelector('.settings-nav a[href="#zotero-reading"]');
           hasPairToken=!!optTab?.contentDocument?.querySelector('#zotero-pair-token')?.textContent;
-          if(hasZoteroReading&&hasPairToken)break;
+          hasSummaryStatus=!!optTab?.contentDocument?.querySelector('.summary-status')?.textContent?.includes('已就绪');
+          if(hasZoteroReading&&hasZoteroNavLink&&hasPairToken&&hasSummaryStatus)break;
           await Zotero.Promise.delay(100);
         }
-        done({ok:true,libRows,railText,hasZoteroReading,hasPairToken});
+        done({ok:true,libRows,railText,hasAutoDetail,hasZoteroReading,hasZoteroNavLink,hasPairToken,hasSummaryStatus});
       }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
     })();
   `,[pdfResult.attKey]);
   assert.equal(tabsRes.ok,true,tabsRes.error);
-  assert.equal(tabsRes.libRows,4);
+  assert.equal(tabsRes.libRows,5);
+  assert.equal(tabsRes.hasAutoDetail,true,'Zotero Library tab should auto-select the first entry on wide desktop');
   assert.ok(tabsRes.railText.includes('本机联动已就绪'),`Expected calm local-sync rail status, got: ${tabsRes.railText}`);
   assert.ok(!tabsRes.railText.includes('应用配置缺失'),'Zotero sidebar should not show scary missing-config warning');
   assert.equal(tabsRes.hasZoteroReading,true);
+  assert.equal(tabsRes.hasZoteroNavLink,true,'Zotero Settings sidebar must include 论文阅读 navigation link');
   assert.equal(tabsRes.hasPairToken,true);
+  assert.equal(tabsRes.hasSummaryStatus,true,'Local sync summary must surface live ready status');
 
   // Screenshot Settings tab (scrolled to cloud/Zotero section) before jumping back to PDF
   await m.evalAsync(`const [done]=arguments;(async()=>{const f=Zotero.getMainWindow().document.querySelector('#cr-tab-settings iframe');f?.contentDocument?.querySelector('#zotero-reading')?.scrollIntoView({block:'start'});await Zotero.Promise.delay(250);done(true);})();`,[]);
@@ -503,6 +639,135 @@ try{
   await m.evalAsync(`const [done]=arguments;(async()=>{await Zotero.ContextReader.openLibrary();await Zotero.Promise.delay(600);done(true);})();`,[]);
   await m.screenshot(join(out,'zotero-library-tab.png'));
   report.screenshots.push('zotero-library-tab.png');
+
+  // 6b. Real Playwright Chromium -> Real Zotero 10 ChatGPT OAuth Loopback + RS256 JWKS verification!
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const oauthJwk=await exportJWK(publicKey);oauthJwk.kid='zotero-e2e-kid';
+  const issuer='https://auth.openai.com',oauthClientId='oaiapp_zotero_e2e';
+  let issuedNonce='';
+  const oauthMockServer=http.createServer(async(req,res)=>{
+    const u=new URL(req.url,'http://127.0.0.1');
+    if(u.pathname==='/.well-known/openid-configuration'){
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks',revocation_endpoint:issuer+'/revoke'}));
+      return;
+    }
+    if(u.pathname==='/jwks'){
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({keys:[oauthJwk]}));
+      return;
+    }
+    if(u.pathname==='/token'){
+      const idToken=await new SignJWT({nonce:issuedNonce,email:'scholar@example.edu',name:'Scholar'})
+        .setProtectedHeader({alg:'RS256',kid:oauthJwk.kid})
+        .setIssuer(issuer).setAudience(oauthClientId).setSubject('zotero-scholar-sub')
+        .setIssuedAt().setExpirationTime('5m').sign(privateKey);
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({access_token:'ZOTERO_OAUTH_ACCESS_SECRET',refresh_token:'ZOTERO_OAUTH_REFRESH_SECRET',token_type:'Bearer',expires_in:3600,scope:'openid offline_access chatgpt.tokens.use.direct',id_token:idToken}));
+      return;
+    }
+    if(u.pathname==='/v1/models'){
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({models:[{slug:'gpt-6-luna',display_name:'GPT-6 Luna',visibility:'list'}]}));
+      return;
+    }
+    res.writeHead(404);res.end();
+  });
+  await new Promise(r=>oauthMockServer.listen(0,'127.0.0.1',r));
+  const oauthMockOrigin=`http://127.0.0.1:${oauthMockServer.address().port}`;
+  let oauthBrowser;
+  try{
+    const startRes=await m.evalAsync(`
+      const [mockOrigin,done]=arguments;
+      (async()=>{
+        try{
+          const esmGlobal=Cu.getGlobalForObject(Zotero.ContextReader.repository);
+          if(!esmGlobal.__crOrigFetch){
+            esmGlobal.__crOrigFetch=esmGlobal.fetch;
+            esmGlobal.fetch=(input,init)=>{
+              const raw=String(input?.url||input||'');
+              if(raw.startsWith('https://auth.openai.com/')){
+                const u=new URL(raw);
+                return esmGlobal.__crOrigFetch(mockOrigin+u.pathname+u.search,init);
+              }
+              if(raw==='https://api.openai.com/v1/models'){
+                return esmGlobal.__crOrigFetch(mockOrigin+'/v1/models',init);
+              }
+              return esmGlobal.__crOrigFetch(input,init);
+            };
+          }
+          await Zotero.ContextReader.openSettings();
+          await Zotero.Promise.delay(600);
+          const optTab=Zotero.getMainWindow().document.querySelector('#cr-tab-settings iframe');
+          const oauthRadio=optTab.contentDocument.querySelector('input[name="mode"][value="oauth"]');
+          oauthRadio.click();
+          await Zotero.Promise.delay(300);
+          let launchedUrl='';
+          const origLaunch=Zotero.launchURL;
+          Zotero.launchURL=u=>{launchedUrl=u;};
+          optTab.contentDocument.querySelector('#sign-in').click();
+          for(let i=0;i<60&&!launchedUrl;i++)await Zotero.Promise.delay(100);
+          Zotero.launchURL=origLaunch;
+          done({ok:!!launchedUrl,launchedUrl});
+        }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
+      })();
+    `,[oauthMockOrigin]);
+    assert.equal(startRes.ok,true,startRes.error||'Zotero OAuth did not launch URL');
+    const authUrl=new URL(startRes.launchedUrl);
+    const redirectUri=authUrl.searchParams.get('redirect_uri');
+    const state=authUrl.searchParams.get('state');
+    issuedNonce=authUrl.searchParams.get('nonce');
+    assert.equal(redirectUri,'http://127.0.0.1:43821/auth/callback');
+
+    oauthBrowser=await chromium.launch({headless:true});
+    const page=await oauthBrowser.newPage();
+    // Stale callback with mismatched state must NOT kill the active loopback listener
+    const staleResp=await page.goto(`${redirectUri}?code=stale&state=wrong-state&client_id=${oauthClientId}`,{waitUntil:'load'});
+    assert.equal(staleResp.status(),200);
+    assert.ok((await page.locator('body').innerText()).includes('已过期'));
+
+    // Real 302 redirect from synthetic IdP -> real Zotero HttpServer loopback!
+    const validCb=`${redirectUri}?code=ac.1.${'Z'.repeat(180)}&state=${encodeURIComponent(state)}&client_id=${oauthClientId}`;
+    await page.route('https://synthetic-idp.test/**',route=>route.fulfill({status:302,headers:{Location:validCb}}));
+    const okResp=await page.goto('https://synthetic-idp.test/finish',{waitUntil:'load'});
+    assert.equal(okResp.status(),200);
+    const receiptText=await page.locator('body').innerText();
+    assert.ok(receiptText.includes('ChatGPT 授权回调已收到'),'Expected UTF-8 receipt HTML, got: '+receiptText);
+    // Quick reload during grace window must also return 200 receipt (no ERR_CONNECTION_REFUSED)
+    const reloadResp=await page.reload({waitUntil:'load'});
+    assert.equal(reloadResp.status(),200);
+
+    const oauthAfter=await m.evalAsync(`
+      const [done]=arguments;
+      (async()=>{
+        try{
+          const optTab=Zotero.getMainWindow().document.querySelector('#cr-tab-settings iframe');
+          let heading='';
+          for(let i=0;i<60;i++){
+            heading=optTab?.contentDocument?.querySelector('#auth-card h2')?.textContent||'';
+            if(heading.includes('ChatGPT 已登录'))break;
+            await Zotero.Promise.delay(150);
+          }
+          const st=await Zotero.ContextReader.rpc('CR_OAUTH_STATE');
+          const cfg=await Zotero.ContextReader.rpc('CR_GET_SETTINGS');
+          const vaultRaw=await IOUtils.readUTF8(Zotero.ContextReader.vault.path);
+          const esmGlobal=Cu.getGlobalForObject(Zotero.ContextReader.repository);
+          if(esmGlobal.__crOrigFetch){esmGlobal.fetch=esmGlobal.__crOrigFetch;delete esmGlobal.__crOrigFetch;}
+          done({ok:true,heading,sharing:st.session.sharing,email:st.session.identity?.email,oauthModel:cfg.oauthModel,vaultHasPlaintext:vaultRaw.includes('ZOTERO_OAUTH_')});
+        }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
+      })();
+    `,[]);
+    assert.equal(oauthAfter.ok,true,oauthAfter.error);
+    assert.equal(oauthAfter.heading,'ChatGPT 已登录');
+    assert.equal(oauthAfter.sharing,true);
+    assert.equal(oauthAfter.email,'scholar@example.edu');
+    assert.equal(oauthAfter.oauthModel,'gpt-6-luna');
+    assert.equal(oauthAfter.vaultHasPlaintext,false);
+    pass('real Chromium OAuth redirect completes Zotero HttpServer loopback, RS256 JWKS verification, and NSS vault storage');
+  }finally{
+    if(oauthBrowser)await oauthBrowser.close().catch(()=>{});
+    await new Promise(r=>oauthMockServer.close(r));
+  }
 
   // 7. Verify clean uninstall / shutdown leaves zero leaked overlays or globals
   const cleanRes=await m.evalAsync(`

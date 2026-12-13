@@ -115,6 +115,7 @@ export function createZoteroGoogleIdentity({
     const loopback=startLoopback({
       port:0,
       expectedPath:'/oauth/google',
+      expectedState:state,
       timeoutMs:300000,
       title:'语境 Google Drive 同步',
       successMessage:'Google Drive 授权已完成，请关闭此标签页并返回 Zotero。',
@@ -160,7 +161,8 @@ export function createZoteroGoogleIdentity({
       return {token:next.accessToken,grantedScopes};
     }finally{
       if(activeLoopback===loopback)activeLoopback=null;
-      loopback.close();
+      if(typeof loopback.finishGracefully==='function'&&loopback.settled)loopback.finishGracefully();
+      else loopback.close();
     }
   }
 

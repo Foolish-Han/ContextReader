@@ -1,6 +1,8 @@
 import {errorText} from '../shared/core.mjs';
 
 const ROUTE='/context-reader/sync';
+const MAX_BODY_BYTES=26*1024*1024;
+const encoder=new TextEncoder();
 
 function constantTimeEqual(a,b){
   const left=String(a||''),right=String(b||'');
@@ -15,19 +17,37 @@ function originAllowed(origin){
   return /^chrome-extension:\/\/[a-p]{32}$/i.test(origin);
 }
 
+function refererAllowed(referer){
+  if(!referer)return true;
+  return /^chrome-extension:\/\/[a-p]{32}(?:\/|$)/i.test(referer);
+}
+
+function loadHttpServerCtor(){
+  const mod=ChromeUtils.importESModule('chrome://remote/content/server/httpd.sys.mjs');
+  return mod.HttpServer||mod.nsHttpServer;
+}
+
+function statusTextFor(code){
+  return ({200:'OK',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',405:'Method Not Allowed',413:'Payload Too Large',500:'Internal Server Error'})[code]||'OK';
+}
+
 // Exposes a pairing-token-protected loopback CRDT knowledge sync route on
 // Zotero's built-in 127.0.0.1 HTTP server (Zotero.Server.Endpoints) with an
-// optional standalone nsIServerSocket fallback when Zotero.Server isn't bound
+// optional standalone Gecko HttpServer fallback when Zotero.Server isn't bound
 // (e.g. secondary isolated test profile). Never serves credentials or tasks.
 export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}}={}){
   let registered=false;
-  let fallbackSocket=null;
+  let fallbackServer=null;
   let activePort=0;
 
   async function handleRequest({method,headers={},body=''}){
     const lower=Object.fromEntries(Object.entries(headers).map(([k,v])=>[k.toLowerCase(),v]));
-    if(!originAllowed(lower.origin)){
+    if(!originAllowed(lower.origin)||!refererAllowed(lower.referer)){
       return {status:403,body:JSON.stringify({ok:false,error:'Forbidden origin'})};
+    }
+    const fetchMode=String(lower['sec-fetch-mode']||'').toLowerCase();
+    if(fetchMode==='no-cors'||fetchMode==='navigate'){
+      return {status:403,body:JSON.stringify({ok:false,error:'Forbidden fetch mode'})};
     }
     const expected=await getToken();
     if(!constantTimeEqual(lower['x-context-reader-token'],expected)){
@@ -60,6 +80,11 @@ export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}
         supportedMethods:['GET','POST'],
         supportedDataTypes:['application/json'],
         permitBookmarklet:false,
+        // Chrome extension fetch() sends a Mozilla/ User-Agent and chrome-extension://
+        // Origin. Opt out of Zotero.Server's generic browser socket-drop guard and
+        // enforce strict chrome-extension Origin + Referer + pairing-token checks above
+        // (while Chrome v0.9.1+ also sends Zotero-Allowed-Request: true).
+        allowRequestsFromUnsafeWebContent:true,
         async init(requestData){
           const headers={};
           if(requestData?.headers){
@@ -70,7 +95,10 @@ export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}
             headers,
             body:requestData?.data??'',
           });
-          return [result.status,'application/json',result.body];
+          // Zotero.Server.responseCodes omits 401/405; map to 403/400 so status
+          // lines stay RFC-valid (Chrome local-sync treats both 401 and 403 as invalid token).
+          const httpStatus=result.status===401?403:result.status===405?400:result.status;
+          return [httpStatus,'application/json',result.body];
         },
       };
       Zotero.Server.Endpoints[ROUTE]=Endpoint;
@@ -82,85 +110,74 @@ export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}
     }
   }
 
-  function startFallbackSocket(port=0){
+  function startFallbackServer(port=0){
     try{
-      const sock=Cc['@mozilla.org/network/server-socket;1'].createInstance(Ci.nsIServerSocket);
-      sock.init(port,true,-1);
-      fallbackSocket=sock;
-      activePort=sock.port;
-      const encoder=new TextEncoder();
-      const decoder=new TextDecoder();
-      sock.asyncListen({
-        onSocketAccepted(_s,transport){
-          const input=transport.openInputStream(0,0,0);
-          const output=transport.openOutputStream(Ci.nsITransport.OPEN_BLOCKING,0,0);
-          const asyncInput=input.QueryInterface(Ci.nsIAsyncInputStream);
-          const binaryIn=Cc['@mozilla.org/binaryinputstream;1'].createInstance(Ci.nsIBinaryInputStream);
-          binaryIn.setInputStream(input);
-          const chunks=[];
-          let total=0,headerEnd=-1,contentLength=0,parsedMeta=null;
-
-          const sendAndClose=(status,json)=>{
-            try{
-              const bytes=encoder.encode(json);
-              const hdr=encoder.encode(`HTTP/1.1 ${status} OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n`);
-              const out=new Uint8Array(hdr.length+bytes.length);
-              out.set(hdr,0);out.set(bytes,hdr.length);
-              const binOut=Cc['@mozilla.org/binaryoutputstream;1'].createInstance(Ci.nsIBinaryOutputStream);
-              binOut.setOutputStream(output);
-              binOut.writeByteArray(out);
-              binOut.flush();
-              binOut.close();
-            }catch{}
-            try{transport.close(Cr.NS_OK);}catch{}
-          };
-
-          const pump=()=>{
-            try{
-              const avail=input.available();
-              if(avail>0){
-                const chunk=new Uint8Array(binaryIn.readByteArray(Math.min(avail,262144)));
-                chunks.push(chunk);
+      const HttpServer=loadHttpServerCtor();
+      const server=new HttpServer();
+      const sendJson=(response,httpVersion,status,json)=>{
+        const bytes=encoder.encode(json);
+        response.setStatusLine(httpVersion||'1.1',status,statusTextFor(status));
+        response.setHeader('Content-Type','application/json; charset=utf-8',false);
+        response.setHeader('Content-Length',String(bytes.length),false);
+        response.setHeader('Cache-Control','no-store',false);
+        response.setHeader('Connection','close',false);
+        if(bytes.length>0){
+          const bin=Cc['@mozilla.org/binaryoutputstream;1'].createInstance(Ci.nsIBinaryOutputStream);
+          bin.setOutputStream(response.bodyOutputStream);
+          bin.writeByteArray(bytes);
+        }
+      };
+      server.registerPathHandler(ROUTE,(request,response)=>{
+        response.processAsync();
+        (async()=>{
+          try{
+            const headers={};
+            const enumHeaders=request.headers;
+            while(enumHeaders.hasMoreElements()){
+              const name=enumHeaders.getNext().QueryInterface(Ci.nsISupportsString).data;
+              headers[name.toLowerCase()]=request.getHeader(name);
+            }
+            const len=Number(headers['content-length']||0);
+            if(len>MAX_BODY_BYTES){
+              sendJson(response,request.httpVersion,413,JSON.stringify({ok:false,error:'Payload too large'}));
+              return;
+            }
+            let body='';
+            if(request.method==='POST'&&request.bodyInputStream){
+              const binIn=Cc['@mozilla.org/binaryinputstream;1'].createInstance(Ci.nsIBinaryInputStream);
+              binIn.setInputStream(request.bodyInputStream);
+              const chunks=[];
+              let total=0;
+              while(true){
+                let avail=0;
+                try{avail=binIn.available();}catch{break;}
+                if(avail<=0)break;
+                const chunk=new Uint8Array(binIn.readByteArray(Math.min(avail,262144)));
                 total+=chunk.length;
-                if(total>26*1024*1024){sendAndClose(413,JSON.stringify({ok:false,error:'Payload too large'}));return;}
+                if(total>MAX_BODY_BYTES){
+                  sendJson(response,request.httpVersion,413,JSON.stringify({ok:false,error:'Payload too large'}));
+                  return;
+                }
+                chunks.push(chunk);
               }
               const merged=new Uint8Array(total);
               let off=0;for(const c of chunks){merged.set(c,off);off+=c.length;}
-              if(headerEnd<0){
-                for(let i=0;i<=merged.length-4;i++){
-                  if(merged[i]===13&&merged[i+1]===10&&merged[i+2]===13&&merged[i+3]===10){headerEnd=i+4;break;}
-                }
-                if(headerEnd>=0){
-                  const headText=decoder.decode(merged.subarray(0,headerEnd-4));
-                  const lines=headText.split('\r\n');
-                  const [method='',path='']=lines[0].split(' ');
-                  const headers={};
-                  for(const line of lines.slice(1)){
-                    const idx=line.indexOf(':');
-                    if(idx>0)headers[line.slice(0,idx).trim().toLowerCase()]=line.slice(idx+1).trim();
-                  }
-                  contentLength=Number(headers['content-length']||0);
-                  parsedMeta={method,path,headers};
-                }
-              }
-              if(headerEnd<0||total-headerEnd<contentLength){
-                asyncInput.asyncWait({onInputStreamReady:pump},0,0,Services.tm.currentThread);
-                return;
-              }
-              const urlPath=parsedMeta.path.split('?')[0];
-              if(urlPath!==ROUTE){sendAndClose(404,JSON.stringify({ok:false,error:'Not found'}));return;}
-              const body=decoder.decode(merged.subarray(headerEnd,headerEnd+contentLength));
-              void handleRequest({method:parsedMeta.method,headers:parsedMeta.headers,body})
-                .then(res=>sendAndClose(res.status,res.body))
-                .catch(e=>sendAndClose(500,JSON.stringify({ok:false,error:errorText(e)})));
-            }catch{
-              try{transport.close(Cr.NS_OK);}catch{}
+              body=new TextDecoder().decode(merged);
             }
-          };
-          asyncInput.asyncWait({onInputStreamReady:pump},0,0,Services.tm.currentThread);
-        },
-        onStopListening(){},
+            const result=await handleRequest({method:request.method,headers,body});
+            sendJson(response,request.httpVersion,result.status,result.body);
+          }catch(error){
+            sendJson(response,request.httpVersion,500,JSON.stringify({ok:false,error:errorText(error)}));
+          }finally{
+            try{response.finish();}catch{}
+          }
+        })();
       });
+      server.start(port?port:-1);
+      const boundPort=server.identity.primaryPort;
+      server.identity.add('http','127.0.0.1',boundPort);
+      fallbackServer=server;
+      activePort=boundPort;
       return true;
     }catch{
       return false;
@@ -170,16 +187,16 @@ export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}
   return {
     start({allowFallback=true}={}){
       const ok=registerZoteroEndpoint();
-      if(!ok&&allowFallback)startFallbackSocket(0);
+      if(!ok&&allowFallback)startFallbackServer(0);
     },
     stop(){
       if(registered){
         try{delete Zotero.Server?.Endpoints?.[ROUTE];}catch{}
         registered=false;
       }
-      if(fallbackSocket){
-        try{fallbackSocket.close();}catch{}
-        fallbackSocket=null;
+      if(fallbackServer){
+        try{fallbackServer.stop(()=>{});}catch{}
+        fallbackServer=null;
       }
       activePort=0;
     },

@@ -92,16 +92,22 @@ test('local loopback sync server enforces pairing token, blocks web origins, and
 
   const syncServer=createZoteroSyncServer({repository:zoteroRepo,getToken:async()=>token});
 
-  // 1. Rejects wrong token & web origins
+  // 1. Rejects wrong token, web origins, web referers, and no-cors/navigate fetch modes
   const badTok=await syncServer.handleRequest({method:'GET',headers:{'x-context-reader-token':'wrong'}});
   assert.equal(badTok.status,401);
   const badOrigin=await syncServer.handleRequest({method:'GET',headers:{origin:'https://evil.example','x-context-reader-token':token}});
   assert.equal(badOrigin.status,403);
-  const okExtOrigin=await syncServer.handleRequest({method:'GET',headers:{origin:'chrome-extension://hndhiknbifkbmpebjflifdecfpcliddd','x-context-reader-token':token}});
+  const badReferer=await syncServer.handleRequest({method:'GET',headers:{referer:'https://evil.example/page','x-context-reader-token':token}});
+  assert.equal(badReferer.status,403);
+  const badMode=await syncServer.handleRequest({method:'GET',headers:{'sec-fetch-mode':'no-cors','x-context-reader-token':token}});
+  assert.equal(badMode.status,403);
+  const okExtOrigin=await syncServer.handleRequest({method:'GET',headers:{origin:'chrome-extension://hndhiknbifkbmpebjflifdecfpcliddd','sec-fetch-mode':'cors','x-context-reader-token':token}});
   assert.equal(okExtOrigin.status,200);
 
   // 2. Real HTTP loopback sync between createLocalSync (Chrome) and syncServer (Zotero)
+  let sawAllowedHeader=false;
   const server=http.createServer(async(req,res)=>{
+    if(req.headers['zotero-allowed-request']==='true')sawAllowedHeader=true;
     let body='';for await(const chunk of req)body+=chunk;
     const out=await syncServer.handleRequest({method:req.method,headers:req.headers,body});
     res.writeHead(out.status,{'Content-Type':'application/json'});
@@ -113,6 +119,7 @@ test('local loopback sync server enforces pairing token, blocks web origins, and
     const localSync=createLocalSync({repository:chromeRepo,storage:memoryStorage()});
     const state=await localSync.configure({enabled:true,endpoint,token});
     assert.equal(state.status,'synced');
+    assert.equal(sawAllowedHeader,true,'Chrome localSync must send Zotero-Allowed-Request: true');
     const cSnap=await chromeRepo.snapshot();
     const zSnap=await zoteroRepo.snapshot();
     assert.deepEqual(cSnap.entries.map(e=>e.canonical).sort(),['salient','serendipity']);

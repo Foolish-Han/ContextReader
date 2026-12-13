@@ -13,7 +13,7 @@ import {getWeReadAdapter} from './weread.mjs';
   let pageDark=detectPageDark();
   const markKinds=Object.keys(markTypes);
   let entries=[],passages=[],pageTasks=[],matcher=()=>[],marks=[],nodeHits=new WeakMap(),scanTimer;
-  let frame,host,shadow,nonce,initCard,pinned=false,hovering=false,anchorRect=null,visible=true,frameExpanded=false,geometryLocked=false,pendingGeometry=null;
+  let frame,host,shadow,nonce,initCard,pinned=false,hovering=false,anchorRect=null,visible=true,frameExpanded=false,frameWidth=430,frameHeight=240,geometryLocked=false,pendingGeometry=null;
   let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0;
   let hoverTimer,closeTimer,hoverCandidate,pointerFrame,pointerX,pointerY,prevPointerX,prevPointerY;
   const HOVER_INTENT_MS=85,CORRIDOR_INTENT_MS=170,CARD_CACHE_LIMIT=64;
@@ -88,7 +88,7 @@ import {getWeReadAdapter} from './weread.mjs';
   function close(){
     geometryLocked=false;pendingGeometry=null;cancelHover();cancelClose();
     if(pointerFrame){cancelAnimationFrame(pointerFrame);pointerFrame=0;}
-    host?.remove();host=null;frame=null;shadow=null;nonce=null;initCard=null;pinned=false;hovering=false;frameExpanded=false;
+    host?.remove();host=null;frame=null;shadow=null;nonce=null;initCard=null;pinned=false;hovering=false;frameExpanded=false;frameWidth=430;frameHeight=240;
     activeMarks=[];activeLayers=[];activeLayerIndex=0;
   }
   function invalidateCardCache(){cacheRevision++;cardCache.clear();}
@@ -106,12 +106,20 @@ import {getWeReadAdapter} from './weread.mjs';
       x=placement.left;y=placement.top;h=Math.min(h,placement.height||h);maxHeight=Math.min(820,placement.maxHeight);
     }else{
       const above=anchorRect.top-20,below=vh-y-12,moreAbove=above>below,room=Math.max(above,below);
-      if(activeMarks.length&&room>=100){
+      const anchorOnScreen=anchorRect.left>=0&&anchorRect.right<=vw&&anchorRect.top>=0&&anchorRect.bottom<=vh;
+      const rightRoom=anchorOnScreen?vw-(anchorRect.right+2)-12:0,leftRoom=anchorOnScreen?anchorRect.left-2-12:0;
+      if(activeMarks.length<=1&&room<360&&h>room+24&&(rightRoom>=w||leftRoom>=w)){
+        maxHeight=Math.min(820,vh-28);h=Math.min(h,maxHeight);
+        x=Math.max(12,Math.min(rightRoom>=w?anchorRect.right+2:anchorRect.left-w-2,vw-w-12));
+        y=Math.max(12,Math.min(anchorRect.top-24,vh-h-12));
+      }else if(activeMarks.length&&room>=100){
         // Size the scrollable body in the larger free region so a tall hover
         // card cannot cover the marks it came from. The side is height-independent.
         maxHeight=Math.min(maxHeight,room);h=Math.min(h,maxHeight);
         if(moreAbove)y=anchorRect.top-h-8;
       }else if(y+h>vh-12||anchorRect.bottom>vh/2&&anchorRect.top>=h+20)y=Math.max(12,anchorRect.top-h-8);
+      x=Math.max(12,Math.min(x,vw-w-12));
+      y=Math.max(12,Math.min(y,vh-h-12));
     }
     if(cardMaxHeight!==maxHeight){cardMaxHeight=maxHeight;frame?.contentWindow.postMessage({type:'cr-viewport',nonce,maxHeight},extensionOrigin);}
     host.style.left=x+'px';host.style.top=y+'px';host.style.width=w+'px';host.style.height=h+'px';
@@ -155,8 +163,8 @@ import {getWeReadAdapter} from './weread.mjs';
     activeLayers=[primary,...stack.slice(1).map(mark=>cardLayer(markPayload(mark,true)))];
     const layers=stack.map(layerMetadata),dark=isDark();
     const openNonce=nonce=crypto.randomUUID(),revision=++layerRevision;
-    let prefetched=cachedLayer(primary)?.result,initSent=false;
-    if(primary.key&&prefetched===undefined)void prefetchLayer(primary,result=>{
+    let prefetched=payload.autoSubmit?undefined:cachedLayer(primary)?.result,initSent=false;
+    if(primary.key&&!payload.autoSubmit&&prefetched===undefined)void prefetchLayer(primary,result=>{
       if(nonce!==openNonce||activeLayerIndex!==0||layerRevision!==revision)return;
       prefetched=result;
       if(initSent)frame.contentWindow.postMessage({type:'cr-data',nonce:openNonce,result,layerIndex:0},extensionOrigin);
@@ -174,7 +182,9 @@ import {getWeReadAdapter} from './weread.mjs';
     frame.addEventListener('load',initCard,{once:true});
     host.addEventListener('pointerenter',()=>trackCardPointer(true));
     host.addEventListener('pointerleave',()=>trackCardPointer(false));
-    shadow.append(frame);document.documentElement.append(host);position(mode==='selection'?128:220);
+    const compactStart=mode==='selection'&&!payload.autoSubmit;
+    frameWidth=compactStart?368:430;frameHeight=compactStart?112:220;
+    shadow.append(frame);document.documentElement.append(host);position(frameHeight,frameWidth);
   }
   function pinCard(){pinned=true;cancelClose();cancelHover();window.getSelection()?.removeAllRanges();}
   function switchLayer(index){
@@ -198,7 +208,7 @@ import {getWeReadAdapter} from './weread.mjs';
       geometryLocked=!!message.active;
       if(!geometryLocked&&pendingGeometry){const next=pendingGeometry;pendingGeometry=null;position(next.height,next.width);}
     }
-    if(message.type==='cr-size'){frameExpanded=!!message.expanded;position(Math.max(88,Math.min(820,Number(message.height)||240)),frameExpanded?478:430);}
+    if(message.type==='cr-size'){frameExpanded=!!message.expanded;frameWidth=Number(message.width)||(frameExpanded?478:430);frameHeight=Math.max(84,Math.min(820,Number(message.height)||240));position(frameHeight,frameWidth);}
     if(message.type==='cr-pointer'){
       if(message.inside===true)trackCardPointer(true);
       else hovering=false; // An iframe can shrink under a still pointer; only host leave schedules dismissal.
@@ -228,23 +238,23 @@ import {getWeReadAdapter} from './weread.mjs';
     }
     return {kind:kind||selectionKind(text),selected:text,sentence,context,...edges,source:site.canonicalSource(node,location.href,document.title)};
   }
-  function openSelection(original,rect){
+  function openSelection(original,rect,{autoSubmit=false}={}){
     if(!original?.selected)return;
     let request=completeTermSelection(original);
     const matches=request.kind==='term'?matcher(request.selected).filter(m=>m.start===0&&m.end===request.selected.length):[];
     if(matches.length===1)request={...request,entryId:matches[0].entry.id};
-    open({mode:'selection',request,completedWord:request.selected.length>original.selected.length},rect,true);
+    open({mode:'selection',request,completedWord:request.selected.length>original.selected.length,autoSubmit},rect,true);
   }
-  function showSelection(fallback=''){
+  function showSelection(fallback='',options={}){
     if(!enabled)return;
-    const native=weread?.selection();if(native){openSelection(native.request,native.rect);return;}
+    const native=weread?.selection();if(native){openSelection(native.request,native.rect,options);return;}
     const selection=window.getSelection();const text=norm(selection?.toString()||fallback);if(!text)return;
     if(text.length>1600){open({mode:'notice',message:'请选择较短的片段，最多 1600 个字符。'},selection?.rangeCount?selection.getRangeAt(0).getBoundingClientRect():{left:24,top:40,bottom:60},true);return;}
     const range=selection?.rangeCount&&!selection.isCollapsed?selection.getRangeAt(0):null;
     const node=range?.commonAncestorContainer,element=node?.nodeType===Node.TEXT_NODE?node.parentElement:node;
     if(site.extraOutsideSelector&&element?.closest?.(site.extraOutsideSelector))return;
     const rect=range?.getBoundingClientRect();
-    openSelection(selectionPayload(text,range),rect&&rect.width?rect:{left:24,top:40,bottom:60});
+    openSelection(selectionPayload(text,range),rect&&rect.width?rect:{left:24,top:40,bottom:60},options);
   }
   function clearHighlights(){for(const kind of markKinds)window.CSS?.highlights?.delete('context-reader-'+kind);}
   const urlSignature=urls=>JSON.stringify([...urls].sort());
@@ -499,7 +509,7 @@ import {getWeReadAdapter} from './weread.mjs';
   window.addEventListener('hashchange',onRouteChange);
   window.navigation?.addEventListener?.('currententrychange',onRouteChange);
   window.addEventListener('scroll',()=>{if(!pinned)close();if(location.href!==lastHref&&safeUrl(location.href)!==lastLocation)onRouteChange();},{passive:true});
-  window.addEventListener('resize',()=>{if(!frame)return;if(!pinned){close();return;}position(host.clientHeight,frameExpanded?478:430);});
+  window.addEventListener('resize',()=>{if(!frame)return;if(!pinned){close();return;}position(frameHeight||host.clientHeight,frameWidth||(frameExpanded?478:430));});
   const ownNode=node=>node===style||node.id==='context-reader-host';
   const observer=new MutationObserver(changes=>{if(!enabled||changes.every(c=>ownNode(c.target)||host?.contains(c.target)||(c.type==='childList'&&[...c.addedNodes,...c.removedNodes].length&&[...c.addedNodes,...c.removedNodes].every(ownNode))))return;scheduleScan();});
   weread?.subscribe(event=>{if(!enabled)return;if(event.type==='selection')openSelection(event.request,event.rect);if(event.type==='native')close();if(event.type==='content'){if(event.pageChanged&&!geometryLocked)close();scheduleScan();}});
@@ -513,6 +523,6 @@ import {getWeReadAdapter} from './weread.mjs';
     else{invalidateCardCache();observer.disconnect();clearTimeout(scanTimer);scanTimer=null;close();marks=[];nodeHits=new WeakMap();entries=[];matcher=()=>[];clearHighlights();style.remove();}
   }
   const pageState=()=>({enabled,marks:enabled&&visible,count:marks.filter(m=>!m.task).length,pendingCount:marks.filter(m=>m.task).length,...(weread?{readingSupport:weread.state()}:{})});
-  chrome.runtime.onMessage.addListener((message,_sender,respond)=>{if(message.type==='CR_APPEARANCE_CHANGED'){appearancePreference=message.appearance;updateAppearance();respond({ok:true});}if(message.type==='CR_INDEX_CHANGED'){invalidateCardCache();void refresh();respond({ok:true});}if(message.type==='CR_EXPLAIN_SELECTION'){showSelection(message.text);respond({ok:enabled});}if(message.type==='CR_PAGE_STATE')respond(pageState());if(message.type==='CR_READING_CHANGED'){policyRevision++;applyEnabled(message.enabled);respond(pageState());}if(message.type==='CR_TOGGLE_MARKS'){if(enabled){visible=!visible;scan();close();}respond(pageState());}});
+  chrome.runtime.onMessage.addListener((message,_sender,respond)=>{if(message.type==='CR_APPEARANCE_CHANGED'){appearancePreference=message.appearance;updateAppearance();respond({ok:true});}if(message.type==='CR_INDEX_CHANGED'){invalidateCardCache();void refresh();respond({ok:true});}if(message.type==='CR_EXPLAIN_SELECTION'){showSelection(message.text,{autoSubmit:true});respond({ok:enabled});}if(message.type==='CR_PAGE_STATE')respond(pageState());if(message.type==='CR_READING_CHANGED'){policyRevision++;applyEnabled(message.enabled);respond(pageState());}if(message.type==='CR_TOGGLE_MARKS'){if(enabled){visible=!visible;scan();close();}respond(pageState());}});
   void call('CR_READING_POLICY').then(policy=>{if(!policyRevision)applyEnabled(policy.enabled);if(enabled&&window.getSelection()?.toString().trim())showSelection();}).catch(()=>{});
 })();

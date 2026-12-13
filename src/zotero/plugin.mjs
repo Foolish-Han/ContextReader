@@ -6,7 +6,7 @@ import {createCloudSync} from '../background/cloud-sync.mjs';
 import {createEngine} from '../background/engine.mjs';
 import {resolveRuntimeApis,createZoteroLibraryAdapter,createZoteroStateStore,createMemorySessionStore} from './runtime.mjs';
 import {createZoteroVault} from './vault.mjs';
-import {startLoopbackListener} from './loopback.mjs';
+import {startLoopbackListener,closeAllLoopbacks} from './loopback.mjs';
 import {createZoteroGoogleIdentity} from './google-auth.mjs';
 import {createZoteroSyncServer} from './sync-server.mjs';
 import {createCardHost} from './card-host.mjs';
@@ -161,9 +161,14 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
       ResponseCtor:apis.Response,
       agentNameHint:'Context Reader for Zotero',
       openAuth:async({id:attemptId,url,onCallback})=>{
+        for(const [prevId,prevLb] of [...activeOAuthLoopbacks]){
+          try{prevLb.close();}catch{}
+          activeOAuthLoopbacks.delete(prevId);
+        }
         const loopback=startLoopbackListener({
           port:callbackPort,
           expectedPath:'/auth/callback',
+          expectedState:attemptId,
           timeoutMs:600000,
           title:'语境 ChatGPT 登录',
           successMessage:'ChatGPT 授权回调已收到，请关闭此页面并返回 Zotero。',
@@ -186,7 +191,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
       },
       finishAuth:async tabId=>{
         const lb=activeOAuthLoopbacks.get(tabId);
-        if(lb){lb.close();activeOAuthLoopbacks.delete(tabId);}
+        if(lb){lb.finishGracefully();activeOAuthLoopbacks.delete(tabId);}
       },
     });
 
@@ -413,6 +418,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
     if(cloudWakeTimer){try{apis?.clearInterval(cloudWakeTimer);}catch{}cloudWakeTimer=null;}
     for(const lb of activeOAuthLoopbacks.values()){try{lb.close();}catch{}}
     activeOAuthLoopbacks.clear();
+    try{closeAllLoopbacks();}catch{}
     try{readerController?.stop();}catch{}
     try{cardHost?.close();}catch{}
     try{tabsController?.closeAll();}catch{}
