@@ -326,8 +326,17 @@ export function createReaderController({
       const internal=reader?._internalReader;
       const views=Array.isArray(internal?._views)?internal._views:[internal?._primaryView,internal?._secondaryView].filter(Boolean);
       for(const view of views){
-        try{view?._setSelectionRanges?.([]);}catch{}
+        // Always use Zotero's own clearSelection() (or _setSelectionRanges() with
+        // no args) so _selectionRanges stays a content-compartment Array; passing
+        // a chrome-compartment [] triggers Xray Permission Denied on all later clicks.
+        if(typeof view?.clearSelection==='function'){
+          try{view.clearSelection();}catch{}
+        }else if(typeof view?._setSelectionRanges==='function'){
+          try{view._setSelectionRanges();}catch{}
+        }
+        try{view?._clearPointerAction?.();}catch{}
         try{view?._onSetSelectionPopup?.(null);}catch{}
+        try{view?._render?.();}catch{}
       }
       const outerWin=reader?._iframeWindow;
       if(internal?._updateState){

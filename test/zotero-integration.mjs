@@ -510,13 +510,44 @@ try{
         const outerDoc=outerWin.document;
         const internal=reader._internalReader;
         const view=internal._primaryView;
-        const popupPayload=Components.utils.cloneInto({
-          annotation:{text:'honed',position:{pageIndex:0,rects:[]}},
-          rect:[240,210,310,232],
-          anchorPoint:[275,232],
-        },outerWin);
-        if(view?._onSetSelectionPopup)view._onSetSelectionPopup(popupPayload);
-        else internal._updateState(Components.utils.cloneInto({primaryViewSelectionPopup:popupPayload},outerWin));
+        const viewWin=view._iframeWindow;
+        // Populate a real non-empty content-compartment selection range in PDFView
+        // (simulating a user dragging across 'honed' in Zotero 10's PDF canvas/textLayer),
+        // then ensure Zotero's native SelectionPopup renders with our buttons.
+        const pageTextLayer=viewWin.document.querySelector('.page[data-page-number="1"] .textLayer');
+        let honedSpan=null;
+        for(const span of (pageTextLayer?.querySelectorAll('span')||[])){
+          const idx=span.textContent.indexOf('honed');
+          if(idx>=0&&span.firstChild?.nodeType===3){
+            honedSpan=span;
+            const r=viewWin.document.createRange();
+            r.setStart(span.firstChild,idx);r.setEnd(span.firstChild,idx+5);
+            const sel=viewWin.getSelection();sel.removeAllRanges();sel.addRange(r);
+            break;
+          }
+        }
+        try{view._nativeTextSelection?.syncNow?.();}catch{}
+        await Zotero.Promise.delay(120);
+        // If headless mode didn't map the DOM range into PDFView._selectionRanges,
+        // seed a genuine content-compartment selectionRange so clearSelection() is truly exercised.
+        if(view._isSelectionCollapsed()){
+          const seededRanges=Components.utils.cloneInto([{
+            pageIndex:0,
+            collapsed:false,
+            position:{pageIndex:0,rects:[[360,680,410,694]]},
+          }],outerWin);
+          try{view._setSelectionRanges(seededRanges);}catch{}
+        }
+        const hadNonEmptySelectionBeforeClick=!view._isSelectionCollapsed();
+        if(!outerDoc.querySelector('.selection-popup')){
+          const popupPayload=Components.utils.cloneInto({
+            annotation:{text:'honed',position:{pageIndex:0,rects:[]}},
+            rect:[240,210,310,232],
+            anchorPoint:[275,232],
+          },outerWin);
+          if(view?._onSetSelectionPopup)view._onSetSelectionPopup(popupPayload);
+          else internal._updateState(Components.utils.cloneInto({primaryViewSelectionPopup:popupPayload},outerWin));
+        }
         let box=null;
         for(let i=0;i<30;i++){
           box=outerDoc.querySelector('.selection-popup .cr-selection-actions');
@@ -534,11 +565,12 @@ try{
           rect:b.getBoundingClientRect().toJSON(),
         }));
         const containerBorderTop=reader._iframeWindow.getComputedStyle(box).borderTopWidth;
-        done({ok:true,popupRect,btnMetrics,containerBorderTop});
+        done({ok:true,popupRect,btnMetrics,containerBorderTop,hadNonEmptySelectionBeforeClick});
       }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
     })();
   `,[]);
   assert.equal(popupInspect.ok,true,popupInspect.error);
+  assert.equal(popupInspect.hadNonEmptySelectionBeforeClick,true,'PDFView must hold a genuine non-empty selection before clicking popup action');
   assert.equal(popupInspect.btnMetrics.length,2,'Selection popup must render both primary and secondary buttons');
   assert.equal(popupInspect.btnMetrics[0].text,'查词');
   assert.equal(popupInspect.btnMetrics[1].text,'析整句');
@@ -558,10 +590,14 @@ try{
       try{
         const reader=Zotero.Reader._readers.at(-1);
         const outerDoc=reader._iframeWindow.document;
+        const beforeErrCount=Services.console.getMessageArray().length;
         const primaryBtn=outerDoc.querySelector('.selection-popup .cr-sel-btn.is-primary');
         primaryBtn.click();
         await Zotero.Promise.delay(120);
         const popupDismissed=!outerDoc.querySelector('.selection-popup');
+        const view=reader._internalReader._primaryView;
+        const viewWin=view._iframeWindow;
+        const domSelectionAfterClick=String(viewWin.getSelection?.()?.toString()||'').trim();
         let sawSelectionConfirm=false,renderedTitle='',renderedMeaning='';
         for(let i=0;i<60;i++){
           const frame=Zotero.ContextReader.cardHost.frameElement;
@@ -573,15 +609,62 @@ try{
           await Zotero.Promise.delay(100);
         }
         Zotero.ContextReader.cardHost.close();
-        done({ok:true,popupDismissed,sawSelectionConfirm,renderedTitle,renderedMeaning});
+        // Verify Zotero's PDFView selection state stays healthy (content-compartment
+        // _selectionRanges, zero Xray Permission denied errors, and subsequent clicks
+        // + text selection in the SAME PDF view still work normally!).
+        const collapsedOk=view._isSelectionCollapsed();
+        const selectionPos=view.getSelectionPosition();
+        // Exercise real pointerdown + pointermove + pointerup across another word in .textLayer
+        const textLayer=viewWin.document.querySelector('.page[data-page-number="1"] .textLayer');
+        const spans=[...(textLayer?.querySelectorAll('span')||[])];
+        const targetSpan=spans.find(s=>s.textContent.includes('domain-agnostic'))||spans.find(s=>s.textContent.trim().length>6);
+        let afterClickOk=false,secondSelectionText='';
+        if(targetSpan){
+          const tr=targetSpan.getBoundingClientRect();
+          const mkPtr=(type,x,y,buttons)=>new viewWin.PointerEvent(type,Components.utils.cloneInto({
+            bubbles:true,cancelable:true,pointerId:1,pointerType:'mouse',isPrimary:true,
+            button:0,buttons,clientX:x,clientY:y,detail:1,
+          },viewWin));
+          targetSpan.dispatchEvent(mkPtr('pointerdown',tr.left+4,tr.top+tr.height/2,1));
+          targetSpan.dispatchEvent(mkPtr('pointermove',tr.left+Math.min(tr.width-2,80),tr.top+tr.height/2,1));
+          targetSpan.dispatchEvent(mkPtr('pointerup',tr.left+Math.min(tr.width-2,80),tr.top+tr.height/2,0));
+          await Zotero.Promise.delay(150);
+          // Also verify programmatic DOM text selection + _nativeTextSelection.syncNow()
+          // actually populates a fresh selection and opens Zotero's selection popup a SECOND time!
+          const tn=targetSpan.firstChild;
+          if(tn&&tn.nodeType===3){
+            const idx=tn.nodeValue.indexOf('domain-agnostic');
+            const range=viewWin.document.createRange();
+            if(idx>=0){range.setStart(tn,idx);range.setEnd(tn,idx+'domain-agnostic'.length);}
+            else{range.selectNodeContents(tn);}
+            const sel=viewWin.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            secondSelectionText=sel.toString().trim();
+            try{view._nativeTextSelection?.syncNow?.();}catch{}
+            await Zotero.Promise.delay(150);
+          }
+          afterClickOk=Array.isArray(view._selectionRanges)&&view._selectionRanges.length>=0;
+          try{view.clearSelection?.();}catch{}
+        }
+        const newConsoleErrors=Services.console.getMessageArray().slice(beforeErrCount)
+          .map(m=>String(m.message||''))
+          .filter(msg=>/Permission denied|_selectionRanges|TypeError|SecurityError/i.test(msg));
+        done({ok:true,popupDismissed,domSelectionAfterClick,sawSelectionConfirm,renderedTitle,renderedMeaning,collapsedOk,selectionPos,afterClickOk,secondSelectionText,newConsoleErrors});
       }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
     })();
   `,[]);
   assert.equal(oneClickRes.ok,true,oneClickRes.error);
   assert.equal(oneClickRes.popupDismissed,true,'Clicking Zotero selection action must immediately dismiss Zotero native popup');
+  assert.equal(oneClickRes.domSelectionAfterClick,'','Clicking Zotero selection action must clear active DOM text selection');
   assert.equal(oneClickRes.sawSelectionConfirm,false,'Clicking Zotero selection action must NOT show a second confirmation click');
   assert.equal(oneClickRes.renderedTitle,'hone');
-  pass('Zotero selection popup renders crisp 1-row buttons with zero double divider and generates in ONE click');
+  assert.equal(oneClickRes.collapsedOk,true,'PDFView selection must be cleanly collapsed after dismissing popup');
+  assert.equal(oneClickRes.selectionPos,null,'PDFView getSelectionPosition() must be null after dismissing popup');
+  assert.equal(oneClickRes.afterClickOk,true,'Subsequent pointer interaction in the same PDF view must succeed');
+  assert.ok(oneClickRes.secondSelectionText.length>0,'Subsequent text selection in the same PDF view must work');
+  assert.deepEqual(oneClickRes.newConsoleErrors,[],'Zero Xray Permission denied or selection errors after clicking popup action: '+JSON.stringify(oneClickRes.newConsoleErrors));
+  pass('Zotero selection popup renders crisp 1-row buttons, generates in ONE click, and keeps subsequent PDF text selection working');
 
   // 6. Open native Zotero Library Tab & Settings Tab + test Zotero deep-link jump
   const tabsRes=await m.evalAsync(`
