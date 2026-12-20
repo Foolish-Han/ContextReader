@@ -37,16 +37,18 @@ for (const page of ['index.html', 'privacy.html']) {
 await copyFile(join(root, 'extension', 'icons', 'icon-128.png'), join(out, 'icon.png'));
 
 const screenshots = [
-  'reading-expanded-light.png',
-  'reading-expanded-dark.png',
-  'library-light.png',
-  'library-dark.png',
-  'toolbar-popup-light.png',
-  'lexical-marked-desktop.png',
-  'library-breakdown-light.png',
+  ['v0.8', 'reading-expanded-light.png'],
+  ['v0.8', 'reading-expanded-dark.png'],
+  ['v0.8', 'library-light.png'],
+  ['v0.8', 'library-dark.png'],
+  ['v0.8', 'toolbar-popup-light.png'],
+  ['v0.8', 'lexical-marked-desktop.png'],
+  ['v0.8', 'library-breakdown-light.png'],
+  ['v0.9', 'zotero-hover-card.png'],
+  ['v0.9', 'zotero-library-tab.png'],
 ];
-for (const file of screenshots) {
-  await copyFile(join(root, 'docs', 'assets', 'v0.8', file), join(out, 'assets', file));
+for (const [releaseDir, file] of screenshots) {
+  await copyFile(join(root, 'docs', 'assets', releaseDir, file), join(out, 'assets', file));
 }
 
 // Bundle Radix Colors light/dark scales matching the extension UI palette.
