@@ -2,10 +2,11 @@
 
 版本按 SemVer 记录。尚未发布的工作以 Issue 和路线图为准，不把计划写成已完成。
 
-## 0.9.1 — 2026-12-13
+## 0.9.1 — 2026-12-20
 
 - **修复 Zotero 端 ChatGPT 登录回调报错与身份验签失败。** 将本机 OAuth 回调监听切换至 Gecko 内置 `HttpServer` 并增加短时平滑排空与 `state` 校验，消除真实 Chromium 重定向时的 `ERR_EMPTY_RESPONSE` / `ERR_CONNECTION_REFUSED` 以及旧回调误关监听问题；改用 `createLocalJWKSet` + 注入式 `AbortSignal` 超时控制，修复 `jose` 在 Zotero 系统 ESM 下调用 `AbortSignal.timeout()` 导致的验签失败。
 - **修复 Chrome 扩展与 Zotero 本机联动同步连接失败。** Chrome 联动请求增加 `Zotero-Allowed-Request: true` 头，Zotero 端同步路由放行携带合法扩展 `Origin` 与配对令牌的浏览器请求（同时阻止网页 `Origin`、`Referer` 与 `no-cors`/`navigate` 请求，并将未收录状态码映射为标准 HTTP 状态），兼容已安装的 `0.9.0` 与新版扩展。
+- **修复 Zotero PDF 点击选区菜单后无法继续划词的问题。** 选区菜单点击后改用 Zotero 原生 `clearSelection()` 与无参状态清理并重绘覆盖层，避免特权侧数组跨 Gecko Xray 边界写入内容侧 `_selectionRanges` 导致后续点击/拖选触发 `Permission denied` 锁死。
 - **增强登录容错与状态提示。** Chrome 扩展补充 `tabs.onUpdated` 回调兜底监听；设置页将登录失败提示直接展示在 ChatGPT 认证卡片内，并细化网络/验签/端口占用错误说明。
 - **重塑全端交互流畅度与视觉细节（Chrome + Zotero）。**
   - **一键直达生成，彻底消除二次点击：** 在 Zotero 选区菜单点击「查词 / 析整句 / 解析句段」，或在 Chrome 中使用右键菜单与快捷键 `Alt+Shift+E` 时，立即关闭原生选区浮层并直接提交或读取本地缓存，不再弹出二次确认卡。
