@@ -29,14 +29,15 @@
   <main class="wrap">
     <article class="policy-article">
       <h1>隐私政策与数据说明</h1>
-      <p class="policy-meta">适用产品：语境 Context Reader（Context Reader）Chrome 扩展 v{{VERSION}}，最后更新：2026 年 11 月 30 日</p>
-      <p class="policy-lead">语境 Context Reader 采用本机优先设计，没有开发者运营的产品服务器或遥测收集服务。本页面说明扩展在你的设备上保存哪些数据、在你主动请求时向哪些外部服务发送什么内容，以及你如何管理、导出和删除这些数据。</p>
+      <p class="policy-meta">适用产品：语境 Context Reader（Context Reader）Chrome 扩展与 Zotero 插件 v{{VERSION}}，最后更新：2026 年 12 月 13 日</p>
+      <p class="policy-lead">语境 Context Reader 采用本机优先设计，没有开发者运营的产品服务器或遥测收集服务。本页面说明 Chrome 扩展与 Zotero 插件在你的设备上保存哪些数据、在你主动请求时向哪些外部服务发送什么内容，以及你如何管理、导出和删除这些数据。</p>
 
       <h2>1. 在你的设备上保存什么</h2>
       <ul>
         <li><strong>个人知识库（Chrome 扩展本机 IndexedDB）</strong>：你收藏的表达、常用释义、英美音标、多词拆解、学习资料、语境历史、句段笔记及人工修订。</li>
         <li><strong>扩展偏好与任务状态（Chrome 扩展本地存储）</strong>：站点启用开关、浅深外观偏好、生成队列任务状态，以及已连接账号的显示名称、邮箱和服务账号标识（仅用于界面识别当前连接账号，不随知识库同步或导出）。</li>
         <li><strong>模型访问凭据</strong>：API Key 默认仅保存在当前浏览器会话（<code>chrome.storage.session</code>）；仅当你主动选择“记住”时保存在扩展本地存储（本扩展不对该本地副本额外加密）。ChatGPT 登录的 access/refresh/ID token 以 AES-GCM 密文保存在独立扩展 IndexedDB 中，明文仅驻留后台内存；未完成的 OAuth 状态保存在受 <code>TRUSTED_CONTEXTS</code> 限制的 <code>chrome.storage.session</code>，浏览器退出时清除。API Key 与 ChatGPT 凭据均不同步至 Google Drive，也不随知识库导出。</li>
+        <li><strong>Zotero 插件本机数据与本机联动</strong>：Zotero 端词库与运行状态以原子 JSON 保存在 Zotero 数据目录的 <code>context-reader/</code>（不写入 <code>zotero.sqlite</code>）；API Key、ChatGPT 与 Google 令牌隔离存于 Zotero 个人资料目录的 <code>context-reader-vault.json</code> 并经 Gecko NSS <code>nsISecretDecoderRing</code> 加密，不随 Zotero 数据目录同步。可选的同机 Chrome 与 Zotero 联动同步仅经由 <code>127.0.0.1</code> 环回地址与随机配对令牌交换知识库 CRDT 载荷，绝不传输凭据或任务队列。</li>
       </ul>
 
       <h2>2. 主动请求解释时发送什么</h2>
@@ -62,7 +63,7 @@
       </ul>
 
       <h2>5. 数据管理、删除与撤销授权</h2>
-      <p>你可以随时在知识库中编辑、删除单条表达、历史语境或句段笔记，并导出 JSON 备份。在设置中点击“断开 Google Drive”会立即停止后续同步并保留本机数据；你也可以随时前往 <a href="https://myaccount.google.com/permissions">Google 账号第三方应用权限管理页</a>撤销本扩展的访问授权。卸载扩展或清理 Chrome 个人资料会移除所有本机保存的数据。</p>
+      <p>你可以随时在知识库中编辑、删除单条表达、历史语境或句段笔记，并导出 JSON 备份。在设置中点击“断开 Google Drive”会立即停止后续同步并保留本机数据；你也可以随时前往 <a href="https://myaccount.google.com/permissions">Google 账号第三方应用权限管理页</a>撤销本应用的访问授权。卸载 Chrome 扩展或清理浏览器个人资料会移除浏览器端所有本机数据；在 Zotero 端卸载插件后，如需彻底清理，可手动删除 Zotero 数据目录中的 <code>context-reader/</code> 与个人资料目录中的 <code>context-reader-vault.json</code>。</p>
 
       <h2>6. 支持与联系方式</h2>
       <p>如对本隐私政策或数据处理有疑问，请通过 <a href="https://github.com/Foolish-Han/ContextReader/issues">GitHub Issues</a> 联系维护者（请勿在公开反馈中包含密钥、凭据或私人文章内容）；涉及安全或隐私漏洞请通过 <a href="https://github.com/Foolish-Han/ContextReader/security/advisories/new">GitHub 私有安全报告入口</a>提交。</p>
@@ -71,14 +72,14 @@
 
       <section id="en" class="policy-en" lang="en" aria-labelledby="privacy-en-heading">
         <h2 id="privacy-en-heading">Privacy Policy (English)</h2>
-        <p class="policy-meta">Product: Context Reader (语境 Context Reader) Chrome Extension v{{VERSION}} — Last updated: November 30, 2026</p>
-        <p><strong>Context Reader</strong> is a local-first Chrome extension. We do not operate any backend product server, analytics server, or telemetry service, and we never collect, sell, rent, or transfer user data for advertising or unrelated purposes.</p>
+        <p class="policy-meta">Product: Context Reader (语境 Context Reader) Chrome Extension &amp; Zotero Plugin v{{VERSION}} — Last updated: December 13, 2026</p>
+        <p><strong>Context Reader</strong> is a local-first reading extension for Chrome and Zotero (8–10). We do not operate any backend product server, analytics server, or telemetry service, and we never collect, sell, rent, or transfer user data for advertising or unrelated purposes.</p>
 
         <h3>1. Data Stored Locally on Your Device</h3>
         <ul>
-          <li><strong>Personal Knowledge Library:</strong> Saved English expressions, definitions, UK/US IPA pronunciations, word-by-word breakdowns, study notes, contextual history, passage notes, and manual edits are stored locally in the extension's Chrome IndexedDB.</li>
-          <li><strong>Settings and Connection State:</strong> Site enable/disable preferences, appearance theme, background task queue state, and basic connected account identifiers (display name, email, and service account ID used solely to identify the connected account in the UI) are stored in local Chrome extension storage.</li>
-          <li><strong>Credentials:</strong> User-provided API keys are stored in <code>chrome.storage.session</code> by default, or in local extension storage only if the user opts in. Optional ChatGPT OAuth tokens are encrypted at rest with AES-GCM in a dedicated extension IndexedDB vault and kept in plaintext only in background worker memory. Neither API keys nor ChatGPT credentials are exported or synced to Google Drive.</li>
+          <li><strong>Personal Knowledge Library:</strong> Saved English expressions, definitions, UK/US IPA pronunciations, word-by-word breakdowns, study notes, contextual history, passage notes, and manual edits are stored locally in Chrome IndexedDB (or in Zotero's <code>context-reader/</code> data folder without touching <code>zotero.sqlite</code>).</li>
+          <li><strong>Settings and Connection State:</strong> Site enable/disable preferences, appearance theme, background task queue state, and basic connected account identifiers (display name, email, and service account ID used solely to identify the connected account in the UI) are stored locally.</li>
+          <li><strong>Credentials &amp; Optional Local Loopback Sync:</strong> User-provided API keys are stored in <code>chrome.storage.session</code> by default, or in local extension storage only if the user opts in. Optional ChatGPT OAuth tokens are encrypted at rest with AES-GCM in Chrome's dedicated IndexedDB vault (and Zotero credentials are encrypted via Gecko NSS <code>nsISecretDecoderRing</code> in the isolated Zotero profile directory). Neither API keys nor OAuth credentials are exported, synced to Google Drive, or transmitted over the optional <code>127.0.0.1</code> pairing-token Chrome ↔ Zotero local library sync.</li>
         </ul>
 
         <h3>2. Data Sent When You Request an Explanation</h3>
@@ -93,7 +94,7 @@
         </ul>
 
         <h3>4. Data Retention, Deletion, and Revocation</h3>
-        <p>You retain full control of your data. You can edit, export, or delete any saved expression, context record, or passage note inside the extension library. You can disconnect Google Drive sync at any time in extension settings, and you can revoke Google account access at any time via <a href="https://myaccount.google.com/permissions">Google Account Third-Party Access</a>. Uninstalling the extension removes all locally stored data from your Chrome profile.</p>
+        <p>You retain full control of your data. You can edit, export, or delete any saved expression, context record, or passage note inside the library. You can disconnect Google Drive sync at any time in settings, and you can revoke Google account access at any time via <a href="https://myaccount.google.com/permissions">Google Account Third-Party Access</a>. Uninstalling the Chrome extension removes all locally stored data from your Chrome profile; in Zotero, uninstalling the plugin and deleting <code>context-reader/</code> from your Zotero data directory along with <code>context-reader-vault.json</code> from your Zotero profile directory removes all local files.</p>
 
         <h3>5. Contact</h3>
         <p>For questions about this privacy policy or user data handling, please open an issue at <a href="https://github.com/Foolish-Han/ContextReader/issues">github.com/Foolish-Han/ContextReader/issues</a> (do not post API keys, credentials, or private content publicly), or submit a private report via <a href="https://github.com/Foolish-Han/ContextReader/security/advisories/new">GitHub Security Advisories</a>.</p>
