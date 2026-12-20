@@ -1,6 +1,6 @@
 import {errorText,digest,isZoteroSourceUrl} from '../shared/core.mjs';
 import {createRepository,indexedAdapter} from '../shared/store.mjs';
-import {createBrowserOAuth} from './oauth.mjs';
+import {createBrowserOAuth,OAUTH_CALLBACK} from './oauth.mjs';
 import {createReadingController} from './reading.mjs';
 import {createGoogleDrive} from './google-drive.mjs';
 import {createCloudSync} from './cloud-sync.mjs';
@@ -18,6 +18,11 @@ const initialize=Promise.all([
 
 const oauth=createBrowserOAuth({chrome});
 chrome.webRequest.onBeforeRequest.addListener(details=>{void initialize.then(()=>oauth.callback(details)).catch(()=>{});},{urls:['http://127.0.0.1/*'],types:['main_frame']});
+chrome.tabs.onUpdated?.addListener((tabId,changeInfo)=>{
+  if(typeof changeInfo?.url==='string'&&changeInfo.url.startsWith(OAUTH_CALLBACK)){
+    void initialize.then(()=>oauth.callback({type:'main_frame',frameId:0,tabId,url:changeInfo.url})).catch(()=>{});
+  }
+});
 chrome.tabs.onRemoved.addListener(tabId=>{void initialize.then(()=>oauth.tabClosed(tabId)).catch(()=>{});});
 
 async function publish(){

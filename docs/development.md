@@ -1,6 +1,6 @@
 # 开发指南
 
-当前基线：0.9.0。改完源码后，重建根目录的 `dist`（Chrome）或 `dist-zotero/`（Zotero `.xpi`），重新加载扩展/插件再刷新文章。
+当前基线：0.9.1。改完源码后，重建根目录的 `dist`（Chrome）或 `dist-zotero/`（Zotero `.xpi`），重新加载扩展/插件再刷新文章。
 
 ## 环境
 

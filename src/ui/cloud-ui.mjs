@@ -32,10 +32,10 @@ export function mountCloudStatus(root,{compact=false}={}){
     html=`<span class="cloud-rail-status" role="status">${dot}<span>${state.enabled&&healthy?'自动同步已开启':e(label)}</span></span>${!connected?'<button type="button" class="text-button" data-cloud-connect '+(busy?'disabled':'')+'>连接 Google Drive</button>':''}<a href="options.html#cloud">同步设置</a><span class="cloud-action-error" role="alert"></span>`;
    }
   }else{
-   const localSyncHtml=zotero&&zoteroState?`<details class="connection-guide" data-cloud-details="local-sync"><summary>本机 Chrome 扩展联动同步${icon('chevron')}</summary>
+   const localSyncHtml=zotero&&zoteroState?`<details class="connection-guide" data-cloud-details="local-sync"><summary><span>本机 Chrome 扩展联动同步</span><span class="summary-status"><span class="status-dot ${zoteroState.syncServerActive?'is-connected':''}" aria-hidden="true"></span>${zoteroState.syncServerActive?'已就绪':'等待端口'}</span>${icon('chevron')}</summary>
 <p>无需 Google 账号即可与同机 Chrome 扩展实时共享词库（仅经由 <code>127.0.0.1</code> 交换知识库，不传输任何凭据或密钥）。</p>
 <p>本机同步地址：<code>${e(zoteroState.syncEndpoint||'http://127.0.0.1:23119')}</code>${zoteroState.syncServerActive?'（已就绪）':'（等待本机端口）'}</p>
-<div class="action-row"><code id="zotero-pair-token">${e(zoteroState.syncToken||'')}</code><button type="button" class="small-button" data-copy-token>${icon('copy')}复制配对令牌</button><button type="button" class="text-button" data-rotate-token>重新生成</button></div>
+<div class="action-row"><code id="zotero-pair-token" class="pair-token">${e(zoteroState.syncToken||'')}</code><button type="button" class="small-button" data-copy-token>${icon('copy')}复制配对令牌</button><button type="button" class="text-button" data-rotate-token>重新生成</button></div>
 <p class="micro-copy">在 Chrome 扩展「设置 → 云端同步 → 本机 Zotero 联动同步」粘贴此令牌即可双向同步。</p>
 </details>
 <details class="connection-guide" data-cloud-details="google-desktop"><summary>Google 桌面端应用配置（同项目共享词库）${icon('chevron')}</summary>
@@ -44,7 +44,7 @@ export function mountCloudStatus(root,{compact=false}={}){
 <label class="field">Desktop Client Secret<input id="zotero-google-secret" type="password" placeholder="${zoteroState.hasGoogleSecret?'已保存，留空保持不变':'填写 Google Desktop Client Secret'}" autocomplete="off"></label>
 <div class="action-row"><button type="button" class="small-button" data-save-google-desktop>保存 Google 配置</button></div>
 <p class="micro-copy" id="zotero-google-msg" role="status"></p>
-</details>`:(!zotero&&localState?`<details class="connection-guide" data-cloud-details="local-sync"><summary>本机 Zotero 联动同步${icon('chevron')}</summary>
+</details>`:(!zotero&&localState?`<details class="connection-guide" data-cloud-details="local-sync"><summary><span>本机 Zotero 联动同步</span><span class="summary-status"><span class="status-dot ${localState.status==='synced'?'is-connected':localState.enabled?'is-pending':''}" aria-hidden="true"></span>${e(localLabels[localState.status]||localState.status)}</span>${icon('chevron')}</summary>
 <p>与同机运行的 Zotero 插件直接同步词库，状态：<strong>${e(localLabels[localState.status]||localState.status)}</strong>${localState.lastSyncAt?'（'+e(new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(localState.lastSyncAt)))+'）':''}。</p>
 ${localState.error?`<p class="cloud-error" role="alert">${e(localState.error)}</p>`:''}
 <label class="field">本机 Zotero 地址<input id="local-sync-endpoint" value="${e(localState.endpoint||'http://127.0.0.1:23119')}" spellcheck="false"></label>

@@ -75,7 +75,11 @@ export function createLocalSync({
         if(myEpoch!==epoch||myController.signal.aborted)return state();
         const response=await fetcher(url,{
           method:'POST',
-          headers:{'Content-Type':'application/json; charset=UTF-8','X-Context-Reader-Token':cfg.token},
+          headers:{
+            'Content-Type':'application/json; charset=UTF-8',
+            'X-Context-Reader-Token':cfg.token,
+            'Zotero-Allowed-Request':'true',
+          },
           body:JSON.stringify({envelope:payload.envelope}),
           signal:AbortSignalCtor.any([AbortSignalCtor.timeout(15000),myController.signal]),
           redirect:'error',

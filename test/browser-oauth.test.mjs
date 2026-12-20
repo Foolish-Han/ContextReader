@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 import {createCredentialVault} from '../src/background/oauth-vault.mjs';
-import {createBrowserOAuth,OAUTH_CALLBACK} from '../src/background/oauth.mjs';
+import {createBrowserOAuth,createOAuth,OAUTH_CALLBACK} from '../src/background/oauth.mjs';
 import {infer} from '../src/background/provider.mjs';
 const issuer='https://auth.openai.com',clientId='oaiapp_synthetic';
 const {privateKey,publicKey}=await generateKeyPair('RS256'),jwk=await exportJWK(publicKey);jwk.kid='synthetic';
@@ -128,4 +128,35 @@ test('a closed authorization tab during receipt navigation does not strand the O
  const result=await f.service.poll(a.attemptId);
  assert.equal(result.status,'complete');
  assert.equal(result.session.sharing,true);
+});
+test('OAuth JWKS verification uses injected AbortSignalCtor without calling global AbortSignal.timeout',async t=>{
+ const origTimeout=AbortSignal.timeout;
+ AbortSignal.timeout=()=>{throw new TypeError('AbortSignal.timeout: Could not find window.');};
+ t.after(()=>{AbortSignal.timeout=origTimeout;});
+ const safeSignal={
+  timeout(ms){const ac=new AbortController();const id=setTimeout(()=>ac.abort(new DOMException('Timeout','TimeoutError')),ms);ac.signal.addEventListener('abort',()=>clearTimeout(id),{once:true});return ac.signal;},
+  any(signals){return AbortSignal.any(signals);},
+ };
+ const local=area(),sess=area();
+ let saved={};
+ const vault=createCredentialVault({adapter:{async read(){return structuredClone(saved);},async write(v){saved=structuredClone(v);}}});
+ let nonce='',launchedUrl='';
+ const request=async(url,options={})=>{
+  const path=new URL(url).pathname;
+  if(path==='/.well-known/openid-configuration')return Response.json({issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks',revocation_endpoint:issuer+'/revoke'});
+  if(path==='/jwks')return Response.json({keys:[jwk]});
+  if(path==='/token')return Response.json({access_token:'gecko-access',refresh_token:'gecko-refresh',token_type:'Bearer',expires_in:3600,scope:'openid offline_access chatgpt.tokens.use.direct',id_token:await sign(nonce,'gecko-user',Date.now())});
+  throw new Error('Unexpected '+path);
+ };
+ const svc=createOAuth({
+  localStorage:local,sessionStorage:sess,vault,fetch:request,AbortSignalCtor:safeSignal,
+  openAuth:async({id})=>({tabId:id,navigate:async u=>{launchedUrl=u;}}),
+ });
+ const {attemptId}=await svc.begin();
+ nonce=new URL(launchedUrl).searchParams.get('nonce');
+ assert.equal(await svc.callback({type:'main_frame',frameId:0,tabId:attemptId,url:`${OAUTH_CALLBACK}?state=${attemptId}&code=c1&client_id=${clientId}`}),true);
+ const res=await svc.poll(attemptId);
+ assert.equal(res.status,'complete');
+ assert.equal(res.session.sharing,true);
+ assert.equal((await svc.access(res.session.profileId)).accessToken,'gecko-access');
 });
