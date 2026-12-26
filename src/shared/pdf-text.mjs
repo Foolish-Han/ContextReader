@@ -6,8 +6,10 @@ const LIGATURES=new Map([
 ]);
 const LINE_END_HYPHEN=/([\p{L}\p{M}])[\-\u00ad\u2010\u2011]$/u;
 const STARTS_LETTER=/^[\p{L}\p{M}]/u;
-const REFERENCE_HEADING=/^(?:\d+\.?\s*)?(?:references|bibliography|works cited|acknowledg(?:e)?ments?)$/i;
-const APPENDIX_HEADING=/^(?:appendix|appendices|supplementary\s+(?:material|information|data))(?:\s+[A-Z0-9]+)?(?:\s*[:.\-].*)?$/i;
+const REFERENCE_HEADING=/^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.)]?\s+)?(?:references(?: and notes)?|(?:selected )?bibliography|works cited|literature cited|acknowledg(?:e)?ments?)\s*[:.]?$/i;
+const APPENDIX_HEADING=/^(?:appendix|appendices|supplementary\s+(?:material|information|data))(?:\s+(?:[A-Z]|\d+))?(?:\s*[:.\-–—].*)?$/i;
+const CITATION=/\[\s*\d+(?:\s*[,;–—-]\s*\d+)*\s*\]|[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+/gu;
+const isHeading=text=>REFERENCE_HEADING.test(text)||APPENDIX_HEADING.test(text);
 
 function expandLigatures(text) {
   let out='';
@@ -41,52 +43,80 @@ function unionRect(items) {
   return {left,top,right,bottom,width:right-left,height:bottom-top};
 }
 
-function groupLines(rawSpans) {
-  const spans=rawSpans
-    .filter(s=>s&&typeof s.text==='string'&&s.text.length>0&&Number.isFinite(s.left)&&Number.isFinite(s.top)&&s.width>=0&&s.height>0)
-    .map(s=>({
-      id:s.id,
-      text:s.text,
-      left:s.left,
-      top:s.top,
-      right:s.right??(s.left+s.width),
-      bottom:s.bottom??(s.top+s.height),
-      width:s.width,
-      height:s.height,
-    }));
-  if (!spans.length) return [];
+// PDF content streams may be row-major, column-major or paint individual
+// glyphs out of order. Split visual rows at gutters before reading down columns.
+// A line spanning a gutter (e.g. a title) separates two independent bands.
+function readingOrder(lines,cuts) {
+  if (lines.length<2||!cuts.length) return lines;
+  const [x,...rest]=cuts,ordered=[],left=[],right=[];
+  const flush=()=>{
+    ordered.push(...left,...readingOrder(right,rest));
+    left.length=right.length=0;
+  };
+  for (const line of lines) {
+    if (line.rect.right<=x) left.push(line);
+    else if (line.rect.left>=x) right.push(line);
+    else { flush(); ordered.push(line); }
+  }
+  flush();
+  return ordered;
+}
 
-  // PDF.js textLayer spans are emitted in content-stream reading order, which
-  // naturally preserves column order in multi-column papers. Cluster consecutive
-  // spans that lie on the same visual line; split on column jumps or line drops.
-  const lines=[];
-  let current=null;
+function groupLines(rawSpans,pageHeight) {
+  const spans=rawSpans
+    .filter(s=>s&&typeof s.text==='string'&&s.text.trim()&&Number.isFinite(s.left)&&Number.isFinite(s.top)&&Number.isFinite(s.width)&&Number.isFinite(s.height)&&s.width>=0&&s.height>0)
+    .map(s=>({...s,right:s.right??s.left+s.width,bottom:s.bottom??s.top+s.height}))
+    .sort((a,b)=>(a.top+a.bottom)-(b.top+b.bottom)||a.left-b.left);
+  const em=median(spans.map(s=>s.height));
+  const rows=[];
   for (const span of spans) {
-    if (!current) {
-      current={spans:[span],rect:{...span},height:span.height};
-      continue;
-    }
-    const last=current.spans.at(-1);
-    const sameRow=overlapY(current.rect,span)>=0.42;
-    const hugeHorizontalJump=span.left>last.right+Math.max(60,current.height*5.5);
-    const backwardColumnJump=span.right<current.rect.left-current.height*1.5;
-    if (sameRow&&!hugeHorizontalJump&&!backwardColumnJump) {
-      current.spans.push(span);
-      current.rect=unionRect(current.spans);
-      current.height=median(current.spans.map(s=>s.height),current.height);
-    } else {
-      current.spans.sort((a,b)=>a.left-b.left);
-      current.rect=unionRect(current.spans);
-      lines.push(current);
-      current={spans:[span],rect:{...span},height:span.height};
+    const row=rows.at(-1);
+    if (row&&overlapY(row.base,span)>=0.5) {
+      row.spans.push(span);
+      if (span.height>row.base.height) row.base=span;
+    } else rows.push({base:span,spans:[span]});
+  }
+  // A narrow gutter is distinguishable from word spacing when it repeats
+  // at the same x coordinate on successive rows.
+  const starts=new Map();
+  const column=x=>Math.round(x/em);
+  for (const {spans:parts} of rows) {
+    parts.sort((a,b)=>a.left-b.left);
+    for (let i=1;i<parts.length;i++) {
+      const x=column(parts[i].left);
+      if (parts[i].left-parts[i-1].right>=em*0.7) starts.set(x,(starts.get(x)||0)+1);
     }
   }
-  if (current) {
-    current.spans.sort((a,b)=>a.left-b.left);
-    current.rect=unionRect(current.spans);
-    lines.push(current);
+  const lines=[],cuts=[];
+  for (const row of rows) {
+    const parts=row.spans;
+    let run=[];
+    const finish=()=>{
+      if (!run.length) return;
+      const rect=unionRect(run),height=median(run.map(s=>s.height));
+      const line={spans:run,rect,height};
+      run=[];
+      const text=norm(lineTextPreview(line));
+      if (/^(?:[-–—] ?)?(?:page )?\d+(?: (?:of|\/) \d+)?(?: ?[-–—])?$/i.test(text)) return;
+      if (pageHeight&&height<em&&(rect.bottom<pageHeight*0.07||rect.top>pageHeight*0.93)) return;
+      if (/[=∑∫√±≈≤≥]/u.test(text)&&!/\p{L}{3}/u.test(text)) return;
+      lines.push(line);
+    };
+    for (const span of parts) {
+      const last=run.at(-1);
+      const digits=/^[\d,;()[\]–-]+$/u.test(span.text.trim());
+      if (digits&&span.height<row.base.height*0.8&&Math.abs(span.bottom-row.base.bottom)>row.base.height*0.12) continue;
+      const gap=last?span.left-last.right:0;
+      if (gap>=em*1.15||gap>=em*0.7&&starts.get(column(span.left))>1) {
+        if (!/^\d+$/u.test(last.text.trim())&&!digits) cuts.push(span.left-em*0.5);
+        finish();
+      }
+      run.push(span);
+    }
+    finish();
   }
-  return lines;
+  const gutters=cuts.sort((a,b)=>a-b).filter((x,i)=>!i||x-cuts[i-1]>em);
+  return readingOrder(lines,gutters);
 }
 
 function lineTextPreview(line) {
@@ -105,12 +135,11 @@ function lineTextPreview(line) {
 function shouldBreakParagraph(prev,next,bodyHeight) {
   const prevText=norm(lineTextPreview(prev));
   const nextText=norm(lineTextPreview(next));
-  if (REFERENCE_HEADING.test(prevText)||REFERENCE_HEADING.test(nextText)) return true;
+  if (isHeading(prevText)||isHeading(nextText)) return true;
   const dy=next.rect.top-prev.rect.bottom;
   // Column wrap: y jumped sharply upward to start a new column
-  if (next.rect.top<prev.rect.top-bodyHeight*1.5) return true;
-  // Distinct horizontal column shift
-  if (next.rect.left>prev.rect.right+bodyHeight*2||prev.rect.left>next.rect.right+bodyHeight*2) return true;
+  if (next.rect.top<prev.rect.top+bodyHeight*0.4) return true;
+  if (next.rect.left>=prev.rect.right||prev.rect.left>=next.rect.right) return true;
   // Vertical gap significantly larger than normal inter-line leading
   if (dy>Math.max(prev.height,next.height,bodyHeight)*0.72) return true;
   // Font size jump (heading <-> body)
@@ -121,57 +150,79 @@ function shouldBreakParagraph(prev,next,bodyHeight) {
   return false;
 }
 
-function buildProjection(lines,{dehyphenate}) {
+// A printed ASCII hyphen is ambiguous. Prefer attested spellings, then
+// structural evidence. Keep ambiguous compounds intact in reading context;
+// the compact projection still makes an unseen line-broken word searchable.
+function joinBreak(left,right,forms,matcher) {
+  if (left.endsWith('\u00ad')) return true;
+  if (left.endsWith('\u2011')) return false;
+  const a=left.slice(0,-1).match(/[\p{L}\p{M}‐‑-]+$/u)?.[0]||'';
+  const b=right.match(/^[\p{L}\p{M}‐‑-]+/u)?.[0]||'';
+  const joined=formKey(a+b),compound=formKey(a+'-'+b);
+  const known=word=>forms.has(word)||matcher?.(word).some(m=>m.start===0&&m.end===word.length);
+  if (known(compound)) return false;
+  if (known(joined)) return true;
+  if (/[-‐‑]/u.test(a+b)||/^\p{Lu}/u.test(b)) return false;
+  return /^(?:[st]ion|ation|ition|ment(?:ation)?|ness|ity|ously|able|ible|ing|ally|ically|ization|isation)s?$/iu.test(b);
+}
+
+function buildProjections(lines,forms,matcher) {
   let text='';
-  const charOwners=[];
+  const charOwners=[],breaks=new Map();
+  const space=()=>{if (text&&!/\s$/u.test(text)) { text+=' '; charOwners.push(null); }};
   for (let li=0;li<lines.length;li++) {
     const line=lines[li],nextLine=lines[li+1];
-    const linePreview=lineTextPreview(line).trimEnd();
-    const nextPreview=nextLine?lineTextPreview(nextLine).trimStart():'';
-    const hasLineBreakHyphen=!!nextLine&&LINE_END_HYPHEN.test(linePreview)&&STARTS_LETTER.test(nextPreview);
-
-    let lastNonSpaceSpanIndex=-1;
-    if (hasLineBreakHyphen) {
-      for (let si=line.spans.length-1;si>=0;si--) {
-        if (line.spans[si].text.trim().length>0) { lastNonSpaceSpanIndex=si; break; }
-      }
-    }
-
     for (let si=0;si<line.spans.length;si++) {
-      const span=line.spans[si],prevSpan=line.spans[si-1];
-      if (si>0&&!/\s$/u.test(prevSpan.text)&&!/^\s/u.test(span.text)) {
-        const gap=span.left-prevSpan.right;
-        if (gap>Math.max(1.2,Math.min(prevSpan.height,span.height)*0.18)) {
-          text+=' ';
-          charOwners.push(null);
-        }
-      }
+      const span=line.spans[si],prev=line.spans[si-1];
+      if (prev&&span.left-prev.right>Math.min(prev.height,span.height)*0.18&&!/^\s/u.test(span.text)) space();
       const {text:expanded,map}=expandLigatures(span.text);
-      let limit=expanded.length;
-      if (dehyphenate&&si===lastNonSpaceSpanIndex) {
-        let trimmed=expanded.length;
-        while (trimmed>0&&/\s/u.test(expanded[trimmed-1])) trimmed--;
-        if (trimmed>0&&/[\-\u00ad\u2010\u2011]/u.test(expanded[trimmed-1])) limit=trimmed-1;
-      }
-      for (let ci=0;ci<limit;ci++) {
+      const start=si===0?expanded.length-expanded.trimStart().length:0;
+      for (let ci=start;ci<expanded.length;ci++) {
         text+=expanded[ci];
         charOwners.push({spanId:span.id,rawStart:map[ci].start,rawEnd:map[ci].end});
       }
     }
-
-    if (nextLine) {
-      if (!hasLineBreakHyphen) {
-        if (!text.endsWith(' ')&&!/^\s/u.test(nextPreview)) {
-          text+=' ';
-          charOwners.push(null);
-        }
-      } else if (!dehyphenate) {
-        // Keep the trailing hyphen attached directly to the next line's first letter
-        while (text.endsWith(' ')) { text=text.slice(0,-1); charOwners.pop(); }
-      }
+    text=text.trimEnd();
+    charOwners.length=text.length;
+    if (!nextLine) continue;
+    const next=lineTextPreview(nextLine).trimStart();
+    if (LINE_END_HYPHEN.test(text)&&STARTS_LETTER.test(next)) {
+      breaks.set(text.length-1,joinBreak(text,next,forms,matcher));
+    } else space();
+  }
+  // Delete only the citation glyphs, never their neighbours' DOM offsets.
+  // Keep baseline digits (e.g. a model number) unless the lexicon
+  // recognizes the bare word, but not the full alphanumeric form.
+  const omit=new Set();
+  for (const hit of text.matchAll(CITATION)) {
+    for (let i=hit.index;i<hit.index+hit[0].length;i++) omit.add(i);
+  }
+  if (matcher) {
+    for (const hit of text.matchAll(/\b([a-z]{3,})(\d+)\b/gu)) {
+      const full=word=>matcher(word).some(m=>m.start===0&&m.end===word.length);
+      if (!full(hit[1])||full(hit[0])) continue;
+      for (let i=hit[1].length;i<hit[0].length;i++) omit.add(hit.index+i);
     }
   }
-  return {text,charOwners};
+  const filter=skip=>{
+    let out='';
+    const owners=[];
+    for (let i=0;i<text.length;i++) {
+      if (omit.has(i)||text[i]==='\u00ad'||breaks.has(i)&&skip(breaks.get(i))) continue;
+      out+=text[i]; owners.push(charOwners[i]);
+    }
+    return {text:out,charOwners:owners};
+  };
+  const hyphenated=omit.size||text.includes('\u00ad')?filter(()=>false):{text,charOwners};
+  const joined=breaks.size?filter(()=>true):hyphenated;
+  const choices=new Set(breaks.values());
+  const reading=!choices.has(true)?hyphenated:!choices.has(false)?joined:filter(join=>join);
+  return {joined,hyphenated,reading};
+}
+
+function projections(paragraph) {
+  const {reading,joined,hyphenated}=paragraph;
+  return [...new Set([reading,joined,hyphenated])];
 }
 
 export function slicesForRange(projection,start,end) {
@@ -192,8 +243,8 @@ export function slicesForRange(projection,start,end) {
 
 const sliceSignature=slices=>slices.map(s=>`${s.spanId}:${s.rawStart}-${s.rawEnd}`).join('|');
 
-export function buildPdfLayout(rawSpans,{pageIndex=0,startsInReferences=false}={}) {
-  const lines=groupLines(rawSpans);
+export function buildPdfLayout(rawSpans,{pageIndex=0,startsInReferences=false,pageHeight,matcher}={}) {
+  const lines=groupLines(rawSpans,pageHeight);
   if (!lines.length) {
     return {pageIndex,paragraphs:[],spansById:new Map(),hasReferenceHeading:false,hasAppendixHeading:false,endsInReferences:!!startsInReferences};
   }
@@ -210,6 +261,12 @@ export function buildPdfLayout(rawSpans,{pageIndex=0,startsInReferences=false}={
   }
   groups.push(current);
 
+  const forms=new Set();
+  if (lines.some(line=>LINE_END_HYPHEN.test(line.spans.at(-1).text.trimEnd()))) {
+    for (const line of lines) {
+      for (const word of formKey(lineTextPreview(line)).match(/[\p{L}\p{M}-]+/gu)||[]) forms.add(word);
+    }
+  }
   const spansById=new Map();
   let inReferences=!!startsInReferences;
   let hasReferenceHeading=false;
@@ -217,11 +274,10 @@ export function buildPdfLayout(rawSpans,{pageIndex=0,startsInReferences=false}={
   const paragraphs=groups.map((paraLines,index)=>{
     const spans=paraLines.flatMap(l=>l.spans);
     for (const s of spans) spansById.set(s.id,s);
-    const joined=buildProjection(paraLines,{dehyphenate:true});
-    const hyphenated=buildProjection(paraLines,{dehyphenate:false});
-    const heading=norm(joined.text);
-    const isRefHeading=heading.length<=40&&REFERENCE_HEADING.test(heading);
-    const isAppendixHeading=inReferences&&heading.length<=60&&APPENDIX_HEADING.test(heading);
+    const {joined,hyphenated,reading}=buildProjections(paraLines,forms,matcher);
+    const heading=paraLines.length===1?norm(lineTextPreview(paraLines[0])):'';
+    const isRefHeading=REFERENCE_HEADING.test(heading);
+    const isAppendixHeading=APPENDIX_HEADING.test(heading);
     if (isRefHeading) { inReferences=true; hasReferenceHeading=true; }
     else if (isAppendixHeading) { inReferences=false; hasAppendixHeading=true; }
     return {
@@ -232,16 +288,19 @@ export function buildPdfLayout(rawSpans,{pageIndex=0,startsInReferences=false}={
       rect:unionRect(paraLines.map(l=>l.rect)),
       joined,
       hyphenated,
-      text:joined.text,
+      reading,
+      text:reading.text,
       isReferenceSection:inReferences,
     };
   });
   return {pageIndex,paragraphs,spansById,hasReferenceHeading,hasAppendixHeading,endsInReferences:inReferences};
 }
 
-export function buildPdfRequest(paragraph,start,end,source,kind,projectionName='joined') {
-  const projection=projectionName==='hyphenated'?paragraph.hyphenated:paragraph.joined;
-  const raw=projection.text;
+export function buildPdfRequest(paragraph,start,end,source,kind,projectionName='reading') {
+  return buildReaderRequest(paragraph[projectionName].text,start,end,source,kind);
+}
+
+export function buildReaderRequest(raw,start,end,source,kind) {
   const selected=norm(raw.slice(start,end));
   if (!selected) return null;
   const sentence=extractSentence(raw,start,end,2200)||selected;
@@ -270,8 +329,16 @@ export function matchPdfLayout(layout,matcher,{skipReferences=false}={}) {
     const byEntryAndSlices=new Set();
     const paraMarks=[];
 
-    const collect=(projection,preferJoined)=>{
-      for (const hit of matcher(projection.text)) {
+    const collect=projection=>{
+      const hits=matcher(projection.text);
+      for (const suffix of projection.text.matchAll(/\b([a-z]{3,})\d+\b/gu)) {
+        const start=suffix.index,end=start+suffix[1].length;
+        if (hits.some(hit=>hit.start<=start&&hit.end>end)) continue;
+        for (const hit of matcher(suffix[1])) {
+          if (hit.start===0&&hit.end===suffix[1].length) hits.push({...hit,start,end});
+        }
+      }
+      for (const hit of hits) {
         const slices=slicesForRange(projection,hit.start,hit.end);
         if (!slices.length) continue;
         const sig=`${hit.entry.id}@${sliceSignature(slices)}`;
@@ -280,7 +347,7 @@ export function matchPdfLayout(layout,matcher,{skipReferences=false}={}) {
         const surface=norm(projection.text.slice(hit.start,hit.end));
         paraMarks.push({
           paragraph,
-          projection:preferJoined?'joined':'hyphenated',
+          projection:projection===paragraph.reading?'reading':projection===paragraph.joined?'joined':'hyphenated',
           start:hit.start,
           end:hit.end,
           slices,
@@ -292,8 +359,7 @@ export function matchPdfLayout(layout,matcher,{skipReferences=false}={}) {
       }
     };
 
-    collect(paragraph.joined,true);
-    if (paragraph.hyphenated.text!==paragraph.joined.text) collect(paragraph.hyphenated,false);
+    for (const projection of projections(paragraph)) collect(projection);
 
     // Compute overlapping marks within this paragraph using span order.
     const spanOrder=new Map(paragraph.spans.map((s,i)=>[s.id,i]));
@@ -315,7 +381,7 @@ export function matchPdfLayout(layout,matcher,{skipReferences=false}={}) {
         other.companions.push(mark);
         // Compute overlapping slices on the shared projection if both came from joined
         if (mark.projection===other.projection) {
-          const proj=mark.projection==='joined'?paragraph.joined:paragraph.hyphenated;
+          const proj=paragraph[mark.projection];
           const oStart=Math.max(mark.start,other.start),oEnd=Math.min(mark.end,other.end);
           if (oEnd>oStart) {
             const oSlices=slicesForRange(proj,oStart,oEnd);
@@ -330,23 +396,38 @@ export function matchPdfLayout(layout,matcher,{skipReferences=false}={}) {
   return {matches,overlaps};
 }
 
+// A user selection may span paragraphs. Never give this page-wide projection
+// to the word matcher: a phrase must not be inferred across paragraph breaks.
+function pageProjection(layout) {
+  const charOwners=[];
+  let text='';
+  for (const {reading} of layout.paragraphs) {
+    if (text) { text+=' '; charOwners.push(null); }
+    text+=reading.text;
+    for (const owner of reading.charOwners) charOwners.push(owner);
+  }
+  return {text,charOwners};
+}
+
 export function locatePdfAnchor(layout,request) {
   if (!request?.selected||!request?.context) return null;
   const context=norm(request.context);
   const found=[];
-  for (const paragraph of layout.paragraphs) {
-    for (const proj of paragraph.hyphenated.text===paragraph.joined.text?[paragraph.joined]:[paragraph.joined,paragraph.hyphenated]) {
-      if (!norm(proj.text).includes(context)) continue;
-      const loc=locateOccurrence(proj.text,request);
-      if (!loc) continue;
-      const slices=slicesForRange(proj,loc.start,loc.end);
-      if (!slices.length) continue;
-      const sig=sliceSignature(slices);
-      if (!found.some(item=>item.sig===sig)) {
-        found.push({sig,paragraph,start:loc.start,end:loc.end,slices,surface:norm(proj.text.slice(loc.start,loc.end))});
-      }
+  function collect(paragraph,proj) {
+    if (!norm(proj.text).includes(context)) return;
+    const loc=locateOccurrence(proj.text,request);
+    if (!loc) return;
+    const slices=slicesForRange(proj,loc.start,loc.end);
+    if (!slices.length) return;
+    const sig=sliceSignature(slices);
+    if (!found.some(item=>item.sig===sig)) {
+      found.push({sig,paragraph,...loc,slices,surface:norm(proj.text.slice(loc.start,loc.end))});
     }
   }
+  for (const paragraph of layout.paragraphs) {
+    for (const proj of projections(paragraph)) collect(paragraph,proj);
+  }
+  if (!found.length&&layout.paragraphs.length>1) collect(null,pageProjection(layout));
   return found.length===1?found[0]:null;
 }
 
@@ -377,76 +458,70 @@ function estimatedSliceRects(layout,slices) {
   return rects;
 }
 
-export function requestForPdfSelection(layout,selectedText,selectionRects=[],source={url:'',title:''},kind,{rectsForSlices=null}={}) {
-  const cleanSelected=norm(selectedText);
+export function requestForPdfSelection(layout,selectedText,selectionRects=[],source={url:'',title:''},kind,{rectsForSlices,range}={}) {
+  const cleanSelected=norm(expandLigatures(String(selectedText||'')).text.replace(CITATION,''));
   if (!cleanSelected) return null;
-
-  // Normalize line-break hyphens that Zotero may include in annotation.text
-  const dehyphenated=norm(cleanSelected.replace(/([\p{L}\p{M}])[\-\u00ad\u2010\u2011]\s+([\p{L}\p{M}])/gu,'$1$2'));
-  const compoundNeedle=norm(cleanSelected.replace(/([\p{L}\p{M}])[\-\u00ad\u2010\u2011]\s+([\p{L}\p{M}])/gu,'$1-$2'));
+  const wrap=/([\p{L}\p{M}])[-\u00ad\u2010\u2011]\s+(?=[\p{L}\p{M}])/gu;
+  const compound=cleanSelected.replace(wrap,'$1-'),compact=cleanSelected.replace(wrap,'$1');
+  const needles=new Set([cleanSelected,compound,compact]);
   const candidates=[];
-  const collectFrom=(paragraph,projectionName,needles)=>{
-    const projection=projectionName==='hyphenated'?paragraph.hyphenated:paragraph.joined;
+  function collect(projection) {
+    const {text,charOwners}=projection;
+    // Native Range endpoints distinguish even identical words on a single line.
+    if (range) {
+      const start=charOwners.findIndex(o=>o?.spanId===range.startId&&o.rawEnd>range.startOffset);
+      const end=charOwners.findLastIndex(o=>o?.spanId===range.endId&&o.rawStart<range.endOffset)+1;
+      if (start>=0&&end>start) {
+        const fold=value=>formKey(value).replace(/-(?=\p{L})/gu,'');
+        if (fold(text.slice(start,end))===fold(compact)) {
+          return buildReaderRequest(text,start,end,source,kind);
+        }
+      }
+    }
     for (const needle of needles) {
-      const spans=literalRanges(projection.text,needle,{whole:false});
-      for (const span of spans) {
-        const slices=slicesForRange(projection,span.start,span.end);
+      for (const {start,end} of literalRanges(text,needle,{whole:false})) {
         let overlap=0,distance=Infinity;
-        if (selectionRects?.length&&slices.length) {
-          const sliceBoxes=(typeof rectsForSlices==='function'?rectsForSlices(slices):null)||estimatedSliceRects(layout,slices);
-          for (const box of sliceBoxes) {
+        if (selectionRects.length) {
+          const slices=slicesForRange(projection,start,end);
+          for (const box of rectsForSlices?.(slices)??estimatedSliceRects(layout,slices)) {
             for (const sr of selectionRects) {
               overlap+=rectOverlapArea(box,sr);
               distance=Math.min(distance,rectDistanceSq(box,sr));
             }
           }
         }
-        candidates.push({
-          paragraph,
-          projectionName,
-          start:span.start,
-          end:span.end,
-          overlap,
-          distance,
-          exact:formKey(projection.text.slice(span.start,span.end))===formKey(needle),
-        });
+        candidates.push({projection,start,end,overlap,distance});
       }
-      if (spans.length) return true;
     }
-    return false;
-  };
+  }
   for (const paragraph of layout.paragraphs) {
-    const joinedNeedles=dehyphenated&&dehyphenated!==cleanSelected?[dehyphenated,cleanSelected]:[cleanSelected];
-    const foundJoined=collectFrom(paragraph,'joined',joinedNeedles);
-    if (!foundJoined&&paragraph.hyphenated.text!==paragraph.joined.text) {
-      const hyphenNeedles=compoundNeedle&&compoundNeedle!==cleanSelected?[compoundNeedle,cleanSelected]:[cleanSelected];
-      collectFrom(paragraph,'hyphenated',hyphenNeedles);
-    }
+    const exact=collect(paragraph.reading);
+    if (exact) return exact;
   }
-
-  if (candidates.length) {
-    candidates.sort((a,b)=>b.overlap-a.overlap||a.distance-b.distance||Number(b.exact)-Number(a.exact));
-    const best=candidates[0];
-    const req=buildPdfRequest(best.paragraph,best.start,best.end,source,kind,best.projectionName);
-    if (req) return req;
+  if (layout.paragraphs.length>1&&(range||!candidates.length)) {
+    const exact=collect(pageProjection(layout));
+    if (exact) return exact;
   }
-
-  // Fallback when selection spans multiple pages or non-standard text layer:
-  // use the closest overlapping paragraph if available, else selectedText itself.
-  let bestPara=null,bestArea=0;
-  if (selectionRects?.length) {
+  if (!candidates.length) {
     for (const paragraph of layout.paragraphs) {
-      const area=selectionRects.reduce((sum,sr)=>sum+rectOverlapArea(paragraph.rect,sr),0);
-      if (area>bestArea) { bestArea=area; bestPara=paragraph; }
+      for (const projection of projections(paragraph)) {
+        if (projection!==paragraph.reading) collect(projection);
+      }
     }
   }
-  const fallbackSelected=dehyphenated||cleanSelected;
-  const fallbackContext=bestPara?norm(bestPara.joined.text).slice(0,3000):fallbackSelected;
+  if (candidates.length) {
+    candidates.sort((a,b)=>b.overlap-a.overlap||a.distance-b.distance);
+    const {projection,start,end}=candidates[0];
+    return buildReaderRequest(projection.text,start,end,source,kind);
+  }
+
+  // Never attach unrelated text to an unlocatable or cross-page selection.
+  const fallbackSelected=compound;
   return {
     kind:kind||selectionKind(fallbackSelected),
     selected:fallbackSelected,
     sentence:fallbackSelected.slice(0,2200),
-    context:fallbackContext,
+    context:fallbackSelected,
     before:'',
     after:'',
     source,

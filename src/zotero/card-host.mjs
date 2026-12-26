@@ -14,6 +14,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
   let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,cardMaxHeight=720;
   let closeTimer=null,cacheRevision=0,initCard=null,lastWinW=0,lastWinH=0,frameBridge=null;
   const cardCache=new Map();
+  let anchorOwner=null,measureAnchor=null;
 
   const clearTimer=()=>{if(closeTimer){clearTimeout(closeTimer);closeTimer=null;}};
 
@@ -147,7 +148,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
   }
 
   function onWindowKeyDown(event){
-    if(event.key==='Escape'&&host)close('escape');
+    if(event.key==='Escape'&&!event.isComposing&&event.keyCode!==229&&host)close();
   }
 
   function onWindowResize(event){
@@ -156,8 +157,15 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     const w=win.innerWidth,h=win.innerHeight;
     if(w===lastWinW&&h===lastWinH)return;
     lastWinW=w;lastWinH=h;
-    if(!pinned){close();return;}
-    position(frameHeight||host.clientHeight||240,frameWidth||(frameExpanded?478:430));
+    reposition();
+  }
+
+  function reposition(){
+    if(!host)return;
+    const rect=measureAnchor?.();
+    if(rect)anchorRect=rect;
+    else if(measureAnchor&&!pinned){close();return;}
+    position(frameHeight,frameWidth);
   }
 
   function detachWindowListeners(){
@@ -176,19 +184,21 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     frameBridge=null;
     geometryLocked=false;pendingGeometry=null;
     try{host?.remove();}catch{}
-    host=null;frame=null;glass=null;nonce='';initCard=null;
+    host=null;frame=null;glass=null;win=null;nonce='';initCard=null;
+    anchorOwner=null;measureAnchor=null;anchorRect=null;
     pinned=false;hovering=false;frameExpanded=false;frameWidth=430;frameHeight=240;
     activeMarks=[];activeLayers=[];activeLayerIndex=0;
   }
 
-  function open(payload,rect,{pin:shouldPin=false,stack=[],markPayloadFn=null}={}){
-    const mainWin=getMainWindow();
+  function open(payload,rect,{pin:shouldPin=false,stack=[],markPayloadFn=null,owner=null,measure=null,mainWin=getMainWindow()}={}){
     if(!mainWin?.document?.documentElement)return;
     close();
     win=mainWin;
     lastWinW=win.innerWidth;lastWinH=win.innerHeight;
     pinned=shouldPin;
     anchorRect=rect;
+    anchorOwner=owner;
+    measureAnchor=measure;
     activeMarks=stack;
     const primary=cardLayer(payload);
     activeLayers=[primary,...stack.slice(1).map(m=>cardLayer(markPayloadFn(m,true)))];
@@ -213,13 +223,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     glass=doc.createElementNS(XHTML,'div');
     glass.setAttribute('aria-hidden','true');
     glass.style.cssText='position:absolute;inset:10px;border-radius:20px;pointer-events:none;';
-    const applyGlass=isDarkMode=>{
-      glass.style.backgroundColor=(isDarkMode?sandDark.sand2:sand.sand1);
-      glass.style.boxShadow=isDarkMode
-        ?'0 12px 40px rgba(0,0,0,0.5), 0 2px 8px rgba(0,0,0,0.32)'
-        :'0 12px 40px rgba(0,0,0,0.14), 0 2px 8px rgba(0,0,0,0.08)';
-    };
-    applyGlass(dark);
+    updateTheme();
     host.appendChild(glass);
 
     const openedFrame=frame=doc.createXULElement('iframe');
@@ -281,6 +285,8 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     open,
     close,
     updateTheme,
+    reposition,
+    get owner(){return anchorOwner;},
     invalidateCache,
     cancelDismiss:clearTimer,
     scheduleDismiss(){if(host&&!pinned&&!hovering)closeTimer||=setTimeout(()=>close('schedule-dismiss'),220);},

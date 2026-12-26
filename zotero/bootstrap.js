@@ -21,13 +21,16 @@ async function startup({id,version,rootURI}){
       const resp=await fetch('chrome://context-reader/content/google-oauth.json');
       if(resp.ok)bundledGoogle=await resp.json();
     }catch{}
+    if(!chromeHandle)return;
     const mod=ChromeUtils.importESModule('chrome://context-reader/content/zotero-plugin.mjs');
-    pluginInstance=mod.createZoteroPlugin({id,version,rootURI,bundledGoogle});
-    await pluginInstance.startup();
+    const instance=pluginInstance=mod.createZoteroPlugin({id,version,rootURI,bundledGoogle});
+    await instance.startup();
+    if(pluginInstance!==instance)return;
     for(const win of (Zotero.getMainWindows?.()||[])){
       pluginInstance.onMainWindowLoad(win);
     }
   }catch(error){
+    shutdown();
     Zotero.logError?.(error);
     throw error;
   }

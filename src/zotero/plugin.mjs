@@ -33,6 +33,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
   let apis,libraryAdapter,stateStore,sessionStore,vault,repository,oauth,googleIdentity,drive,cloud,syncServer,engine,uiBridgeHub,cardHost,readerController,tabsController;
   let cachedConfig={marksEnabled:true,skipReferences:true,googleClientId:bundledGoogle.clientId||'',syncToken:''};
   let cachedAppearance='system';
+  let configQueue=Promise.resolve();
 
   const getMainWindow=()=>Zotero.getMainWindow?.()||null;
 
@@ -66,18 +67,18 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
     return cachedConfig;
   }
 
-  async function saveZoteroConfig(patch){
-    const current=(await stateStore.get('zoteroConfig')).zoteroConfig||{};
-    const next={...current,...patch};
-    await stateStore.set({zoteroConfig:next});
-    cachedConfig={
-      marksEnabled:next.marksEnabled!==false,
-      skipReferences:next.skipReferences!==false,
-      googleClientId:next.googleClientId||bundledGoogle.clientId||'',
-      syncToken:next.syncToken||cachedConfig.syncToken,
-    };
-    readerController?.rescanAll();
-    return cachedConfig;
+  function saveZoteroConfig(patch){
+    // Settings and token rotation can be submitted by different windows.
+    const task=configQueue.then(async()=>{
+      const current=(await stateStore.get('zoteroConfig')).zoteroConfig;
+      const next={...current,...patch};
+      await stateStore.set({zoteroConfig:next});
+      cachedConfig={...cachedConfig,...patch,googleClientId:next.googleClientId||bundledGoogle.clientId||''};
+      if('marksEnabled' in patch||'skipReferences' in patch)readerController?.rescanAll();
+      return {marksEnabled:cachedConfig.marksEnabled,skipReferences:cachedConfig.skipReferences};
+    });
+    configQueue=task.catch(()=>{});
+    return task;
   }
 
   async function getGoogleDesktopConfig(){
@@ -141,6 +142,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
     if(started)return;
     started=true;
     await Zotero.initializationPromise;
+    if(stopped)return;
     apis=resolveRuntimeApis();
     libraryAdapter=createZoteroLibraryAdapter(Zotero.DataDirectory.dir);
     stateStore=createZoteroStateStore(Zotero.DataDirectory.dir);
@@ -149,6 +151,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
     repository=createRepository(libraryAdapter);
 
     await loadZoteroConfig();
+    if(stopped)return;
 
     const callbackPort=Number(new URL(OAUTH_CALLBACK).port)||43821;
     oauth=createOAuth({
@@ -264,14 +267,14 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
         get:async()=>(await sessionStore.get('apiKey')).apiKey||(await vault.getApiKey().catch(()=>''))||'',
         set:async(value,{remember})=>{
           if(remember){await vault.setApiKey(value);await sessionStore.remove('apiKey');}
-          else{await sessionStore.set({apiKey:value});await vault.clearApiKey().catch(()=>{});}
+          else{await vault.clearApiKey();await sessionStore.set({apiKey:value});}
         },
         demoteToSession:async()=>{
-          const saved=await vault.getApiKey().catch(()=>'');
-          await vault.clearApiKey().catch(()=>{});
+          const saved=await vault.getApiKey();
+          await vault.clearApiKey();
           if(saved)await sessionStore.set({apiKey:saved});
         },
-        clear:async()=>{await sessionStore.remove('apiKey');await vault.clearApiKey().catch(()=>{});},
+        clear:async()=>{await vault.clearApiKey();await sessionStore.remove('apiKey');},
         ensureReference:async key=>{
           const fp=await digest('context-reader-key-reference:'+key);
           const refs=(await stateStore.get('apiKeyReferences')).apiKeyReferences||{};
@@ -368,7 +371,9 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
 
     repository.onKnowledgeChange(()=>cloud.schedule());
     await engine.tasks.initialize().catch(()=>{});
+    if(stopped)return;
     await cloud.initialize().catch(()=>{});
+    if(stopped)return;
 
     registerMenus();
     try{
@@ -382,6 +387,10 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
       }
     }catch(error){Zotero.logError?.(error);}
 
+    if(stopped){
+      if(prefPaneID)Zotero.PreferencePanes.unregister(prefPaneID);
+      return;
+    }
     readerController.start();
 
     Zotero.ContextReader={
@@ -408,12 +417,16 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
   }
 
   function onMainWindowUnload(win){
+    readerController?.unloadWindow(win);
+    tabsController?.unloadWindow(win);
     try{win?.document?.querySelector?.('[href="context-reader.ftl"]')?.remove();}catch{}
     if(cardHost?.hostElement?.ownerDocument===win?.document)cardHost.close();
   }
 
   function shutdown(){
     stopped=true;
+    apis?.dispose();
+    repository?.onKnowledgeChange(()=>{});
     if(taskWakeTimer){try{apis?.clearInterval(taskWakeTimer);}catch{}taskWakeTimer=null;}
     if(cloudWakeTimer){try{apis?.clearInterval(cloudWakeTimer);}catch{}cloudWakeTimer=null;}
     for(const lb of activeOAuthLoopbacks.values()){try{lb.close();}catch{}}

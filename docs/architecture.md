@@ -71,8 +71,16 @@ Google 为每个设备保存独立快照。字段版本、删除标记、缓存�
 
 ## Zotero 8–10 插件架构
 
+Zotero 后台运行在无窗口的 Gecko 系统模块中。XPI 构建只在后台包内把 SDK 使用的 `performance.now()` 映射到 Gecko 单调时钟 `Components.utils.now()`，不向宿主全局写入 API，也不改动 Chrome 或界面页。
+
 Zotero 插件与 Chrome 扩展共用 `src/shared/`、`src/background/engine.mjs` 与 `src/ui/`。阅读器控制器（`src/zotero/reader-controller.mjs`）读取 PDF 页面 `.textLayer` 文本节点与坐标，经 `src/shared/pdf-text.mjs` 重建段落、还原跨行连字符和连字、识别多栏与参考文献区（References），并将高亮绘制在 `.textLayer` 之前的独立 `.cr-pdf-marks` 覆盖层，不改写 `.textLayer` 内任何节点；阅读模式、EPUB 与网页快照则复用 CSS Custom Highlight API。
 
 共享卡片、知识库与设置页面从非特权 `resource://context-reader/` 源加载在 `<xul:iframe type="content">` 中，由 `src/zotero/ui-bridge.mjs` 通过 `content-document-global-created`、`Components.utils.exportFunction` 与 `Services.tm.dispatchToMainThread` 建立异步 JSON 通道，既避免 chrome 特权文档的 `innerHTML` 消毒问题，也不向界面暴露 XPCOM。
 
 词库与状态原子写入 Zotero 数据目录下的 `context-reader/`（不接触 `zotero.sqlite`）；API Key、ChatGPT 与 Google 令牌隔离存于 Zotero 个人资料目录的 `context-reader-vault.json`，由 Gecko NSS `nsISecretDecoderRing` 加密。`src/zotero/sync-server.mjs` 在 `127.0.0.1` 提供受随机配对令牌和来源校验保护的 `/context-reader/sync` 路由，与 Chrome 端的 `src/background/local-sync.mjs` 双向合并知识库 CRDT 载荷。
+
+PDF 按几何行和栏间距重建阅读顺序，正文、断词拼接与保留连字符的投影都映射回原始字形。优先使用同页或已有词条能确认的拼写；没有足够证据时保留纸面连字符。显式选区可跨段提取整句，自动短语标记不能跨段。参考文献与附录分界按已读页面保留；直接跳到从未加载过标题的后续页时不猜测所属章节。页码采用链接中的 1 起始页序号，原生批注键交由 Zotero 定位，批注不存在时由阅读器使用页码。
+
+分屏各自管理文字层、选区和浮卡锚点。虚拟页移除时释放其节点、标记和命中表；缩放、换页或主题变更后仅刷新受影响的页。EPUB 与网页快照使用原生 Range 和 CSS Highlight，不改写正文。切换标签页撤去原文浮卡，不取消已接单任务。界面桥的请求与异步回复只属于当前绑定的资源文档，导航或关闭即失效。
+
+本机联动只向环回地址的固定路由发送知识载荷。带扩展来源的请求只接受开发版和商店版的固定 ID，所有请求均需配对令牌。Chrome 在断连后自动退避重试，重启保留下一次重试时间，后台休眠由现有分钟闹钟唤醒；令牌失效后暂停，重新配对恢复。同一配对只允许一个交换在途，期间新增的本地修改合并为下一次同步，收到的远端合并不触发回传。

@@ -1,5 +1,3 @@
-import {errorText} from '../shared/core.mjs';
-
 const ROUTE='/context-reader/sync';
 const MAX_BODY_BYTES=26*1024*1024;
 const encoder=new TextEncoder();
@@ -12,14 +10,16 @@ function constantTimeEqual(a,b){
   return diff===0;
 }
 
-function originAllowed(origin){
-  if(!origin)return true;
-  return /^chrome-extension:\/\/[a-p]{32}$/i.test(origin);
-}
-
-function refererAllowed(referer){
-  if(!referer)return true;
-  return /^chrome-extension:\/\/[a-p]{32}(?:\/|$)/i.test(referer);
+// The unpacked distribution and the Web Store build have different IDs.
+const EXTENSIONS=new Set([
+  'chrome-extension://hndhiknbifkbmpebjflifdecfpcliddd',
+  'chrome-extension://banjmjolcpgknnlnkkbghnegkenohofp',
+]);
+function allowed(origin,referer){
+  if(origin!==undefined&&!EXTENSIONS.has(origin))return false;
+  if(referer===undefined)return true;
+  const base=String(referer).split('/',3).join('/');
+  return EXTENSIONS.has(base)&&(!origin||origin===base);
 }
 
 function loadHttpServerCtor(){
@@ -36,24 +36,24 @@ function statusTextFor(code){
 // optional standalone Gecko HttpServer fallback when Zotero.Server isn't bound
 // (e.g. secondary isolated test profile). Never serves credentials or tasks.
 export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}}={}){
-  let registered=false;
+  let registered=null,stopped=false;
   let fallbackServer=null;
   let activePort=0;
 
   async function handleRequest({method,headers={},body=''}){
     const lower=Object.fromEntries(Object.entries(headers).map(([k,v])=>[k.toLowerCase(),v]));
-    if(!originAllowed(lower.origin)||!refererAllowed(lower.referer)){
+    if(stopped||!allowed(lower.origin,lower.referer)){
       return {status:403,body:JSON.stringify({ok:false,error:'Forbidden origin'})};
     }
     const fetchMode=String(lower['sec-fetch-mode']||'').toLowerCase();
     if(fetchMode==='no-cors'||fetchMode==='navigate'){
       return {status:403,body:JSON.stringify({ok:false,error:'Forbidden fetch mode'})};
     }
-    const expected=await getToken();
-    if(!constantTimeEqual(lower['x-context-reader-token'],expected)){
-      return {status:401,body:JSON.stringify({ok:false,error:'Invalid pairing token'})};
-    }
     try{
+      const expected=await getToken();
+      if(stopped||!constantTimeEqual(lower['x-context-reader-token'],expected)){
+        return {status:401,body:JSON.stringify({ok:false,error:'Invalid pairing token'})};
+      }
       if(method==='GET'){
         const payload=await repository.cloudPayload();
         return {status:200,body:JSON.stringify({ok:true,envelope:payload.envelope,device:payload.device,version:payload.version})};
@@ -62,13 +62,13 @@ export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}
         const parsed=typeof body==='string'?JSON.parse(body||'{}'):body;
         if(!parsed?.envelope)return {status:400,body:JSON.stringify({ok:false,error:'Missing envelope'})};
         const merged=await repository.mergeCloud([parsed.envelope]);
-        if(merged)await onMerged();
+        if(merged&&!stopped)await onMerged();
         const payload=await repository.cloudPayload();
         return {status:200,body:JSON.stringify({ok:true,merged,envelope:payload.envelope,device:payload.device,version:payload.version})};
       }
       return {status:405,body:JSON.stringify({ok:false,error:'Method not allowed'})};
-    }catch(error){
-      return {status:400,body:JSON.stringify({ok:false,error:errorText(error)})};
+    }catch{
+      return {status:400,body:JSON.stringify({ok:false,error:'Knowledge exchange failed'})};
     }
   }
 
@@ -102,7 +102,7 @@ export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}
         },
       };
       Zotero.Server.Endpoints[ROUTE]=Endpoint;
-      registered=true;
+      registered=Endpoint;
       try{activePort=Number(Zotero.Server.port)||0;}catch{activePort=0;}
       return activePort>0;
     }catch{
@@ -166,8 +166,8 @@ export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}
             }
             const result=await handleRequest({method:request.method,headers,body});
             sendJson(response,request.httpVersion,result.status,result.body);
-          }catch(error){
-            sendJson(response,request.httpVersion,500,JSON.stringify({ok:false,error:errorText(error)}));
+          }catch{
+            sendJson(response,request.httpVersion,500,JSON.stringify({ok:false,error:'Knowledge exchange failed'}));
           }finally{
             try{response.finish();}catch{}
           }
@@ -186,14 +186,15 @@ export function createZoteroSyncServer({repository,getToken,onMerged=async()=>{}
 
   return {
     start({allowFallback=true}={}){
+      if(activePort)return;
+      stopped=false;
       const ok=registerZoteroEndpoint();
       if(!ok&&allowFallback)startFallbackServer(0);
     },
     stop(){
-      if(registered){
-        try{delete Zotero.Server?.Endpoints?.[ROUTE];}catch{}
-        registered=false;
-      }
+      stopped=true;
+      if(registered&&Zotero.Server?.Endpoints?.[ROUTE]===registered)delete Zotero.Server.Endpoints[ROUTE];
+      registered=null;
       if(fallbackServer){
         try{fallbackServer.stop(()=>{});}catch{}
         fallbackServer=null;
