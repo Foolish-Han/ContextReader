@@ -296,14 +296,14 @@ export function buildPdfLayout(rawSpans,{pageIndex=0,startsInReferences=false,pa
   return {pageIndex,paragraphs,spansById,hasReferenceHeading,hasAppendixHeading,endsInReferences:inReferences};
 }
 
-export function buildPdfRequest(paragraph,start,end,source,kind,projectionName='reading') {
-  return buildReaderRequest(paragraph[projectionName].text,start,end,source,kind);
+export function buildPdfRequest(paragraph,start,end,source,kind,projectionName='reading',targetLanguage) {
+  return buildReaderRequest(paragraph[projectionName].text,start,end,source,kind,targetLanguage);
 }
 
-export function buildReaderRequest(raw,start,end,source,kind) {
+export function buildReaderRequest(raw,start,end,source,kind,targetLanguage) {
   const selected=norm(raw.slice(start,end));
   if (!selected) return null;
-  const sentence=extractSentence(raw,start,end,2200)||selected;
+  const sentence=extractSentence(raw,start,end,2200,targetLanguage)||selected;
   const original=norm(raw);
   const edges=selectionEdges(raw,start,end);
   let context=original;
@@ -313,7 +313,7 @@ export function buildReaderRequest(raw,start,end,source,kind) {
     context=norm(original.slice(from,from+3000));
   }
   return {
-    kind:kind||selectionKind(selected),
+    kind:kind||selectionKind(selected,targetLanguage),
     selected,
     sentence,
     context,
@@ -339,7 +339,9 @@ export function matchPdfLayout(layout,matcher,{skipReferences=false}={}) {
         }
       }
       for (const hit of hits) {
-        const slices=slicesForRange(projection,hit.start,hit.end);
+        // Keep a single context anchor, but never paint the intervening pronoun.
+        const partSlices=hit.parts?.map(p=>slicesForRange(projection,p.start,p.end));
+        const slices=partSlices?partSlices.flat():slicesForRange(projection,hit.start,hit.end);
         if (!slices.length) continue;
         const sig=`${hit.entry.id}@${sliceSignature(slices)}`;
         if (byEntryAndSlices.has(sig)) continue;
@@ -351,6 +353,7 @@ export function matchPdfLayout(layout,matcher,{skipReferences=false}={}) {
           start:hit.start,
           end:hit.end,
           slices,
+          partSlices,
           surface,
           entry:hit.entry,
           kind:expressionKind(hit.entry)==='word'?'known':'phrase',
@@ -363,31 +366,32 @@ export function matchPdfLayout(layout,matcher,{skipReferences=false}={}) {
 
     // Compute overlapping marks within this paragraph using span order.
     const spanOrder=new Map(paragraph.spans.map((s,i)=>[s.id,i]));
-    const bounds=mark=>{
-      const first=mark.slices[0],last=mark.slices.at(-1);
-      return {
-        lo:(spanOrder.get(first.spanId)??0)*100000+first.rawStart,
-        hi:(spanOrder.get(last.spanId)??0)*100000+last.rawEnd,
-      };
-    };
-    paraMarks.sort((a,b)=>bounds(a).lo-bounds(b).lo||bounds(b).hi-bounds(a).hi);
+    const order=(a,b)=>spanOrder.get(a.spanId)-spanOrder.get(b.spanId);
+    const first=m=>m.slices[0],last=m=>m.slices.at(-1);
+    paraMarks.sort((a,b)=>order(first(a),first(b))||first(a).rawStart-first(b).rawStart||
+      order(last(b),last(a))||last(b).rawEnd-last(a).rawEnd);
     let active=[];
     for (const mark of paraMarks) {
-      const mb=bounds(mark);
-      active=active.filter(other=>bounds(other).hi>mb.lo);
+      active=active.filter(other=>(order(last(other),first(mark))||last(other).rawEnd-first(mark).rawStart)>0);
       for (const other of active) {
         if (other.entry.id===mark.entry.id) continue;
+        // Intersect actual glyphs, not enclosing offsets: the projections
+        // can differ, and a word in a separable phrase's gap is independent.
+        const slices=[];
+        let i=0,j=0;
+        while (i<mark.slices.length&&j<other.slices.length) {
+          const a=mark.slices[i],b=other.slices[j],delta=order(a,b);
+          if (!delta) {
+            const rawStart=Math.max(a.rawStart,b.rawStart),rawEnd=Math.min(a.rawEnd,b.rawEnd);
+            if (rawStart<rawEnd) slices.push({spanId:a.spanId,rawStart,rawEnd});
+          }
+          if ((delta||a.rawEnd-b.rawEnd)<=0) i++;
+          if ((delta||a.rawEnd-b.rawEnd)>=0) j++;
+        }
+        if (!slices.length) continue;
         mark.companions.push(other);
         other.companions.push(mark);
-        // Compute overlapping slices on the shared projection if both came from joined
-        if (mark.projection===other.projection) {
-          const proj=paragraph[mark.projection];
-          const oStart=Math.max(mark.start,other.start),oEnd=Math.min(mark.end,other.end);
-          if (oEnd>oStart) {
-            const oSlices=slicesForRange(proj,oStart,oEnd);
-            if (oSlices.length) overlaps.push({paragraph,slices:oSlices});
-          }
-        }
+        overlaps.push({paragraph,slices,mark,other});
       }
       active.push(mark);
       matches.push(mark);
@@ -458,7 +462,7 @@ function estimatedSliceRects(layout,slices) {
   return rects;
 }
 
-export function requestForPdfSelection(layout,selectedText,selectionRects=[],source={url:'',title:''},kind,{rectsForSlices,range}={}) {
+export function requestForPdfSelection(layout,selectedText,selectionRects=[],source={url:'',title:''},kind,{rectsForSlices,range,targetLanguage}={}) {
   const cleanSelected=norm(expandLigatures(String(selectedText||'')).text.replace(CITATION,''));
   if (!cleanSelected) return null;
   const wrap=/([\p{L}\p{M}])[-\u00ad\u2010\u2011]\s+(?=[\p{L}\p{M}])/gu;
@@ -474,7 +478,7 @@ export function requestForPdfSelection(layout,selectedText,selectionRects=[],sou
       if (start>=0&&end>start) {
         const fold=value=>formKey(value).replace(/-(?=\p{L})/gu,'');
         if (fold(text.slice(start,end))===fold(compact)) {
-          return buildReaderRequest(text,start,end,source,kind);
+          return buildReaderRequest(text,start,end,source,kind,targetLanguage);
         }
       }
     }
@@ -512,13 +516,13 @@ export function requestForPdfSelection(layout,selectedText,selectionRects=[],sou
   if (candidates.length) {
     candidates.sort((a,b)=>b.overlap-a.overlap||a.distance-b.distance);
     const {projection,start,end}=candidates[0];
-    return buildReaderRequest(projection.text,start,end,source,kind);
+    return buildReaderRequest(projection.text,start,end,source,kind,targetLanguage);
   }
 
   // Never attach unrelated text to an unlocatable or cross-page selection.
   const fallbackSelected=compound;
   return {
-    kind:kind||selectionKind(fallbackSelected),
+    kind:kind||selectionKind(fallbackSelected,targetLanguage),
     selected:fallbackSelected,
     sentence:fallbackSelected.slice(0,2200),
     context:fallbackSelected,

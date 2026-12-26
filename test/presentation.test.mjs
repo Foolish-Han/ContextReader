@@ -96,6 +96,24 @@ test('breakdown opens by default, plays the specific word, and backfill detects 
  assert.equal(componentsHtml({}), '');
 });
 
+test('one language-specific speech track, branch grouping and exact Zotero pages survive multilingual records',()=>{
+ const entry={targetLanguage:'ja',canonical:'走る',reading:'はしる',romanization:'hashiru',ipaUK:'/stale/'};
+ const records=[{hash:'second',senseRelation:'new-sense',source:{url:'zotero://open-pdf/library/items/ABCD1234?page=37',title:'文献'},
+  meaning:'运行',register:'technical',collocationFrame:'コードが走る',coreBridge:'从奔跑到执行'},
+  {hash:'same',matchedSenseId:'second',meaning:'执行'},{hash:'first',meaning:'奔跑'}];
+ const doc=new JSDOM(termHeading(entry)+historyHtml(records,{entry})).window.document;
+ assert.equal(doc.querySelectorAll('[data-speak]').length,1);
+ assert.equal(doc.querySelector('[data-speak]').dataset.lang,'ja-JP');
+ assert.equal(doc.querySelector('.term-title').lang,'ja');
+ assert.match(doc.querySelector('.ipa-single').textContent,/はしる\s*hashiru/u);
+ assert.doesNotMatch(doc.body.textContent,/stale/);
+ assert.deepEqual([...doc.querySelectorAll('.sense-branch')].map(b=>b.querySelectorAll('.history-record').length),[2,1]);
+ assert.equal(doc.querySelector('[data-zotero-source]').dataset.zoteroSource,records[0].source.url);
+ assert.match(doc.querySelector('.source-domain').textContent,/p\.37/);
+ assert.match(doc.querySelector('.context-cues').textContent,/专业\s*コードが走る/);
+ assert.equal(doc.querySelector('.core-bridge').textContent,records[0].coreBridge);
+});
+
 test('history links open the canonical source and hide only obsolete pronunciation caveats',()=>{
  const entry={ipaUK:'/həʊn/'},context={id:'context-one',source:{url:'https://mobile.twitter.com/ALICE/status/123/photo/1?utm_source=example'},
   createdAt:'2026-11-12T16:00:00Z',provider:{model:'fixture'},meaning:'磨炼',sentence:'They honed their skills.',surface:'honed',

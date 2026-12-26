@@ -2,10 +2,12 @@ import {
   rpc,$,brand,announce,wireTabs,wireReadingTools,candidateCollection,rememberDisclosures,restoreDisclosures,wireAppNavigation,
 } from './client.mjs';
 import {onPlatformMessage} from './platform.mjs';
-import {escapeHtml as e,keyOf,norm,expressionKind,sourceLabel,canonicalizeSourceUrl,passageCandidateRequest} from '../shared/core.mjs';
+import {escapeHtml as e,keyOf,norm,expressionKind,sourceLabel,canonicalizeSourceUrl,passageCandidateRequest,entryStage,displayReading,entryTargetLang} from '../shared/core.mjs';
+import {entryIdentityKey,TARGET_LANGUAGES} from '../shared/languages.mjs';
+import {studyExport} from './export.mjs';
 import {
   historyHtml,learningHtml,termHeading,quote,closeIcon,bookIcon,baseMeaning,sourceLink,
-  componentsHtml,backfillStrip,copyButton,candidatesHtml,
+  componentsHtml,backfillStrip,copyButton,candidatesHtml,stageControl,stageLabel,
 } from './components.mjs';
 import {mountCloudStatus} from './cloud-ui.mjs';
 import {icon} from './icons.mjs';
@@ -15,11 +17,13 @@ import {searchKnowledge,matchExcerpt} from './search.mjs';
 
 const params=new URL(location.href).searchParams;
 const views=[['entries','library','表达'],['snippets','passage','句段'],['tasks','tasks','任务']];
-const entryFilters=[['all','全部'],['word','单词'],['multi','短语与复合词'],['paused','已暂停'],['missing-ipa','待补音标']];
+const entryFilters=[['all','全部'],['active','关注中'],['ready','高重逢待毕业'],['polysemy','多义演变'],['dimmed','眼熟渐淡'],
+  ['internalized','已内化'],['paused','已暂停'],['word','单词'],['multi','短语与复合词'],['missing-ipa','待补音标']];
+const languageNames=new Intl.DisplayNames(['zh-CN'],{type:'language'});
 const taskFilters=[['all','全部'],['active','进行中'],['attention','需处理'],['done','已完成']];
 const filterControls=(filters,attribute)=>filters.map(([value,label])=>`<button type="button" ${attribute}="${value}" aria-pressed="${value==='all'}">${label}</button>`).join('');
 const narrow=matchMedia('(max-width: 960px)'),reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
-const alphabetical=new Intl.Collator('en',{sensitivity:'base',numeric:true});
+let alphabetical;
 const taskDate=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
 let [snapshot,tasks]=await Promise.all([rpc('CR_SNAPSHOT'),rpc('CR_TASK_LIST'),appearanceReady]);
@@ -40,9 +44,10 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav aria-label="知�
 <main class="library-main">
   <header class="collection-header">
     <div class="collection-topline"><h2 id="collection-title">表达</h2>
-      <label class="entry-sort" aria-label="排序">${icon('arrow-up-down')}
-        <select id="sort" aria-label="表达排序"><option value="recent">最近更新</option><option value="contexts">语境最多</option><option value="alphabetical">按字母</option></select>
-      </label>
+      <div class="entry-sort">
+        <select id="language" aria-label="按语言筛选"><option value="">全部语言</option>${TARGET_LANGUAGES.map(id=>`<option value="${id}">${e(languageNames.of(id))}</option>`).join('')}</select>
+        ${icon('arrow-up-down')}<select id="sort" aria-label="表达排序"><option value="recent">最近更新</option><option value="distinctOrigins">跨来源最多</option><option value="contexts">语境最多</option><option value="alphabetical">按字母</option></select>
+      </div>
     </div>
     <label class="search-box"><span class="sr-only">搜索知识库</span><input id="search" type="search" placeholder="查找表达、含义、拆解或原句" aria-keyshortcuts="/" autocomplete="off">${icon('search')}<kbd aria-hidden="true">/</kbd><button type="button" class="icon-button search-clear" id="search-clear" aria-label="清空搜索" hidden>${closeIcon}</button></label>
     <div class="collection-filters entry-filters" role="group" aria-label="筛选表达">${filterControls(entryFilters,'data-entry-filter')}</div>
@@ -84,27 +89,43 @@ if(!('closedBy' in HTMLDialogElement.prototype)){
   dialog.addEventListener('pointerup',event=>{if(pressedOutside&&outside(event))dialog.close();pressedOutside=false;});
 }
 
-const entryNeedsIpa=entry=>!entry.ipaUK||!entry.ipaUS;
+const language=$('#language'),entryNeedsIpa=entry=>entryTargetLang(entry)==='en'?!entry.ipaUK||!entry.ipaUS:!entry.reading;
 function matchesFilter(item){
-  const kind=expressionKind(item);
-  return entryFilter==='all'||entryFilter==='word'&&kind==='word'||entryFilter==='multi'&&['phrase','compound'].includes(kind)
-    ||entryFilter==='paused'&&item.paused||entryFilter==='missing-ipa'&&entryNeedsIpa(item);
+  if(language.value&&entryTargetLang(item)!==language.value)return false;
+  const stage=entryStage(item);
+  switch(entryFilter){
+    case 'all':return true;
+    case 'ready':return (stage==='active'||stage==='dimmed')&&item.distinctOrigins>=3;
+    case 'polysemy':return item.senseCount>1;
+    case 'word':return expressionKind(item)==='word';
+    case 'multi':return expressionKind(item)!=='word';
+    case 'missing-ipa':return entryNeedsIpa(item);
+    default:return stage===entryFilter;
+  }
+}
+function filteredEntries(){
+  const matches=searchKnowledge(snapshot,'entries',query).filter(({item})=>matchesFilter(item));
+  if(sort==='contexts')matches.sort((a,b)=>b.item.contextCount-a.item.contextCount);
+  else if(sort==='distinctOrigins')matches.sort((a,b)=>b.item.distinctOrigins-a.item.distinctOrigins);
+  else if(sort==='alphabetical'){
+    alphabetical??=new Intl.Collator(language.value||undefined,{sensitivity:'base',numeric:true});
+    matches.sort((a,b)=>alphabetical.compare(a.item.canonical,b.item.canonical));
+  }
+  return matches;
 }
 const searchMatch=match=>match.label?`<p class="row-match"><strong>${e(match.label)}</strong> ${e(matchExcerpt(match.text,query))}</p>`:'';
 function renderCollection(){
-  const items=searchKnowledge(snapshot,view,query),entries=view==='entries';
+  const entries=view==='entries';
   const sources=new Map();
   if(entries){
     for(const context of snapshot.contexts){
       const previous=sources.get(context.entryId);
       if(!previous||context.createdAt>previous.createdAt)sources.set(context.entryId,context);
     }
-    if(sort==='contexts')items.sort((a,b)=>b.item.contextCount-a.item.contextCount);
-    else if(sort==='alphabetical')items.sort((a,b)=>alphabetical.compare(a.item.canonical,b.item.canonical));
   }
-  const visible=entries?items.filter(({item})=>matchesFilter(item)):items;
+  const visible=entries?filteredEntries():searchKnowledge(snapshot,view,query);
   if(!visible.length){
-    const filtered=!!keyOf(query)||(entries&&entryFilter!=='all');
+    const filtered=!!keyOf(query)||(entries&&(entryFilter!=='all'||language.value));
     const title=filtered?'没有匹配结果':entries?'还没有收录表达':'还没有句段笔记';
     const hint=keyOf(query)?'试试中文含义或原句片段。':filtered?'切换到「全部」查看其他表达。':'在文章中划选词句，解释后会保存在这里。';
     return `<div class="collection-empty"><span class="empty-mark" aria-hidden="true">${icon(entries?'book':'passage')}</span><h3>${title}</h3><p>${hint}</p>${!filtered?'<a class="text-link" href="options.html">模型连接设置</a>':''}</div>`;
@@ -113,14 +134,14 @@ function renderCollection(){
     if(!entries){
       const src=sourceLabel(item.source);
       return `<button type="button" class="entry-row snippet-row" data-entry="${e(item.id)}">
-      <p class="snippet-summary">${e(item.meaning)}</p><p lang="en">${e(item.text.slice(0,160))}${item.text.length>160?'…':''}</p>
+      <p class="snippet-summary" dir="auto">${e(item.meaning)}</p><p lang="${entryTargetLang(item)}" dir="auto">${e(item.text.slice(0,160))}${item.text.length>160?'…':''}</p>
       ${searchMatch(match)}<span class="row-meta" title="${e(src)}">${e(src)}</span></button>`;
     }
-    const source=sources.get(item.id)?.source,src=source?sourceLabel(source):'',ipa=item.ipaUS||item.ipaUK||item.ipa;
+    const source=sources.get(item.id)?.source,src=source?sourceLabel(source):'',ipa=displayReading(item),stage=entryStage(item);
     return `<button type="button" class="entry-row" data-entry="${e(item.id)}">
-      <div class="row-word"><span lang="en">${e(item.canonical)}</span>${ipa?`<span class="row-ipa">${e(ipa)}</span>`:''}${item.paused?'<span class="subtle-badge paused-badge">暂停标记</span>':''}</div>
-      <p>${e(item.baseMeanings.join('；'))}</p>${searchMatch(match)}
-      <div class="row-meta"><span>${item.contextCount} 条语境</span>${src?`<span class="row-source" title="${e(src)}">${e(src)}</span>`:''}</div>
+      <div class="row-word"><span lang="${entryTargetLang(item)}" dir="auto">${e(item.canonical)}</span>${ipa?`<bdi class="row-ipa">${e(ipa)}</bdi>`:''}${stage!=='active'?`<span class="subtle-badge ${stage}-badge">${stageLabel[stage]}</span>`:''}</div>
+      <p dir="auto">${e(item.baseMeanings.join('；'))}</p>${searchMatch(match)}
+      <div class="row-meta"><span>${item.contextCount} 条语境</span>${item.distinctOrigins?`<span>${item.distinctOrigins} 处来源</span>`:''}${src?`<span class="row-source" title="${e(src)}">${e(src)}</span>`:''}</div>
     </button>`;
   }).join('');
 }
@@ -170,7 +191,8 @@ function renderList(){
   searchClear.hidden=!query;
   if(!narrow.matches&&!selected&&!userClosedDetail){
     const first=list.querySelector(rowSelector);
-    if(first){selected=rowId(first);detailOpen=true;}
+    // Desktop previews the first row; only explicit navigation opens a narrow detail.
+    if(first)selected=rowId(first);
   }
   syncRows();
 }
@@ -213,12 +235,13 @@ function expressionDetail(entry,contexts){
     <label class="field">基础释义<textarea name="base" rows="3">${e(entry.baseMeanings.join('；'))}</textarea></label>
     <label class="field">用法备注<textarea name="note" rows="4">${e(entry.note)}</textarea></label>
     <div class="edit-ipa-fields">
-      <label class="field">英式音标<input name="ipaUK" value="${e(entry.ipaUK)}" placeholder="/.../" spellcheck="false" autocomplete="off"></label>
-      <label class="field">美式音标<input name="ipaUS" value="${e(entry.ipaUS)}" placeholder="/.../" spellcheck="false" autocomplete="off"></label>
+      ${(entryTargetLang(entry)==='en'?[['ipaUK','英式音标'],['ipaUS','美式音标']]:[['reading','标准读音'],['romanization','罗马化']]).map(([name,label])=>
+        `<label class="field">${label}<input name="${name}" dir="auto" value="${e(entry[name]||'')}" spellcheck="false" autocomplete="off"></label>`).join('')}
     </div>
     <button type="submit" class="button primary">保存修订</button><p class="micro-copy">新增语境不会覆盖你的修订。</p>
   </form>`;
-  return `${detailTopline('表达笔记')}${termHeading(entry)}${baseMeaning(entry)}${backfillStrip(entry,contexts.length>0)}
+  const stats=[entry.distinctOrigins&&`${entry.distinctOrigins} 处来源`,entry.senseCount&&`${entry.senseCount} 个义项`,entry.distinctRegisters&&`${entry.distinctRegisters} 种语域`].filter(Boolean);
+  return `${detailTopline(stats.length?stats.join('，'):'表达笔记')}${termHeading(entry)}${baseMeaning(entry)}${stageControl(entry)}${backfillStrip(entry,contexts.length>0)}
   <div class="entry-tabs" role="tablist" aria-label="表达资料">
     <button type="button" role="tab" data-tab="usage" aria-selected="${tab==='usage'}">用法</button>
     <button type="button" role="tab" data-tab="history" aria-selected="${tab==='history'}">历史 <span class="tab-count">${contexts.length}</span></button>
@@ -238,18 +261,18 @@ function snippetDetail(snippet){
       saved.add(JSON.stringify([c.entryId,keyOf(c.selected),norm(c.before),norm(c.after)]));
     }
   }
-  const ids=new Map(snapshot.entries.map(entry=>[keyOf(entry.canonical),entry.id]));
+  const ids=new Map(snapshot.entries.map(entry=>[entryIdentityKey(entry.canonical,entry.targetLanguage),entry.id]));
   const stateFor=(i,c)=>{
     const request=passageCandidateRequest(snippet,c);
     if(!request)return 'unlocated';
-    const collected=saved.has(JSON.stringify([ids.get(keyOf(c.canonical)),keyOf(request.selected),request.before,request.after]));
+    const collected=saved.has(JSON.stringify([ids.get(entryIdentityKey(c.canonical,snippet.targetLanguage)),keyOf(request.selected),request.before,request.after]));
     return collected?'saved':candidates.state(snippet,i);
   };
   return `${detailTopline('句段笔记')}<div class="heading-tools"><h2 class="passage-heading">这段在说什么</h2>${copyButton(snippet.meaning,'复制句段释义')}</div>
     <p class="passage-meaning">${e(snippet.meaning)}</p>
     ${snippet.explanation?`<p class="explanation">${e(snippet.explanation)}</p>`:''}
     ${snippet.uncertainty?`<p class="uncertainty" role="note">${e(snippet.uncertainty)}</p>`:''}
-    ${quote(snippet.text)}<p class="source-line">${sourceLink(snippet.source)}</p>
+    ${quote(snippet.text,'',snippet)}<p class="source-line">${sourceLink(snippet.source)}</p>
     ${candidatesHtml(snippet,stateFor)}
     <div class="entry-tools"><button type="button" class="text-button danger" id="delete-snippet">${icon('trash')}删除句段</button></div>${detailStatusNode}`;
 }
@@ -324,7 +347,7 @@ function selectRow(row,{reveal=false}={}){
 }
 function switchView(next,id=''){
   view=next;selected=id;detailOpen=!!id;userClosedDetail=false;tab='usage';query='';search.value='';clearDetailStatus();
-  if(id){if(next==='tasks')taskFilter='all';else if(next==='entries')entryFilter='all';}
+  if(id){if(next==='tasks')taskFilter='all';else if(next==='entries')resetEntryFilters();}
   $('.library-main').scrollTop=0;renderList();void renderDetail();
 }
 async function runAction(button,action){
@@ -350,6 +373,14 @@ function bindEntry(entry,contexts){
   panel.querySelector('[data-enrich]')?.addEventListener('click',event=>runAction(event.currentTarget,async()=>{
     await rpc('CR_ENRICH',{id:entry.id});await refresh();
   }));
+  for(const button of panel.querySelectorAll('[data-stage]'))button.onclick=()=>{
+    const {stage}=button.dataset;
+    if(entryStage(entry)===stage)return;
+    void runAction(button,async()=>{
+      await rpc('CR_SET_STAGE',{id:entry.id,stage});await refresh();
+      announce(stageLabel[stage]);
+    });
+  };
   panel.querySelector('#pause').addEventListener('click',event=>runAction(event.currentTarget,async()=>{
     await rpc('CR_PAUSE',{id:entry.id,paused:!entry.paused});await refresh();
   }));
@@ -421,10 +452,11 @@ function navigateRows(event,from){
   next.scrollIntoView({block:'nearest',behavior:reducedMotion.matches?'instant':'smooth'});
 }
 list.addEventListener('keydown',event=>{
+  if(event.isComposing||event.keyCode===229)return;
   const row=event.target.closest(rowSelector);
   if(row&&['ArrowDown','ArrowUp'].includes(event.key))navigateRows(event,row);
 });
-search.addEventListener('keydown',event=>{if(event.key==='ArrowDown')navigateRows(event,null);});
+search.addEventListener('keydown',event=>{if(!event.isComposing&&event.keyCode!==229&&event.key==='ArrowDown')navigateRows(event,null);});
 search.addEventListener('input',()=>{
   query=search.value;$('.library-main').scrollTop=0;renderList();
 });
@@ -432,17 +464,17 @@ searchClear.addEventListener('click',()=>{
   query='';search.value='';$('.library-main').scrollTop=0;renderList();search.focus({preventScroll:true});
 });
 document.addEventListener('keydown',event=>{
-  if(dialog.open)return;
+  if(dialog.open||exportDialog.open||event.isComposing||event.keyCode===229)return;
   if(event.key==='/'&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.target.closest('input,textarea,select,[contenteditable]')){
     event.preventDefault();
     if(narrow.matches&&detailOpen){detailOpen=false;layout.classList.remove('has-detail');}
     search.focus();
   }
   if(event.key==='Escape'){
-    const filtered=view==='entries'?entryFilter!=='all':view==='tasks'&&taskFilter!=='all';
+    const filtered=view==='entries'?entryFilter!=='all'||language.value:view==='tasks'&&taskFilter!=='all';
     if(query||filtered){
       event.preventDefault();query='';search.value='';
-      if(view==='entries')entryFilter='all';else if(view==='tasks')taskFilter='all';
+      if(view==='entries')resetEntryFilters();else if(view==='tasks')taskFilter='all';
       renderList();
       if(narrow.matches&&detailOpen){detailOpen=false;layout.classList.remove('has-detail');}
       search.focus();
@@ -456,13 +488,59 @@ for(const b of layout.querySelectorAll('[data-filter],[data-entry-filter]'))b.ad
 });
 $('#sort').addEventListener('change',event=>{sort=event.target.value;$('.library-main').scrollTop=0;renderList();});
 
-$('#export').addEventListener('click',async()=>{
+function resetEntryFilters(){
+  entryFilter='all';language.value='';alphabetical=null;
+  $('.entry-filters').scrollLeft=0;
+}
+language.onchange=()=>{
+  alphabetical=null;list.scrollTop=0;renderList();
+};
+
+const exportDialog=$('#export-dialog'),format=$('#export-format'),scope=$('#export-scope'),source=$('#export-source');
+let prepared;
+function previewExport(){
+  const full=format.value==='json',bySource=scope.value==='source';
+  $('#scope-field').hidden=full;$('#source-field').hidden=full||!bySource;
+  const date=new Date().toISOString().slice(0,10);
+  if(full){
+    prepared={date};
+    $('#export-preview').textContent='完整备份包含所有表达、语境与句段，不含模型凭据。';
+  }else{
+    const entries=scope.value==='filtered'?filteredEntries().map(({item})=>item):
+      scope.value==='learning'?snapshot.entries.filter(item=>entryStage(item)!=='internalized'):snapshot.entries;
+    const contexts=bySource?snapshot.contexts.filter(c=>canonicalizeSourceUrl(c.source?.url)===source.value):snapshot.contexts;
+    prepared={date,...studyExport(format.value,entries,contexts,date)};
+    $('#export-preview').textContent=`可导出 ${prepared.count} 条语境。`+(prepared.skipped?`有 ${prepared.skipped} 条无法定位原文，已跳过。`:'')+
+      (format.value==='tsv'?'每行一道填空题。导入 Anki 时选择填空题型并允许 HTML。':'按表达分组，保留原句、此处含义与来源。');
+  }
+  $('#export-action').disabled=!full&&!prepared.count;
+}
+$('#export').onclick=()=>{
+  const sources=new Map();
+  for(const {source:item} of snapshot.contexts){
+    const key=canonicalizeSourceUrl(item?.url);
+    if(key&&!sources.has(key))sources.set(key,item.title||sourceLabel(item));
+  }
+  source.replaceChildren(...Array.from(sources,([url,label])=>new Option(label,url)));
+  scope.querySelector('[value=source]').disabled=!sources.size;
+  scope.querySelector('[value=filtered]').disabled=view!=='entries';
+  scope.value=view==='entries'&&(entryFilter!=='all'||language.value||query)?'filtered':'learning';
+  previewExport();exportDialog.showModal();
+};
+exportDialog.onchange=previewExport;
+exportDialog.onclose=()=>{prepared=null;};
+$('#export-cancel').onclick=()=>exportDialog.close();
+exportDialog.querySelector('form').onsubmit=async event=>{
+  event.preventDefault();
+  const ext=format.value,{date,text}=prepared;
   try{
-    const data=await rpc('CR_EXPORT'),url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-    const a=document.createElement('a');a.href=url;a.download='context-reader-'+new Date().toISOString().slice(0,10)+'.json';a.click();
-    setTimeout(()=>URL.revokeObjectURL(url),1000);
-  }catch(error){await confirm('导出没有完成',error.message,'知道了');}
-});
+    const content=ext==='json'?JSON.stringify(await rpc('CR_EXPORT'),null,2):text;
+    const type={json:'application/json',tsv:'text/tab-separated-values;charset=utf-8',md:'text/markdown;charset=utf-8'}[ext];
+    const url=URL.createObjectURL(new Blob([content],{type}));
+    const a=document.createElement('a');a.href=url;a.download=`context-reader-${date}.${ext}`;a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);exportDialog.close();
+  }catch(error){$('#export-preview').textContent=error.message;}
+};
 $('#import').addEventListener('click',()=>$('#import-file').click());
 $('#import-file').addEventListener('change',async event=>{
   const file=event.target.files[0];
@@ -479,7 +557,7 @@ $('#import-file').addEventListener('change',async event=>{
 });
 let refreshTimer;
 onPlatformMessage(message=>{
-  if(['CR_LIBRARY_CHANGED','CR_TASKS_CHANGED'].includes(message.type)){
+  if(['CR_LIBRARY_CHANGED','CR_TASKS_CHANGED','CR_REVISITS_CHANGED'].includes(message.type)){
     clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>void refresh().catch(error=>announce(error.message)),40);
   }
 });

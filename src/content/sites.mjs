@@ -120,7 +120,7 @@ function limitedUrls(candidates) {
 const TRANSCRIPT = 'transcript-segment-view-model,ytd-transcript-segment-renderer';
 const TRANSCRIPT_TEXT = 'span.ytAttributedStringHost,.segment-text';
 const TIMESTAMP = '.ytwTranscriptSegmentViewModelTimestamp,.segment-timestamp';
-const TRANSLATION = '[class*="immersive-translate"],[class^="lln-"],[class*=" lln-"],[class*="dualsub" i],immersive-translate-target-wrapper';
+const TRANSLATION = '[class*="immersive-translate"],#lln-bottom-panel,#lln-subs-wrap,#lln-vertical-view,.lln-sub-view,.lln-bottom-panel,.lln-translation,[class*="dualsub" i],immersive-translate-target-wrapper';
 const YT_CAPTION = '.ytp-caption-segment';
 const YT_CONTAINER = '.ytp-caption-window-container';
 const YT_WINDOW = `${YT_CONTAINER} .caption-window:has(${YT_CAPTION})`;
@@ -153,7 +153,7 @@ function rulesFor(host, document) {
     };
     case 'reddit.com': return {
       blocks:'[slot="title"],[slot="text-body"],[slot="comment"],[id$="-comment-rtjson-content"]',
-      outside:'time,faceplate-timeago,p.text-caption-1.text-neutral-content-weak,faceplate-screen-reader-content,#right-sidebar-contents,aside,reddit-sidebar-nav,left-nav-top-section,flex-left-nav-container,reddit-header-large,shreddit-header,[slot="credit-bar"],shreddit-comment-action-row,shreddit-distinguished-post-tags,author-flair-event-handler,faceplate-hovercard',
+      outside:'time,faceplate-timeago,p.text-caption-1.text-neutral-content-weak,faceplate-screen-reader-content,#right-sidebar-contents,#right-sidebar-container,aside,reddit-sidebar-nav,left-nav-top-section,flex-left-nav-container,reddit-header-large,shreddit-header,[slot="credit-bar"],shreddit-comment-action-row,shreddit-distinguished-post-tags,author-flair-event-handler,faceplate-hovercard',
     };
     case 'github.com': return {
       blocks:GITHUB_BODY,

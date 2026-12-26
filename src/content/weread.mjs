@@ -1,4 +1,5 @@
 import {safeUrl,norm} from '../shared/core.mjs';
+import {markTypes,markPalette} from '../shared/marks.mjs';
 import {buildWeReadScopes,rectsForWeReadRange,selectionFromWeReadRects,requestForWeReadSelection,locateWeReadRequest} from './weread-text.mjs';
 
 const CHANNEL='context-reader-weread',ROOT='context-reader-weread-text';
@@ -23,17 +24,18 @@ export const getWeReadAdapter=()=>globalThis.__contextReaderWeReadAdapter;
 
 // Keep the searchable mirror transparent. Only ordinary row boxes paint over
 // the canvas; generated ink never adds text to a range across two pages.
-function markStyles(types,dark){
+function markStyles(kinds,dark,intensity){
  const row=`#${ROOT} [data-cr-weread-mark]`;
  const unit=length=>`calc(${length} * var(--cr-bitmap-unit))`;
  return `${row}{all:initial;position:absolute;pointer-events:none;user-select:none;overflow:clip;}
  ${row} [data-cr-ink]::before{content:attr(data-cr-ink);}
- `+Object.entries(types).map(([kind,type])=>{
-  const {background,ink,underline}=type[dark?'dark':'light'];
+ `+kinds.map(kind=>{
+  const type=markPalette(kind==='dimmed'?'known':kind,dark,intensity,kind==='dimmed');
+  const {background,ink,underline}=type;
   const line=type.line==='wavy'?
    `background-image:url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"><path d="M0 3 Q2 0 4 3 T8 3" fill="none" stroke="${underline}" stroke-width="1.5"/></svg>`)}");background-repeat:repeat-x;background-position:left bottom;background-size:${unit('8px')} ${unit('4px')};padding-bottom:${unit('2px')};`:
    `border-bottom:${unit(type.line==='double'?'3px':type.thickness)} ${type.line} ${underline};`;
-  return `#${ROOT} [data-cr-weread-mark="${kind}"]{background-color:${background};color:${ink};z-index:${type.priority};${line}}`;
+  return `#${ROOT} [data-cr-weread-mark="${kind}"]{background-color:${background};color:${ink};z-index:${markTypes[kind]?.priority??0};${line}}`;
  }).join('')+`@media(forced-colors:active){${row}{background:Highlight!important;color:HighlightText!important;border-color:HighlightText!important;}}`;
 }
 
@@ -153,11 +155,11 @@ export function installWeReadAdapter(){
   const request=requestForWeReadSelection(scopes.find(s=>s.id===first.id),{start:first.offset,end:last.offset});
   return request&&{...request,...(kind?{kind}:{})};
  }
- function paintMark(mark,kind){
-  const {range}=mark,first=endpoint(range.startContainer,range.startOffset);
+ function paintMark(mark,kind,range,underlineOnly){
+  const first=endpoint(range.startContainer,range.startOffset);
   if(!first)return;
   const last=endpoint(range.endContainer,range.endOffset);if(!last)return;
-  mark.rows=[];
+  mark.rows??=[];
   for(let i=scopes.findIndex(s=>s.id===first.id);i>=0&&i<scopes.length;i++){
    const scope=scopes[i],records=nodes.get(scope.id),item=layers.get(scope.canvasId);
    const from=scope.id===first.id?first.offset:0,to=scope.id===last.id?last.offset:scope.text.length;
@@ -167,7 +169,7 @@ export function installWeReadAdapter(){
     Object.assign(row.style,{left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px'});
     // Reuse the measured advances and fallback fonts. The continuous background
     // and underline belong to the row, never to these individually scaled runs.
-    while(cursor<records.length&&records[cursor].start<rect.end){
+    while(!underlineOnly&&cursor<records.length&&records[cursor].start<rect.end){
      const {node,end,glyph}=records[cursor++];
      if(end<=rect.start)continue;
      const ink=node.parentElement.cloneNode(false);
@@ -180,10 +182,12 @@ export function installWeReadAdapter(){
    if(scope.id===last.id)break;
   }
  }
- function paintMarks(marks=[],overlaps=[]){
+ function paintMarks(marks=[],overlaps=[],intensity){
   if(!layers.size)return;
-  for(const mark of marks)paintMark(mark,mark.kind);
-  for(const mark of overlaps)paintMark(mark,'overlap');
+  for(const mark of marks)for(const range of mark.ranges||[mark.range]){
+   paintMark(mark,mark.dimmed?'dimmed':mark.kind,range,mark.dimmed||intensity==='minimal'&&!mark.task);
+  }
+  for(const mark of overlaps)paintMark(mark,'overlap',mark.range,intensity==='minimal');
   for(const item of layers.values())item.overlay.replaceChildren(item.paint);
  }
  function follow(){

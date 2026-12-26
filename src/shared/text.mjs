@@ -179,19 +179,28 @@ export function expandSelection(request,surface,targetLanguage=request.targetLan
   return spans.length===1?withRange(request,text,spans[0]):null;
 }
 
-// The trie contains whole saved forms, not inferred stems. Offsets are always
-// those of the page, including inline typography or invisible formatting.
+const objects=new Set('it them him her me us you this that these those something anything one myself himself herself themselves'.split(' '));
+export const objectSlot=word=>objects.has(word);
+
+// A verb node may have a second route to its exact tail. Only walk that
+// route after complete object tokens; never enumerate all slot combinations.
 export function makeMatcher(entries) {
   const root=new Map();
   for(const entry of entries){
     const stage=entryStage(entry),lang=entryTargetLang(entry);
     if(stage==='paused'||stage==='internalized')continue;
+    const suffix=lang==='en'&&entry.separable?formKey(entry.canonical).slice(entry.canonical.indexOf(' ')):'';
     for(const alias of new Set((entry.forms??[entry.canonical,...(entry.aliases||[])]).map(formKey))){
       if(!alias||alias.length>240)continue;
       if(!matchesTargetScript(alias,lang)&&(entry.targetLanguage||scriptGroup(charAt(alias,0))))continue;
+      const split=alias.indexOf(' ');
+      // An observed separated form already takes the same route as the
+      // canonical phrase. A literal second hit would paint the pronouns.
+      if(suffix&&alias.endsWith(suffix)&&alias.slice(split)!==suffix)continue;
       let node=root;
       for(let i=0;i<alias.length;i++){
         const char=alias[i];
+        if(suffix&&i===split&&alias.slice(i)===suffix)node.separable=true;
         if(!node.has(char))node.set(char,new Map());
         node=node.get(char);
       }
@@ -209,6 +218,26 @@ export function makeMatcher(entries) {
       for(let j=i;j<tokens.length;j++){
         node=node.get(tokens[j]);
         if(!node)break;
+        if(node.separable&&tokens[j+1]===' '){
+          let slot=j+2;
+          for(let n=0;n<2;n++){
+            const space=tokens.indexOf(' ',slot);
+            if(space<0||!objectSlot(tokens.slice(slot,space)))break;
+            let tail=node;
+            for(let k=space;k<tokens.length;k++){
+              tail=tail.get(tokens[k]);if(!tail)break;
+              const candidates=tail.get(null);
+              if(!candidates||ends[k]===ends[k+1])continue;
+              for(const {entry,lang} of candidates){
+                if(!entry.separable||lang!=='en'||!wholeAt(tokens,i,k+1,lang,words))continue;
+                matches.push({start:starts[i],end:ends[k],entry,parts:[
+                  {start:starts[i],end:ends[j]},{start:starts[space+1],end:ends[k]},
+                ]});
+              }
+            }
+            slot=space+1;
+          }
+        }
         const terminal=node.get(null);
         if(!terminal||ends[j]===ends[j+1])continue;
         for(const {entry,lang} of terminal)if(wholeAt(tokens,i,j+1,lang,words))matches.push({start:starts[i],end:ends[j],entry});

@@ -3,6 +3,7 @@ import {
   passageCandidateRequest,safeUrl,canonicalizeSourceUrl,
 } from '../shared/core.mjs';
 import {languagePair} from '../shared/languages.mjs';
+import {readingPreferences} from '../shared/marks.mjs';
 import {termIdentity} from '../shared/lexical-identity.mjs';
 import {infer,listOAuthModels,checkConnection} from './provider.mjs';
 import {OPENROUTER,providerSettings,modelEndpoint} from '../shared/providers.mjs';
@@ -22,6 +23,7 @@ export function createEngine({
   cloud,
   localSync,
   appearanceStore,
+  readingStore,
   publish=async()=>{},
   retainWorker=()=>()=>{},
   setTaskWake=async()=>{},
@@ -179,10 +181,12 @@ export function createEngine({
       return {task:cardTask(receipt?.task),data};
     }
     const hash=req?await requestHash(req):'';
-    if(savedOnly===true&&mode==='known')return {task:null,data:await repository.get(id,hash,req)};
-    const receipt=req?await tasks.lookup(req,{hash}):null;
-    const task=cardTask(receipt?.task),data=receipt?.data||task?.data||null;
-    return {task,data:data||((mode==='known'||id)?await repository.get(id,hash,req):null)};
+    const receipt=req&&!(savedOnly===true&&mode==='known')?await tasks.lookup(req,{hash}):null;
+    const task=cardTask(receipt?.task);
+    const data=receipt?.data||task?.data||((mode==='known'||id)?await repository.get(id,hash,req):null);
+    if(mode!=='known'||!data?.entry)return {task,data};
+    const echo=await repository.readingEcho(data.entry.id,req?.source?.url,data.current?.id);
+    return {task,data,echo};
   }
 
   async function dispatch(type,payload={},sender={}){
@@ -196,6 +200,11 @@ export function createEngine({
     if(type==='CR_PAGE_TASKS')return tasks.pageTasks(safeUrl(payload.url||sender.url),pageUrls(payload.urls));
     if(type==='CR_TASK_ANCHORS')return tasks.observeAnchors(safeUrl(payload.url||sender.url),payload.found,pageUrls(payload.urls));
     if(type==='CR_APPEARANCE'){const value=await appearanceStore.get();return ['light','dark'].includes(value)?value:'system';}
+    if(type==='CR_READING_LOCALE'){
+      const [cfg,value]=await Promise.all([settings(),readingStore.get()]);
+      const {dimRepeats,...reading}=readingPreferences(value);
+      return {targetLanguage:cfg.targetLanguage,uiLocale:cfg.uiLocale,...reading,...(isPrivateSender(sender)?{dimRepeats}:{})};
+    }
     if(type==='CR_PLATFORM_INFO')return platformInfo();
     if(extraDispatch){
       const publicResult=await extraDispatch(type,payload,sender,{publicPhase:true});
@@ -311,6 +320,12 @@ export function createEngine({
     if(type==='CR_SNAPSHOT')return repository.entrySnapshot();
     if(type==='CR_EXPORT')return {format:'context-reader',exportedAt:new Date().toISOString(),...await repository.snapshot()};
     if(type==='CR_IMPORT'){const r=await repository.import(payload);await publish();return r;}
+    if(type==='CR_SET_READING_PREFERENCES'){
+      const value=readingPreferences(payload);
+      await readingStore.set(value);await publish();return value;
+    }
+    if(type==='CR_SET_STAGE'){const r=await repository.setStage(payload.id,payload.stage);await publish();return r.stage;}
+    if(type==='CR_RECORD_REVISIT')return repository.recordRevisit(payload.id,payload);
     if(type==='CR_PAUSE'){const r=await repository.pause(payload.id,payload.paused);await publish();return r;}
     if(type==='CR_EDIT'){const r=await repository.edit(payload.id,payload);await publish();return r;}
     if(type==='CR_DELETE_ENTRY'){const r=await repository.deleteEntry(payload.id);await tasks.reconcile();await publish();return r;}

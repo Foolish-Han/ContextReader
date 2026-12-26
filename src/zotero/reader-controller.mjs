@@ -3,14 +3,17 @@ import {
   parseZoteroSourceUrl,canonicalizeSourceUrl,locateOccurrence,safeUrl,
 } from '../shared/core.mjs';
 import {completeTermSelection,formKey} from '../shared/text.mjs';
-import {markTypes,markPalette,markStyle,taskMark} from '../shared/marks.mjs';
+import {markTypes,markPalette,markStyle,taskMark,dimMark,readingPreferences} from '../shared/marks.mjs';
 import {buildPdfLayout,matchPdfLayout,locatePdfAnchor,buildPdfRequest,buildReaderRequest,requestForPdfSelection} from '../shared/pdf-text.mjs';
 
 const XHTML='http://www.w3.org/1999/xhtml';
 const HOVER_INTENT_MS=85;
 const CORRIDOR_INTENT_MS=170;
 const HIT_RANK={confirm:4,attention:4,pending:3,suggestion:2,known:1,phrase:1,passage:0};
-const MARK_KINDS=Object.keys(markTypes);
+const highlightKey=(kind,dimmed)=>dimmed?kind+'-dimmed':kind;
+const HIGHLIGHTS=Object.keys(markTypes).map(kind=>({kind,key:kind})).concat(
+  ['known','phrase','overlap'].map(kind=>({kind,key:highlightKey(kind,true),dimmed:true}))
+);
 const WAVY_SVG=color=>`url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4' viewBox='0 0 8 4'><path d='M0 3 Q2 0 4 3 T8 3' fill='none' stroke='${color}' stroke-width='1.5'/></svg>`)}")`;
 
 const inRect=(x,y,r)=>x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom;
@@ -100,7 +103,7 @@ function htmlBlocks(root){
   return blocks;
 }
 
-function htmlSelection(win,source,kind,selected){
+function htmlSelection(win,source,kind,selected,targetLanguage){
   const sel=win.getSelection();
   if(!sel?.rangeCount||sel.isCollapsed)return null;
   const range=sel.getRangeAt(0);
@@ -117,7 +120,7 @@ function htmlSelection(win,source,kind,selected){
     }
   }
   if(start===undefined||end===undefined||norm(text.slice(start,end))!==selected)return null;
-  return buildReaderRequest(text,start,end,source,kind);
+  return buildReaderRequest(text,start,end,source,kind,targetLanguage);
 }
 
 // Collects every visible text node inside a PDF page's .textLayer without
@@ -185,22 +188,22 @@ function rectsForSlices(viewDoc,nodeById,pageRect,slices){
   return mergeLineRects(raw);
 }
 
-function createMarkBox(viewDoc,rect,kind,dark){
-  const type=markTypes[kind]||markTypes.known;
-  const pal=markPalette(kind,dark);
+function createMarkBox(viewDoc,rect,kind,dark,intensity,dimmed){
+  const pal=markPalette(kind,dark,intensity,dimmed);
   const el=viewDoc.createElementNS(XHTML,'span');
   el.setAttribute('data-cr-mark',kind);
   el.setAttribute('data-cr-owned','1');
   const blend=dark?'plus-lighter':'multiply';
   const alpha=dark?(kind==='overlap'?42:34):(kind==='overlap'?58:48);
+  const background=pal.background==='transparent'?'transparent':`color-mix(in srgb,${pal.background} ${alpha}%,transparent)`;
   let underlineStyle='';
-  if(type.line==='wavy'){
+  if(pal.line==='wavy'){
     underlineStyle=`background-image:${WAVY_SVG(pal.underline)};background-repeat:repeat-x;background-position:left bottom;background-size:8px 4px;padding-bottom:2px;`;
   }else{
-    const width=type.line==='double'?'3px':type.thickness||'1.5px';
-    underlineStyle=`border-bottom:${width} ${type.line} ${pal.underline};`;
+    const width=pal.line==='double'&&pal.thickness==='2px'?'3px':pal.thickness;
+    underlineStyle=`border-bottom:${width} ${pal.line} ${pal.underline};`;
   }
-  el.style.cssText=`position:absolute;box-sizing:border-box;pointer-events:none;border-radius:2px;left:${rect.left.toFixed(2)}px;top:${rect.top.toFixed(2)}px;width:${rect.width.toFixed(2)}px;height:${rect.height.toFixed(2)}px;background-color:color-mix(in srgb,${pal.background} ${alpha}%,transparent);mix-blend-mode:${blend};${underlineStyle}`;
+  el.style.cssText=`position:absolute;box-sizing:border-box;pointer-events:none;border-radius:2px;left:${rect.left.toFixed(2)}px;top:${rect.top.toFixed(2)}px;width:${rect.width.toFixed(2)}px;height:${rect.height.toFixed(2)}px;background-color:${background};mix-blend-mode:${blend};${underlineStyle}`;
   return el;
 }
 
@@ -213,6 +216,7 @@ export function createReaderController({
   toggleMarksGlobal,
 }){
   let entries=[],matcher=()=>[],destroyed=false,pollTimer=null,tabObserver=null,indexRevision=0;
+  let {readingIntensity,readingScaffold,dimRepeats}=readingPreferences(),targetLanguage='en';
   const attachedViews=new Map(); // viewWin -> controller state
   const readerListeners=[];
 
@@ -438,6 +442,7 @@ export function createReaderController({
     const next=mark.entry?{...request,entryId:mark.entry.id}:request;
     return {
       mode:mark.task?'selection':mark.passage?'passage':'known',
+      readingScaffold,
       entry:mark.entry,
       snippetId:mark.passage?.id,
       request:next,
@@ -447,11 +452,11 @@ export function createReaderController({
 
   function openSelectionRequest(original,anchorMainRect,{autoSubmit=false,...anchor}={}){
     if(!original?.selected)return;
-    let request=completeTermSelection(original);
+    let request=completeTermSelection(original,targetLanguage);
     const exact=request.kind==='term'?matcher(request.selected).filter(m=>m.start===0&&m.end===request.selected.length):[];
     if(exact.length===1)request={...request,entryId:exact[0].entry.id};
     cardHost.open(
-      {mode:'selection',request,completedWord:request.selected.length>original.selected.length,autoSubmit},
+      {mode:'selection',request,readingScaffold,completedWord:request.selected.length>original.selected.length,autoSubmit},
       anchorMainRect,
       {pin:true,...anchor}
     );
@@ -500,7 +505,7 @@ export function createReaderController({
 
     function clearHtmlHighlights(){
       try{
-        for(const kind of MARK_KINDS)viewWin.CSS?.highlights?.delete('context-reader-'+kind);
+        for(const {key} of HIGHLIGHTS)viewWin.CSS?.highlights?.delete('context-reader-'+key);
       }catch{}
       state.htmlMarks=[];
       state.htmlBlocks.clear();
@@ -596,7 +601,7 @@ export function createReaderController({
             request:anchor.request,
           });
           if(anchor.task?.state==='confirm'&&anchor.task.suggested){
-            const expanded=expandSelection(anchor.request,anchor.task.suggested);
+            const expanded=expandSelection(anchor.request,anchor.task.suggested,anchor.request.targetLanguage||targetLanguage);
             const proposed=expanded&&locatePdfAnchor(layout,expanded);
             if(proposed){
               const pRects=rectsForSlices(viewDoc,nodeById,pageRect,proposed.slices);
@@ -615,15 +620,18 @@ export function createReaderController({
           }
         }
 
-        const markByMatch=new Map();
+        const markByMatch=new Map(),seen=new Set();
+        const measure=slices=>rectsForSlices(viewDoc,nodeById,pageRect,slices);
         for(const m of matches){
-          const rects=rectsForSlices(viewDoc,nodeById,pageRect,m.slices);
+          // At low zoom even the pronoun gap can be within the line-merge tolerance.
+          const rects=m.partSlices?m.partSlices.flatMap(measure):measure(m.slices);
           if(!rects.length)continue;
-          const req=buildPdfRequest(m.paragraph,m.start,m.end,source,'term',m.projection);
+          const req=buildPdfRequest(m.paragraph,m.start,m.end,source,'term',m.projection,targetLanguage);
           if(!req)continue;
           const item={
             entry:m.entry,
             kind:m.kind,
+            dimmed:dimMark(m.entry,seen,dimRepeats),
             surface:m.surface,
             rects,
             union:unionRect(rects),
@@ -656,11 +664,13 @@ export function createReaderController({
         while(layer.firstChild)layer.firstChild.remove();
         const paintOrder=[...pageMarks].sort((a,b)=>(markTypes[a.kind]?.priority??0)-(markTypes[b.kind]?.priority??0));
         for(const item of paintOrder){
-          for(const r of item.rects)layer.appendChild(createMarkBox(viewDoc,r,item.kind,dark));
+          for(const r of item.rects)layer.appendChild(createMarkBox(viewDoc,r,item.kind,dark,readingIntensity,item.dimmed));
         }
-        for(const overlap of overlaps){
-          const oRects=rectsForSlices(viewDoc,nodeById,pageRect,overlap.slices);
-          for(const r of oRects)layer.appendChild(createMarkBox(viewDoc,r,'overlap',dark));
+        for(const {mark,other,slices} of overlaps){
+          const a=markByMatch.get(mark),b=markByMatch.get(other);
+          if(!a||!b||a.dimmed!==b.dimmed)continue;
+          const oRects=measure(slices);
+          for(const r of oRects)layer.appendChild(createMarkBox(viewDoc,r,'overlap',dark,readingIntensity,a.dimmed));
         }
         state.pages.set(pageEl,{...data,marks:pageMarks,dark,overlay:layer});
       }
@@ -694,7 +704,7 @@ export function createReaderController({
         state.htmlStyle.setAttribute('data-cr-owned','1');
         viewDoc.documentElement.appendChild(state.htmlStyle);
       }
-      const css=MARK_KINDS.map(kind=>`::highlight(context-reader-${kind}){${markStyle(kind,dark)}}`).join('');
+      const css=HIGHLIGHTS.map(({key,kind,dimmed})=>`::highlight(context-reader-${key}){${markStyle(kind,dark,readingIntensity,dimmed)}}`).join('');
       if(state.htmlStyle.textContent!==css)state.htmlStyle.textContent=css;
 
       const blocks=htmlBlocks(root);
@@ -711,35 +721,30 @@ export function createReaderController({
         }
         const markStart=nextMarks.length,overlapStart=overlapRanges.length;
         let text='';
-        const segments=[];
-        for(const n of nodes){
-          segments.push({node:n,start:text.length,end:text.length+n.nodeValue.length});
-          text+=n.nodeValue;
-        }
-        const add=(match)=>{
-          const first=segments.find(s=>match.start>=s.start&&match.start<s.end);
-          const last=segments.find(s=>match.end>s.start&&match.end<=s.end);
-          if(!first||!last)return null;
+        const ends=nodes.map(node=>{text+=node.nodeValue;return text.length;});
+        const fragment=({start,end})=>{
+          const first=ends.findIndex(offset=>offset>start),last=ends.findIndex(offset=>offset>=end);
           const range=viewDoc.createRange();
-          range.setStart(first.node,match.start-first.start);
-          range.setEnd(last.node,match.end-last.start);
-          const hitNodes=segments.slice(segments.indexOf(first),segments.indexOf(last)+1).map(s=>s.node);
-          const surface=norm(text.slice(match.start,match.end));
-          const req=buildReaderRequest(text,match.start,match.end,source,'term');
-          return {range,hitNodes,surface,entry:match.entry,start:match.start,end:match.end,kind:expressionKind(match.entry)==='word'?'known':'phrase',companions:[],request:req};
+          range.setStart(nodes[first],start-(ends[first-1]||0));
+          range.setEnd(nodes[last],end-(ends[last-1]||0));
+          return {start,end,range,nodes,first,last};
         };
         let active=[];
-        for(const m of matcher(text)){
-          const item=add(m);
-          if(!item)continue;
-          active=active.filter(other=>other.end>item.start);
+        for(const match of matcher(text)){
+          const {start,end,entry}=match;
+          const request=buildReaderRequest(text,start,end,source,'term',targetLanguage);
+          const parts=match.parts?match.parts.map(fragment):[fragment(match)];
+          const item={parts,end,entry,request,surface:request.selected,kind:expressionKind(entry)==='word'?'known':'phrase',companions:[]};
+          active=active.filter(other=>other.end>start);
           for(const other of active){
-            if(other.entry.id===item.entry.id)continue;
-            item.companions.push(other);other.companions.push(item);
-            const oStart=Math.max(item.start,other.start),oEnd=Math.min(item.end,other.end);
-            if(oEnd>oStart){
-              const oMark=add({start:oStart,end:oEnd,entry:item.entry});
-              if(oMark)overlapRanges.push(oMark.range);
+            if(other.entry.id===entry.id)continue;
+            const before=overlapRanges.length;
+            for(const a of parts)for(const b of other.parts){
+              const lo=Math.max(a.start,b.start),hi=Math.min(a.end,b.end);
+              if(hi>lo)overlapRanges.push({range:fragment({start:lo,end:hi}).range,item,other});
+            }
+            if(overlapRanges.length>before){
+              item.companions.push(other);other.companions.push(item);
             }
           }
           active.push(item);
@@ -748,38 +753,35 @@ export function createReaderController({
         for(const anchor of anchors){
           const loc=locateOccurrence(text,anchor.request);
           if(!loc)continue;
-          const first=segments.find(s=>loc.start>=s.start&&loc.start<s.end);
-          const last=segments.find(s=>loc.end>s.start&&loc.end<=s.end);
-          if(!first||!last)continue;
-          const range=viewDoc.createRange();
-          range.setStart(first.node,loc.start-first.start);
-          range.setEnd(last.node,loc.end-last.start);
-          const hitNodes=segments.slice(segments.indexOf(first),segments.indexOf(last)+1).map(s=>s.node);
-          nextMarks.push({...anchor,range,hitNodes,surface:norm(text.slice(loc.start,loc.end)),kind:anchor.task?taskMark(anchor.task.state):'passage',companions:[],request:anchor.request});
+          nextMarks.push({...anchor,parts:[fragment(loc)],surface:norm(text.slice(loc.start,loc.end)),kind:anchor.task?taskMark(anchor.task.state):'passage'});
         }
         state.htmlBlocks.set(block,{nodes,marks:nextMarks.slice(markStart),overlaps:overlapRanges.slice(overlapStart),revision:state.revision});
       }
+      // An earlier block may have changed even if this block's ranges are cached.
+      const seen=new Set();
       for(const mark of nextMarks){
-        for(const n of mark.hitNodes){
-          const list=nextHits.get(n)||[];
-          list.push({from:n===mark.range.startContainer?mark.range.startOffset:0,to:n===mark.range.endContainer?mark.range.endOffset:n.nodeValue.length,mark});
+        if(mark.entry)mark.dimmed=dimMark(mark.entry,seen,dimRepeats);
+        for(const {range,nodes,first,last} of mark.parts)for(let i=first;i<=last;i++){
+          const n=nodes[i],list=nextHits.get(n)||[];
+          list.push({from:i===first?range.startOffset:0,to:i===last?range.endOffset:n.nodeValue.length,range,mark});
           nextHits.set(n,list);
         }
       }
       state.htmlMarks=nextMarks;
       state.htmlNodeHits=nextHits;
       if(viewWin.CSS?.highlights&&viewWin.Highlight){
-        const buckets=Object.fromEntries(MARK_KINDS.map(k=>[k,[]]));
-        buckets.overlap=overlapRanges;
-        for(const m of nextMarks){
-          buckets[m.kind]?.push(m.range);
-          if(m.kind==='phrase')buckets.known.push(m.range);
+        const buckets=Object.fromEntries(HIGHLIGHTS.map(({key})=>[key,new viewWin.Highlight()]));
+        for(const {kind,dimmed,parts} of nextMarks)for(const {range} of parts){
+          buckets[highlightKey(kind,dimmed)].add(range);
+          if(kind==='phrase')buckets[highlightKey('known',dimmed)].add(range);
         }
-        for(const kind of MARK_KINDS){
-          const hl=new viewWin.Highlight();
-          for(const range of buckets[kind])hl.add(range);
-          hl.priority=markTypes[kind].priority;
-          viewWin.CSS.highlights.set('context-reader-'+kind,hl);
+        for(const {range,item,other} of overlapRanges){
+          if(item.dimmed===other.dimmed)buckets[highlightKey('overlap',item.dimmed)].add(range);
+        }
+        for(const {key,kind,dimmed} of HIGHLIGHTS){
+          const hl=buckets[key];
+          hl.priority=dimmed?-1:markTypes[kind].priority;
+          viewWin.CSS.highlights.set('context-reader-'+key,hl);
         }
       }
     }
@@ -840,12 +842,11 @@ export function createReaderController({
       const caret=viewDoc.caretPositionFromPoint?.(clientX,clientY);
       if(!caret)return [];
       const hits=[];
-      for(const {from,to,mark} of state.htmlNodeHits.get(caret.offsetNode)||[]){
+      for(const {from,to,mark,range} of state.htmlNodeHits.get(caret.offsetNode)||[]){
         if(caret.offset<from||caret.offset>to)continue;
-        const rects=[...mark.range.getClientRects()];
+        const rects=[...range.getClientRects()];
         if(rects.some(r=>inRect(clientX,clientY,r))){
-          const b=mark.range.getBoundingClientRect();
-          hits.push({mark,anchorViewport:{left:b.left,top:b.top,right:b.right,bottom:b.bottom,width:b.width,height:b.height}});
+          hits.push({mark,range,anchorViewport:range.getBoundingClientRect()});
         }
       }
       return rankHits(hits);
@@ -958,7 +959,7 @@ export function createReaderController({
             // while the pointer is stationary. Hit-test fresh geometry.
             if(!sameStack(hits,current)){updateHover();return;}
             const stackMarks=current.map(x=>x.mark);
-            const first=stackMarks[0],anchor=state.anchor(first.request,first.range);
+            const first=stackMarks[0],anchor=state.anchor(first.request,current[0].range);
             if(!anchor.mainWin)return;
             const rect=toMainWindowRect(viewWin,anchor.mainWin,current[0].anchorViewport);
             cardHost.open(markPayload(first,stackMarks.length>1),rect,{...anchor,stack:stackMarks,markPayloadFn:markPayload});
@@ -1112,7 +1113,7 @@ export function createReaderController({
       const {win,view,isPdf}=active;
       const state=attachView(reader,win,view,isPdf);
       if(!isPdf){
-        const req=htmlSelection(win,source,forcedKind,text);
+        const req=htmlSelection(win,source,forcedKind,text,targetLanguage);
         if(req)return req;
       }else if(pageIndex!==null){
         const pageEl=win.document.querySelector(`.page[data-page-number="${pageIndex+1}"]`);
@@ -1140,14 +1141,14 @@ export function createReaderController({
             }
           }
           const req=requestForPdfSelection(pageData.layout,text,selRects,source,forcedKind,{
-            range,rectsForSlices:slices=>rectsForSlices(win.document,pageData.nodeById,bounds,slices),
+            range,targetLanguage,rectsForSlices:slices=>rectsForSlices(win.document,pageData.nodeById,bounds,slices),
           });
           if(req)return req;
         }
       }
     }
     return {
-      kind:forcedKind||selectionKind(text),
+      kind:forcedKind||selectionKind(text,targetLanguage),
       selected:text,
       sentence:text.slice(0,2200),
       context:text.slice(0,3000),
@@ -1168,7 +1169,7 @@ export function createReaderController({
         container.className='cr-selection-actions';
         container.setAttribute('data-cr-owned','1');
 
-        const inferred=selectionKind(selectedText);
+        const inferred=selectionKind(selectedText,targetLanguage);
         const makeBtn=(label,primary,kind,tooltip)=>{
           const btn=doc.createElementNS(XHTML,'button');
           btn.type='button';
@@ -1189,7 +1190,7 @@ export function createReaderController({
             if(!mainWin)return;
             let request=buildSelectionRequestForReader(reader,params,kind,active);
             if(request&&kind==='passage'&&inferred==='term'&&request.sentence&&request.sentence.length>request.selected.length){
-              const expanded=expandSelection({...request,kind:'term'},request.sentence);
+              const expanded=expandSelection({...request,kind:'term'},request.sentence,targetLanguage);
               if(expanded)request={...expanded,kind:'passage',sentence:expanded.selected,entryId:''};
             }
             if(!request)return;
@@ -1251,8 +1252,9 @@ export function createReaderController({
     if(destroyed)return;
     try{
       const revision=++indexRevision;
-      const index=await engine.dispatch('CR_GET_INDEX');
+      const [index,locale]=await Promise.all([engine.dispatch('CR_GET_INDEX'),engine.dispatch('CR_READING_LOCALE',{},{privateUi:true})]);
       if(destroyed||revision!==indexRevision)return;
+      ({targetLanguage,readingIntensity,readingScaffold,dimRepeats}=locale);
       entries=index;
       matcher=makeMatcher(entries);
       cardHost.invalidateCache();

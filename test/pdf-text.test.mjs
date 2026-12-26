@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makeMatcher} from '../src/shared/core.mjs';
+import {phraseIndex} from '../src/shared/lexical-identity.mjs';
 import {buildPdfLayout,matchPdfLayout,locatePdfAnchor,requestForPdfSelection,buildPdfRequest} from '../src/shared/pdf-text.mjs';
 
 const span=(id,text,left,top,width,height=14)=>({id,text,left,top,right:left+width,bottom:top+height,width,height});
@@ -22,6 +23,33 @@ test('inserts virtual spaces between lines and separated spans without breaking 
     {spanId:1,rawStart:27,rawEnd:29},
     {spanId:2,rawStart:0,rawEnd:5},
   ]);
+});
+
+test('a separable phrase keeps one full context but only its printed parts overlap other words',()=>{
+  const layout=buildPdfLayout([span(1,'We pick them',50,100,120),span(2,'up.',50,118,30)]);
+  const entry={id:'phrase',canonical:'pick up',kind:'phrase',partOfSpeech:'verb',targetLanguage:'en'};
+  const matcher=makeMatcher([
+    {...entry,...phraseIndex(entry,[entry.canonical])},
+    {id:'gap',canonical:'them'},{id:'particle',canonical:'up'},
+    {id:'retired',canonical:'pick',stage:'internalized'},{id:'paused',canonical:'pick',stage:'paused'},
+  ]);
+  const {matches,overlaps}=matchPdfLayout(layout,matcher);
+  assert.deepEqual(matches.map(m=>m.entry.id),['phrase','gap','particle']);
+  const [phrase,gap,particle]=matches;
+  assert.deepEqual(phrase.slices,[{spanId:1,rawStart:3,rawEnd:7},{spanId:2,rawStart:0,rawEnd:2}]);
+  assert.deepEqual(gap.companions,[]);
+  assert.deepEqual(phrase.companions.map(m=>m.entry.id),['particle']);
+  assert.deepEqual(overlaps.map(o=>o.slices),[particle.slices]);
+  const req=buildPdfRequest(phrase.paragraph,phrase.start,phrase.end,{},'term',phrase.projection);
+  assert.equal(req.selected,'pick them up');
+  assert.equal(req.sentence,'We pick them up.');
+});
+
+test('PDF selection classification uses the reading language, including unlocated selections',()=>{
+  const layout=buildPdfLayout([span(1,'学会阅读。',50,100,140)]);
+  for(const selected of ['学会阅读。','别的句子。']){
+    assert.equal(requestForPdfSelection(layout,selected,[],{},undefined,{targetLanguage:'zh'}).kind,'passage');
+  }
 });
 
 test('handles line-break hyphenated words AND true compounds broken across lines',()=>{

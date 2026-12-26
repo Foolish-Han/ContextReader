@@ -302,6 +302,10 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
         clear:async()=>sessionStore.remove('oauthAttemptId'),
       },
       cloud,
+      readingStore:{
+        get:async()=>(await stateStore.get('readingPreferences')).readingPreferences,
+        set:async value=>stateStore.set({readingPreferences:value}),
+      },
       appearanceStore:{
         get:async()=>cachedAppearance,
         set:async value=>{

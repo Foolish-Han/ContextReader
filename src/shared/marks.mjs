@@ -22,9 +22,34 @@ export const markTypes={
  attention:{label:'失败或中断，需处理',sample:'needs attention',line:'wavy',thickness:'2px',priority:6,
   ...themes(palette(red.red3,red.red12,red.red9),palette(redDark.red3,redDark.red12,redDark.red9))},
 };
-export const markPalette=(kind,dark=false)=>markTypes[kind][dark?'dark':'light'];
-export function markStyle(kind,dark=false){
- const m=markTypes[kind],p=markPalette(kind,dark);
- return `background-color:${p.background};color:${p.ink};text-decoration:underline ${m.line} ${p.underline} ${m.thickness};text-underline-offset:2px;text-decoration-skip-ink:none;text-shadow:none;`;
+export function readingPreferences(value){
+ return {
+  readingIntensity:['minimal','distinct'].includes(value?.readingIntensity)?value.readingIntensity:'standard',
+  readingScaffold:value?.readingScaffold==='l2-first'?'l2-first':'l1-first',
+  dimRepeats:value?.dimRepeats!==false,
+ };
+}
+export function dimMark(entry,seen,dimRepeats){
+ if(entry.stage==='dimmed')return true;
+ if(!dimRepeats)return false;
+ if(seen.has(entry.id))return true;
+ seen.add(entry.id);
+ return false;
+}
+const strong={
+ passage:[teal.teal4,tealDark.teal4],known:[amber.amber4,amberDark.amber4],
+ phrase:[indigo.indigo4,indigoDark.indigo4],overlap:[amber.amber5,amberDark.amber5],
+};
+export function markPalette(kind,dark=false,intensity='standard',dimmed=false){
+ const m=markTypes[kind],p=m[dark?'dark':'light'];
+ if(dimmed)return {background:'transparent',ink:'inherit',underline:dark?sandDark.sand8:sand.sand7,line:'dotted',thickness:'1px'};
+ if(strong[kind]&&intensity==='minimal')return {background:'transparent',ink:'inherit',underline:p.underline,line:m.line,thickness:'1px'};
+ if(strong[kind]&&intensity==='distinct')return {...p,background:strong[kind][Number(dark)],line:m.line,thickness:'2px'};
+ return {...p,line:m.line,thickness:m.thickness};
+}
+export function markStyle(kind,dark=false,intensity='standard',dimmed=false){
+ const p=markPalette(kind,dark,intensity,dimmed);
+ const fill=p.background==='transparent'?'':`background-color:${p.background};color:${p.ink};`;
+ return `${fill}text-decoration:underline ${p.line} ${p.underline} ${p.thickness};text-underline-offset:2px;text-decoration-skip-ink:none;${fill?'text-shadow:none;':''}`;
 }
 export const taskMark=state=>state==='confirm'?'confirm':['queued','preparing','running'].includes(state)?'pending':'attention';

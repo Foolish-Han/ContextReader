@@ -56,7 +56,7 @@ await writeFile(pdfPath,buildAcademicPdf([
   'skill. Many features of an effective approach are domain-agnostic and can be honed',
   'separately from the domain. This evaluation is designed to verify complex imple-',
   'mentation details with serendipity and clear design principles.',
-  ' ',
+  'We pick them up. We pick it up.',
   ' ',
   'References',
   '[1] Doe, J. (2026). Tacitly learned heuristics in academic software.',
@@ -66,6 +66,7 @@ const snapshotPath=join(out,'article.html'),epubPath=join(out,'article.epub');
 const article=`<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>Reading</title></head>
 <body><article><h1>Field notes</h1><p>Readers <em>tacitly</em> recognize this result.</p>
 <p>Systems are designed <em>to</em> learn. <a href="#notes">serendipity</a></p>
+<p>We <b>pick</b> <span>them</span> <i>up</i>.</p><p>We pick it up.</p>
 <p id="notes">Further discussion.</p></article></body></html>`;
 await writeFile(snapshotPath,'<!DOCTYPE html>'+article);
 await writeFile(epubPath,zipSync({
@@ -452,6 +453,31 @@ try{
   await m.screenshot(join(out,'zotero-hover-card.png'));
   report.screenshots.push('zotero-hover-card.png');
 
+  const stageResult=await m.evalAsync(`
+    const [done]=arguments;
+    (async()=>{
+      const cr=Zotero.ContextReader,frame=cr.cardHost.frameElement;
+      const doc=Zotero.Reader._readers.at(-1)._internalReader._primaryView._iframeWindow.document;
+      const count=()=>doc.querySelectorAll('.page[data-page-number="1"] [data-cr-mark="known"]').length;
+      const wait=async fn=>{
+        for(let i=0;i<50;i++){
+          if(cr.cardHost.frameElement!==frame)throw new Error('Stage change dismissed the reading card');
+          if(fn())return;
+          await Zotero.Promise.delay(50);
+        }
+        throw new Error('Stage repaint timed out: '+JSON.stringify(cr.readerStats()));
+      };
+      frame.contentDocument.querySelector('[data-stage="internalized"]').click();
+      await wait(()=>count()===2&&frame.contentDocument.querySelector('#undo-stage'));
+      frame.contentDocument.querySelector('#undo-stage').click();
+      await wait(()=>count()===3);
+      done({ok:true});
+    })().catch(e=>done({ok:false,error:String(e)}));
+  `,[]);
+  assert.equal(stageResult.ok,true,stageResult.error);
+  assert.equal(modelCalls,callsBeforeHover);
+  pass('internalizing the hovered word removes its mark and undo restores it in the same card');
+
   // 5. Bidirectional Shared Vocab Sync with browser-like Chrome extension headers over real Zotero.Server!
   assert.equal(saveRes.syncEndpoint,`http://127.0.0.1:${zoteroHttpPort}`,'Plugin must bind onto real Zotero.Server');
   let chromeSaved;
@@ -464,6 +490,10 @@ try{
     canonical:'serendipity',surface:'serendipity',kind:'word',ipaUK:'/ˌserənˈdɪpəti/',ipaUS:'/ˌserənˈdɪpəti/',
     partOfSpeech:'名词',baseMeanings:['机缘巧合'],meaning:'意外发现的好运气',note:'',
   },webReq,'chrome-hash-1',{mode:'api',model:'m',service:'openai-sdk'});
+  await chromeRepo.saveTerm({
+    canonical:'pick up',surface:'pick up',kind:'phrase',partOfSpeech:'动词短语',baseMeanings:['拾起'],meaning:'拾起',
+  },sanitizeRequest({...webReq,selected:'pick up',context:'We pick up paper.',sentence:'We pick up paper.',before:'We',after:'paper.'}),
+  'chrome-hash-2',{mode:'api',model:'m',service:'openai-sdk'});
 
   const browserHeaders={
     'User-Agent':'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
@@ -502,7 +532,7 @@ try{
   const syncState=await chromeLocalSync.configure({enabled:true,endpoint:saveRes.syncEndpoint,token:saveRes.syncToken});
   assert.equal(syncState.status,'synced');
   const chromeAfter=await chromeRepo.snapshot();
-  assert.deepEqual(chromeAfter.entries.map(e=>e.canonical).sort(),['design to','implementation','serendipity','tacitly']);
+  assert.deepEqual(chromeAfter.entries.map(e=>e.canonical).sort(),['design to','implementation','pick up','serendipity','tacitly']);
   assert.ok(chromeAfter.contexts.some(c=>c.source.url.startsWith('zotero://open-pdf/')));
 
   // Verify Zotero immediately highlights the newly synced Chrome word 'serendipity' in the open PDF!
@@ -510,17 +540,45 @@ try{
     const [done]=arguments;
     (async()=>{
       try{
-        Zotero.ContextReader.cardHost.close();
-        await Zotero.Promise.delay(400);
-        const snap=await Zotero.ContextReader.rpc('CR_SNAPSHOT');
-        const stats=Zotero.ContextReader.readerStats();
-        done({ok:true,entries:snap.entries.map(e=>e.canonical).sort(),pdfMarks:stats.pdfMarks});
+        const cr=Zotero.ContextReader;
+        cr.cardHost.close();
+        const doc=Zotero.Reader._readers.at(-1)._internalReader._primaryView._iframeWindow.document;
+        const phrases=()=>[...doc.querySelectorAll('.page[data-page-number="1"] [data-cr-mark="phrase"]')];
+        const wait=async(fn,label)=>{
+          for(let i=0;i<60;i++){if(fn(phrases()))return;await Zotero.Promise.delay(75);}
+          throw new Error(label+' '+JSON.stringify(cr.readerStats()));
+        };
+        await wait(boxes=>boxes.length===5&&boxes.filter(b=>b.style.borderBottomStyle==='dotted').length===2,'repeat dims both phrase parts');
+        const snap=await cr.rpc('CR_SNAPSHOT'),stats=cr.readerStats();
+        const prefs=await cr.rpc('CR_READING_LOCALE');
+        const set=(readingIntensity,dimRepeats)=>cr.rpc('CR_SET_READING_PREFERENCES',{readingIntensity,dimRepeats,readingScaffold:prefs.readingScaffold});
+        await set('minimal',false);
+        await wait(boxes=>boxes.length===5&&boxes.every(b=>b.style.borderBottomStyle==='double'&&b.style.backgroundColor==='transparent'),'minimal marks without repeat dimming');
+        await set('distinct',false);
+        await wait(boxes=>boxes.length===5&&boxes.every(b=>b.style.backgroundColor!=='transparent'),'distinct marks');
+        await set(prefs.readingIntensity,prefs.dimRepeats);
+        await wait(boxes=>boxes.some(b=>b.style.borderBottomStyle==='dotted'),'restore repeat dimming');
+        const win=doc.defaultView;
+        const move=(clientX,clientY)=>doc.dispatchEvent(new win.PointerEvent('pointermove',Cu.cloneInto({bubbles:true,clientX,clientY,pointerType:'mouse'},win)));
+        const [,head,tail]=phrases().map(b=>b.getBoundingClientRect());
+        const y=tail.top+tail.height/2;
+        move((head.right+tail.left)/2,y);
+        await Zotero.Promise.delay(250);
+        if(cr.cardHost.isOpen)throw new Error('Pronoun gap opened the phrase');
+        move(tail.left+tail.width/2,y);
+        await wait(()=>cr.cardHost.isOpen,'particle hover');
+        const request=cr.cardHost.activeMarks[0]?.request;
+        cr.cardHost.close();
+        done({ok:true,entries:snap.entries.map(e=>e.canonical).sort(),pdfMarks:stats.pdfMarks,selected:request?.selected,sentence:request?.sentence});
       }catch(e){done({ok:false,error:String(e)});}
     })();
   `,[]);
   assert.equal(afterSyncMarks.ok,true,afterSyncMarks.error);
-  assert.deepEqual(afterSyncMarks.entries,['design to','implementation','serendipity','tacitly']);
-  assert.ok(afterSyncMarks.pdfMarks>pdfResult.stats.pdfMarks,'Newly synced Chrome word must highlight immediately in open Zotero PDF');
+  assert.deepEqual(afterSyncMarks.entries,['design to','implementation','pick up','serendipity','tacitly']);
+  assert.equal(afterSyncMarks.pdfMarks,pdfResult.stats.pdfMarks+3,'New word and two split phrases count as three occurrences');
+  assert.equal(afterSyncMarks.selected,'pick them up');
+  assert.equal(afterSyncMarks.sentence,'We pick them up.');
+  assert.equal(modelCalls,callsBeforeHover);
   pass('bidirectional Chrome <-> Zotero shared vocabulary sync merges both directions and highlights synced word in open PDF');
 
   // 5b. Dogfood REAL Zotero selection popup UI + ONE-CLICK generation (zero second click!)
@@ -787,6 +845,13 @@ try{
         };
         const marked=kind=>[...(win.CSS.highlights.get('context-reader-'+kind)||[])].map(r=>String(r));
         await wait(()=>marked('known').includes('tacitly')&&marked('phrase').includes('designed to'),'word and inline phrase');
+        const split=()=>marked('phrase-dimmed').join('|')==='pick|up';
+        await wait(()=>split()&&marked('phrase').join('|')==='designed to|pick|up','split phrase ranges exclude pronouns');
+        const head=[...doc.querySelectorAll('b')].find(el=>el.textContent==='pick').firstChild;
+        head.nodeValue='drop';
+        await wait(()=>!marked('phrase-dimmed').length&&marked('phrase').includes('pick'),'promote cached repeat');
+        head.nodeValue='pick';
+        await wait(split,'restore earlier phrase');
         const word=[...doc.querySelectorAll('em')].find(e=>e.textContent==='tacitly');
         const range=doc.createRange();range.selectNodeContents(word.firstChild);
         const sel=win.getSelection();sel.removeAllRanges();sel.addRange(range);
@@ -861,7 +926,7 @@ try{
           libRows=libTab?.contentDocument?.querySelectorAll('.entry-row')?.length||0;
           railText=libTab?.contentDocument?.querySelector('.cloud-rail')?.textContent||'';
           hasAutoDetail=!!libTab?.contentDocument?.querySelector('#reader-detail .term-title');
-          if(libRows>=5&&railText.includes('本机联动已就绪')&&hasAutoDetail)break;
+          if(libRows>=6&&railText.includes('本机联动已就绪')&&hasAutoDetail)break;
           await Zotero.Promise.delay(100);
         }
         await Zotero.ContextReader.openSettings();
@@ -881,7 +946,7 @@ try{
     })();
   `,[pdfResult.attKey]);
   assert.equal(tabsRes.ok,true,tabsRes.error);
-  assert.equal(tabsRes.libRows,5);
+  assert.equal(tabsRes.libRows,6);
   assert.equal(tabsRes.hasAutoDetail,true,'Zotero Library tab should auto-select the first entry on wide desktop');
   assert.ok(tabsRes.railText.includes('本机联动已就绪'),`Expected calm local-sync rail status, got: ${tabsRes.railText}`);
   assert.ok(!tabsRes.railText.includes('应用配置缺失'),'Zotero sidebar should not show scary missing-config warning');

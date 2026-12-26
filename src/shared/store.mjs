@@ -2,7 +2,7 @@ import {emptyLibrary,keyOf,norm,safeUrl,surroundings,expressionKind,canonicalize
   ENTRY_STAGES,entryStage,metadata,GLOSS_FIELDS,SENSE_FIELDS,singleReading,senseId} from './core.mjs';
 import {entryIdentityKey,entryTargetLang,entryNativeLang,languagePair,normalizeTargetLanguage} from './languages.mjs';
 import {formKey} from './text.mjs';
-import {collapsedPhrase,lexicalEntry,paintForms,restoredTermOccurrence} from './lexical-identity.mjs';
+import {collapsedPhrase,lexicalEntry,paintForms,phraseIndex,restoredTermOccurrence} from './lexical-identity.mjs';
 import {captureCloud,cloudEnvelope,mergeCloud,cloudContextKey,cloudSnippetKey,recordSnippetDeletion,
   backupSnapshot,knowledgeVersion,knowledgeExtras,learningFields,candidateFields,checkedComponents} from './cloud.mjs';
 
@@ -159,7 +159,7 @@ export function createRepository(adapter) {
     });
     queue=task.catch(()=>{});return task;
   };
-  const entryIndex=(e,forms)=>({id:e.id,canonical:e.canonical,forms,kind:e.kind,...languagePair(e),
+  const entryIndex=(e,forms)=>({id:e.id,canonical:e.canonical,...phraseIndex(e,forms),kind:e.kind,...languagePair(e),
     ipa:e.ipa,ipaUK:e.ipaUK,ipaUS:e.ipaUS,reading:e.reading,readingKind:e.readingKind,romanization:e.romanization,
     partOfSpeech:e.partOfSpeech,components:e.components||[],baseMeanings:e.baseMeanings,
     stage:entryStage(e),paused:e.paused,contextCount:e.contextCount||0});
@@ -314,6 +314,19 @@ export function createRepository(adapter) {
     learning:(id,learning)=>mutate(d=>{const e=d.entries.find(e=>e.id===id);if(!e)return null;if(!e.learning?.edited)e.learning=learning;return e;}),
     setStage:(id,stage)=>setStage(id,stage),
     pause:(id,paused)=>setStage(id,paused?'paused':'active',!paused),
+    readingEcho:async(id,url,contextId)=>{
+      const {data,contextsByEntry}=await indexes();
+      const contexts=contextsByEntry.get(id)||[],visits=data.revisits?.[id]||[];
+      const origins=new Set(contexts.map(c=>sourceOriginKey(c.source?.url)).filter(Boolean));
+      for(const r of visits)origins.add(r.origin);
+      const origin=sourceOriginKey(url);
+      if(origin)origins.add(origin);
+      const previous=contexts.find(c=>c.id!==contextId);
+      const visit=visits.find(r=>canonicalizeSourceUrl(r.url)!==canonicalizeSourceUrl(url));
+      const recent=visit&&(!previous||visit.at>previous.createdAt);
+      return {distinctOrigins:origins.size,source:recent?{url:visit.url,title:visit.title}:previous?.source,
+        contextId:recent?contexts.find(c=>canonicalizeSourceUrl(c.source?.url)===canonicalizeSourceUrl(visit.url))?.id:previous?.id};
+    },
     recordRevisit:(id,{url,title,sentenceHint})=>mutate(d=>{
       if(!d.entries.some(e=>e.id===id))return false;
       const safe=safeUrl(url).slice(0,1000),origin=sourceOriginKey(safe),canonical=canonicalizeSourceUrl(safe);
