@@ -906,6 +906,16 @@ try{
  pass('plain reading pages with dark text use light-page highlights under dark OS');
  const stream=await context.newPage();await stream.goto(site+'/feed');await stream.evaluate(()=>{window.churn=setInterval(()=>document.querySelector('#counter').textContent=String(Date.now()),25);setTimeout(()=>{const row=document.createElement('article');row.innerHTML='<div id="tweet">A domain-<span>agnostic</span> post in the second row.</div>';document.querySelector('main').append(row);},50);});
  await stream.waitForFunction(()=>CSS.highlights.get('context-reader-known')?.size===1,null,{timeout:1600});assert.equal(await stream.evaluate(()=>typeof window.churn),'number');await stream.evaluate(()=>clearInterval(window.churn));pass('a later virtualized feed row marks during continuous DOM updates instead of waiting for an idle gap');
+ assert.equal(await stream.evaluate(async()=>{
+  const highlight=CSS.highlights.get('context-reader-known'),range=[...highlight][0];
+  const row=document.querySelector('#tweet');
+  for(let i=0;i<12;i++){
+   row.style.transform=`translateX(${i%2}px)`;document.querySelector('#counter').textContent=String(i);
+   await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  return CSS.highlights.get('context-reader-known')?.has(range);
+ }),true,'decorative animation and hidden counters must not replace the live reading range');
+ pass('irrelevant styles and hidden updates preserve the active highlight range');
  await stream.evaluate(()=>{document.querySelector('main').outerHTML='<main><article><div>No saved word.</div></article><article><div id="recycled">An agnostic post after client-side navigation.</div></article></main>';history.pushState({},'', '/feed/later');});await stream.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.startContainer.parentElement.id==='recycled'));
  const point=await stream.evaluate(()=>{const r=[...CSS.highlights.get('context-reader-known')][0].getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});await stream.mouse.move(point.x,point.y);const hover=await waitCardFrame(stream);await hover.locator('.term-title').filter({hasText:'agnostic'}).waitFor();assert.equal(calls,2);pass('recycled feed DOM and client-side navigation preserve hover lookup with no extra inference');
  await stream.evaluate(()=>{document.querySelector('main').setAttribute('aria-hidden','true');const dialog=document.createElement('div');dialog.setAttribute('role','dialog');dialog.innerHTML='<article><div id="dialog-post">An agnostic post in an overlay outside main.</div></article>';document.body.append(dialog);});await stream.waitForFunction(()=>{const ranges=[...CSS.highlights.get('context-reader-known')||[]];return ranges.length===1&&ranges[0].startContainer.parentElement.id==='dialog-post';});pass('visible overlay posts outside main mark while hidden background posts are excluded');

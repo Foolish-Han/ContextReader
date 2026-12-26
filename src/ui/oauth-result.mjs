@@ -112,7 +112,7 @@ if(setup){
     $('#receipt').dataset.state=kind;
     $('#receipt').innerHTML=`<div class="receipt-link"><img src="icons/icon-48.png" width="36" height="36" alt="${e(t('brand'))}"><span class="receipt-symbol">${icon(symbol)}</span>
       <span class="provider-mark">${router?icon('plug'):label?'<img src="icons/chatgpt.svg" alt="ChatGPT" width="21" height="21">':icon('shield')}</span></div>
-      <h1>${e(title)}</h1>${email?`<p class="account-identity">${e(email)}</p>`:''}
+      <h1 id="receipt-title">${e(title)}</h1>${email?`<p class="account-identity">${e(email)}</p>`:''}
       ${permissions.length?`<ul>${permissions.map(key=>`<li>${icon('check')}${e(t(key))}</li>`).join('')}</ul>`:''}<p class="micro-copy">${e(detail)}</p>`;
   }
   await refresh();

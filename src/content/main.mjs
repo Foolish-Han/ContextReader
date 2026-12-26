@@ -1,5 +1,5 @@
 import {norm,safeUrl,locateOccurrence,expandSelection,extractSentence,expressionKind,selectionKind} from '../shared/core.mjs';
-import {readingIndex,selectionEdges,formKey} from '../shared/text.mjs';
+import {readingIndex,buildReadingIndex,selectionEdges,formKey} from '../shared/text.mjs';
 import {declaredLanguage} from '../shared/languages.mjs';
 import {createI18n} from '../shared/i18n.mjs';
 import {layerMetadata} from '../shared/card-layers.mjs';
@@ -16,9 +16,9 @@ import {getWeReadAdapter} from './weread.mjs';
   const site=createSiteAdapter(document,location),weread=getWeReadAdapter();
   const visibleUrls=()=>weread?.visibleUrls()||site.visibleUrls();
   let pageDark=detectPageDark();
-  const markKinds=[...Object.keys(markTypes),'dimmed'],seen=new Set(),subscribers=new Set();
+  const markKinds=[...Object.keys(markTypes),'dimmed'],subscribers=new Set();
   let reading=readingPreferences(),ui=createI18n('zh-CN'),jumpAnchor;
-  let entries=[],passages=[],pageTasks=[],index=readingIndex([]),marks=[],nodeHits=new WeakMap(),scanTimer;
+  let passages=[],pageTasks=[],index=readingIndex([]),marks=[],nodeHits=new WeakMap(),seen=new Set(),scanTimer,scanRevision=0;
   let frame,host,shadow,nonce,initCard,pinned=false,hovering=false,anchorRect=null,visible=true,frameExpanded=false,frameWidth=430,frameHeight=240,geometryLocked=false,pendingGeometry=null;
   let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,cardKeys;
   let hoverTimer,closeTimer,hoverCandidate,pointerFrame,pointerX,pointerY,prevPointerX,prevPointerY;
@@ -35,7 +35,7 @@ import {getWeReadAdapter} from './weread.mjs';
   const blockSelector='p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,figcaption,div,section,article';
   const readingBlock=node=>(node?.nodeType===Node.TEXT_NODE?node.parentElement:node)?.closest?.(blockSelector)||document.body;
   function readingUnits(root,skipCaptions=false){
-    const elements=new Map(),nodes=[];
+    const elements=new Map();
     const visibleElement=element=>{
       const style=getComputedStyle(element);
       if(style.visibility!=='visible')return false;
@@ -58,8 +58,8 @@ import {getWeReadAdapter} from './weread.mjs';
       }
       return elements.get(p)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
     }});
-    let node;while((node=walker.nextNode()))nodes.push(node);
-    return {nodes,info:node=>elements.get(node.localName==='br'?node:node.parentElement)};
+    function* nodes(){let node;while((node=walker.nextNode()))yield node;}
+    return {nodes:nodes(),info:node=>elements.get(node.localName==='br'?node:node.parentElement)};
   }
   function textScope(nodes,info){
     let text='',previous,lastBreak;const segments=[],barriers=[];
@@ -93,6 +93,20 @@ import {getWeReadAdapter} from './weread.mjs';
       if(to>from){start??=segment.start+from;end=segment.start+to;}
     }
     return start===undefined?null:{start,end};
+  }
+  // Check the clock at batch boundaries, not for every character or node.
+  // No idle window is required: a continuously updating feed still progresses.
+  async function inSlices(steps,current){
+    let start=performance.now();
+    for(;;){
+      const step=steps.next();
+      if(step.done)return step.value;
+      if(performance.now()-start<6)continue;
+      if(globalThis.scheduler?.yield)await scheduler.yield();
+      else await new Promise(resolve=>setTimeout(resolve,0));
+      if(!current())return;
+      start=performance.now();
+    }
   }
   function scheduleScan(){if(!scanTimer)scanTimer=setTimeout(scan,120);}
   function cancelClose(){clearTimeout(closeTimer);closeTimer=null;}
@@ -320,6 +334,7 @@ import {getWeReadAdapter} from './weread.mjs';
   }
   const urlSignature=urls=>JSON.stringify([...urls].sort());
   function resetPage(){
+    scanRevision++;seen.clear();
     pageUrls=[];pageTasks=[];passages=[];lastAnchors='';lastVisibleUrls='';
     cancelAnimationFrame(captionFrame);captionFrame=0;captionRoots.clear();captionMarks=[];captionOverlaps=[];overlaps=[];
   }
@@ -342,7 +357,7 @@ import {getWeReadAdapter} from './weread.mjs';
     try {
       const [tasks,savedPassages]=await Promise.all([call('CR_PAGE_TASKS',{urls}),call('CR_PAGE_PASSAGES',{urls,includeOrigin:true})]);
       if(!enabled||revision!==pageRevision)return;
-      pageUrls=urls;pageTasks=tasks;passages=savedPassages;
+      scanRevision++;pageUrls=urls;pageTasks=tasks;passages=savedPassages;
       scheduleScan();
     }catch{}
   }
@@ -353,26 +368,45 @@ import {getWeReadAdapter} from './weread.mjs';
     try{
       const [items,next,policy]=await Promise.all([call('CR_GET_INDEX'),call('CR_READING_LOCALE'),call('CR_READING_POLICY')]);
       if(!enabled||revision!==indexRevision)return;
+      const prepared=await inSlices(buildReadingIndex(items,next.targetLanguage,next.nativeLanguage,index),()=>revision===indexRevision);
+      if(!enabled||revision!==indexRevision)return;
       const intensityChanged=reading.readingIntensity!==next.readingIntensity;
       reading={...next,dimRepeats:policy.dimRepeats};
       setLanguage(next.uiLocale);
       weread?.setLanguage(reading.targetLanguage);
       if(intensityChanged)updateHighlightStyles();
-      entries=items;index=readingIndex(entries,reading.targetLanguage,reading.nativeLanguage);scheduleScan();
+      scanRevision++;index=prepared;scheduleScan();
     }catch{}
   }
-  function scan(){
+  async function scan(){
     clearTimeout(scanTimer);scanTimer=null;if(!enabled)return;
     syncPageTheme();
     syncLocation();
     const urls=visibleUrls(),signature=urlSignature(urls);
     // Discovery runs inside the fixed scan throttle, including on an empty index.
     if(signature!==lastVisibleUrls)void refreshPage(urls,signature);
-    marks=[];overlaps=[];captionMarks=[];captionOverlaps=[];nodeHits=new WeakMap();
-    seen.clear();
-    if(!entries.length&&!pageTasks.length&&!passages.length){clearHighlights();site.layoutCaptions?.(true);notifyPage();return;}
-    const root=document.body;if(!root)return;if(!style.isConnected)document.documentElement.append(style);
-    collectMarks(root,marks,overlaps,seen);
+    const revision=++scanRevision,root=document.body;
+    if(!root)return;
+    if(!style.isConnected)document.documentElement.append(style);
+    const next=[],ranges=[],encountered=new Set(),hits=new WeakMap();
+    const empty=!index.entries.length&&!pageTasks.length&&!passages.length;
+    if(!empty){
+      const current=()=>revision===scanRevision&&root===document.body;
+      await inSlices(collectMarks(root,next,ranges,encountered,hits),current);
+      if(!current())return;
+    }
+    // Keep the previous paint and its hover index together until every block
+    // is ready. A stale navigation, disabled site or older index cannot win.
+    marks=next;overlaps=ranges;nodeHits=hits;seen=encountered;captionMarks=[];captionOverlaps=[];
+    if(empty){clearHighlights();site.layoutCaptions?.(true);notifyPage();return;}
+    paintPage();
+    if(site.caption){
+      cancelAnimationFrame(captionFrame);captionFrame=0;captionRoots.clear();
+      for(const element of root.querySelectorAll(site.caption))captionRoots.add(element);
+      scanCaptions();
+    }else reportAnchors();
+  }
+  function paintPage(){
     if(!visible)clearHighlights();
     else{
       weread?.paintMarks(marks,overlaps,reading.readingIntensity);
@@ -383,38 +417,71 @@ import {getWeReadAdapter} from './weread.mjs';
           CSS.highlights.set('context-reader-'+kind,highlight);
         }
         paint(marks,overlaps,'add');
+        if(captionMarks.length)paint(captionMarks,captionOverlaps,'add');
       }
     }
-    if(site.caption){
-      cancelAnimationFrame(captionFrame);captionFrame=0;captionRoots.clear();
-      for(const element of root.querySelectorAll(site.caption))captionRoots.add(element);
-      scanCaptions();
-    }else reportAnchors();
   }
-  function collectMarks(root,marks,overlapRanges,encountered){
+  function segmentAt(segments,offset){
+    let lo=0,hi=segments.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(segments[mid].end<=offset)lo=mid+1;else hi=mid;
+    }
+    return segments[lo]?.start<=offset?lo:-1;
+  }
+  function* collectMarks(root,marks,overlapRanges,encountered,hits){
     const caption=root!==document.body,firstMark=marks.length;
-    const blocks=new Map(),{nodes:allNodes,info}=readingUnits(root,!caption);
-    for(const node of allNodes){const {block}=info(node);if(!blocks.has(block))blocks.set(block,[]);blocks.get(block).push(node);}
+    const blocks=new Map(),{nodes,info}=readingUnits(root,!caption);
+    const allNodes=passages.length||pageTasks.length?[]:null;
+    let work=0;
+    for(const node of nodes){
+      const {block}=info(node);
+      if(!blocks.has(block))blocks.set(block,[]);
+      blocks.get(block).push(node);allNodes?.push(node);
+      if(++work%64===0)yield;
+    }
     const segmentsFor=nodes=>textScope(nodes,info);
-    const add=(match,scope)=>{const {text,segments}=scope,first=segments.find(s=>match.start>=s.start&&match.start<s.end),last=segments.find(s=>match.end>s.start&&match.end<=s.end);if(!first||!last)return null;
-      const range=document.createRange();range.setStart(first.node,match.start-first.start);range.setEnd(last.node,match.end-last.start);if(norm(range.toString()).replace(/\s/g,'')!==norm(text.slice(match.start,match.end)).replace(/\s/g,''))return null;
-      return {range,...match,surface:norm(text.slice(match.start,match.end)),hitNodes:segments.slice(segments.indexOf(first),segments.indexOf(last)+1).map(s=>s.node)};};
-    const scopes=new Map([...blocks].map(([block,nodes])=>[block,segmentsFor(nodes)]));
+    const add=({start,end,...rest},{text,segments})=>{
+      const from=segmentAt(segments,start),to=segmentAt(segments,end-1);
+      if(from<0||to<0)return null;
+      const first=segments[from],last=segments[to],surface=norm(text.slice(start,end));
+      const range=document.createRange();
+      range.setStart(first.node,start-first.start);range.setEnd(last.node,end-last.start);
+      if(from!==to&&norm(range.toString()).replace(/\s/g,'')!==surface.replace(/\s/g,''))return null;
+      const hitNodes=[];
+      for(let i=from;i<=to;i++)hitNodes.push(segments[i].node);
+      return {range,start,end,...rest,surface,hitNodes};
+    };
+    const scopes=[];
+    for(const group of blocks.values()){
+      scopes.push(segmentsFor(group));
+      if(++work%64===0)yield;
+    }
     // A selection may span inline nodes or several paragraphs. Consider their
     // reading ancestors, and accept one unique range only. Repeated unchanged
     // paragraphs without enough positional evidence remain unmarked.
     const anchors=[...passages.map(p=>({passage:p,request:p.request})),...pageTasks.map(task=>({task,request:task.request}))];
     if(anchors.length){
-      const parents=new Map(),anchorScopes=[...scopes.values()].map(scope=>({scope,context:norm(scope.text)}));
+      const parents=new Map(),anchorScopes=scopes.map(scope=>({scope,context:norm(scope.text)}));
       const contexts=[...new Set(anchors.map(a=>norm(a.request.context)))];
-      if(!caption)for(const block of blocks.keys())for(let p=block.parentElement;p;p=p.parentElement){if(!parents.has(p)&&p.matches(blockSelector))parents.set(p,[]);if(p===root)break;}
+      if(!caption)for(const block of blocks.keys()){
+        for(let p=block.parentElement;p;p=p.parentElement){
+          if(!parents.has(p)&&p.matches(blockSelector))parents.set(p,[]);
+          if(p===root)break;
+        }
+        if(++work%64===0)yield;
+      }
       // Build cross-block candidates from the already-filtered text in DOM order.
-      for(const node of allNodes)for(let p=node.parentElement;p;p=p.parentElement){
-        parents.get(p)?.push(node);if(p===root)break;
+      for(const node of allNodes){
+        for(let p=node.parentElement;p;p=p.parentElement){
+          parents.get(p)?.push(node);if(p===root)break;
+        }
+        if(++work%64===0)yield;
       }
       for(const nodes of parents.values()){
         const scope=segmentsFor(nodes),context=norm(scope.text);
         if(contexts.some(value=>context.includes(value)))anchorScopes.push({scope,context});
+        if(++work%32===0)yield;
       }
       const locate=request=>{
         const found=[],native=!caption&&weread?.locate(request),context=norm(request.context);
@@ -434,7 +501,8 @@ import {getWeReadAdapter} from './weread.mjs';
         if(anchor.task?.state==='confirm'&&anchor.task.suggested){const expanded=expandSelection(anchor.request,anchor.task.suggested,anchor.request.targetLanguage||reading.targetLanguage),proposed=expanded&&locate(expanded);if(proposed)marks.push({...proposed,...anchor,kind:'suggestion'});}
       }
     }
-    for(const scope of scopes.values()){
+    for(const scope of scopes){
+      if(++work%32===0)yield;
       let active=[],nextBarrier=0;
       const intersections=[];
       let segment=0;
@@ -442,7 +510,9 @@ import {getWeReadAdapter} from './weread.mjs';
         while(scope.segments[segment].end<=start)segment++;
         return declaredLanguage(scope.segments[segment].node);
       }:undefined;
-      for(const match of index.matcher(scope.text,languageAt)){
+      const matches=yield* index.scan(scope.text,languageAt);
+      for(const match of matches){
+        if(++work%64===0)yield;
         // Raw HTML source newlines collapse to a space. Only real block/line
         // transitions in this projection can veto a lexical match.
         while(scope.barriers[nextBarrier]<=match.start)nextBarrier++;
@@ -480,11 +550,12 @@ import {getWeReadAdapter} from './weread.mjs';
       }
     }
     for(let i=firstMark;i<marks.length;i++){
+      if(++work%128===0)yield;
       const mark=marks[i];
       for(const n of mark.hitNodes){
-        const list=nodeHits.get(n)||[];
+        const list=hits.get(n)||[];
         list.push({from:n===mark.range.startContainer?mark.range.startOffset:0,to:n===mark.range.endContainer?mark.range.endOffset:n.textContent.length,mark});
-        nodeHits.set(n,list);
+        hits.set(n,list);
       }
     }
   }
@@ -513,7 +584,8 @@ import {getWeReadAdapter} from './weread.mjs';
     const encountered={has:id=>seen.has(id)||captionSeen.has(id),add:id=>captionSeen.add(id)};
     for(const root of captionRoots){
       if(!root.isConnected||!root.matches(site.caption)){captionRoots.delete(root);continue;}
-      collectMarks(root,captionMarks,captionOverlaps,encountered);
+      // Caption roots are tiny and must finish within this video frame.
+      for(const _ of collectMarks(root,captionMarks,captionOverlaps,encountered,nodeHits)){}
     }
     paint(captionMarks,captionOverlaps,'add');
     reportAnchors();
@@ -719,16 +791,35 @@ import {getWeReadAdapter} from './weread.mjs';
     }
     return onlyCaptions||site.captionContainer&&element?.closest(site.captionContainer);
   }
+  const layoutStyle=/(?:^|;)\s*(?:display|visibility|content-visibility|white-space|all)\s*:/i;
+  let themeFrame;
+  function affectsReading({type,target,attributeName,oldValue}){
+    // Permalinks may be in a navigation/header outside the reading text.
+    if(attributeName==='href'||attributeName==='rel'||attributeName==='permalink')return true;
+    const parent=type==='childList'?target:target.parentElement;
+    if(parent?.closest(outside))return false;
+    if(attributeName==='style'){
+      const style=target.getAttribute('style')||'';
+      if(!layoutStyle.test(style)&&!layoutStyle.test(oldValue)){
+        if(!themeFrame&&/color|background|--/i.test(style+';'+oldValue)){
+          themeFrame=requestAnimationFrame(()=>{themeFrame=0;if(enabled)syncPageTheme();});
+        }
+        return false;
+      }
+    }
+    return true;
+  }
   const observer=new MutationObserver(changes=>{
     if(!enabled)return;
     let full=false,removed=false,captions=false;
     for(const change of changes){
       if(ownNode(change.target)||host?.contains(change.target)||change.type==='childList'&&[...change.addedNodes,...change.removedNodes].every(ownNode))continue;
       if(site.caption&&captionChange(change)){captions=true;continue;}
+      if(!affectsReading(change))continue;
       full=true;
       if(change.removedNodes.length||change.type==='characterData')removed=true;
     }
-    if(removed)pruneDetached();
+    if(removed){scanRevision++;pruneDetached();}
     if(captions&&!pinned&&activeMarks.some(detached))close();
     if(captions&&!captionFrame)captionFrame=requestAnimationFrame(scanCaptions);
     if(full)scheduleScan();
@@ -747,10 +838,10 @@ import {getWeReadAdapter} from './weread.mjs';
     if(enabled){
       document.documentElement.append(style);
       site.layoutCaptions?.(true);
-      observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-hidden','class','style','lang','href','rel','data-testid','data-e2e','role','permalink']});
+      observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['hidden','aria-hidden','class','style','lang','href','rel','data-testid','data-e2e','role','permalink']});
       void refresh();
     }
-    else{invalidateCardCache();observer.disconnect();site.layoutCaptions?.(false);clearTimeout(scanTimer);scanTimer=null;close();marks=[];nodeHits=new WeakMap();entries=[];index=readingIndex(entries);clearHighlights();style.remove();}
+    else{invalidateCardCache();observer.disconnect();site.layoutCaptions?.(false);clearTimeout(scanTimer);scanTimer=null;close();marks=[];nodeHits=new WeakMap();index=readingIndex([]);clearHighlights();style.remove();}
   }
   const allMarks=()=>captionMarks.length?[...marks,...captionMarks]:marks;
   function pageState(){
@@ -808,7 +899,7 @@ import {getWeReadAdapter} from './weread.mjs';
         respond(request?{...request.source,sentenceHint:request.sentence}:null);break;
       }
       case 'CR_READING_CHANGED':policyRevision++;applyEnabled(message.enabled);notifyPage();respond(pageState());break;
-      case 'CR_TOGGLE_MARKS':if(enabled){visible=!visible;scan();close();}respond(pageState());break;
+      case 'CR_TOGGLE_MARKS':if(enabled){visible=!visible;paintPage();close();notifyPage();}respond(pageState());break;
       case 'CR_JUMP_TO_MARK':{
         const items=enabled&&visible?allMarks().filter(m=>m.entry?.id===message.entryId&&!detached(m)):[];
         const index=message.occurrenceIndex%items.length;

@@ -28,10 +28,10 @@ const positions=new Map();
 let page={},taskRevision=0,undoTimer,lastList='';
 $('#app').innerHTML=`<header class="popup-header">${brand()}${themeButton()}</header>
   <section class="popup-content">
-    <div class="site-status"><span class="status-dot"></span><h1 class="site-host"></h1><button type="button" class="small-button" id="enable" disabled></button></div>
-    <p class="muted" id="site-hint" hidden></p>
+    <div class="site-status"><span class="status-dot" aria-hidden="true"></span><h1 class="site-host"></h1><button type="button" class="small-button" id="enable" aria-controls="page-reading" aria-describedby="site-hint" disabled></button></div>
+    <p class="muted" id="site-hint" role="status" aria-live="polite" hidden></p>
     <div id="page-reading" hidden>
-      <div class="page-metrics"><span id="page-count"></span><span id="page-pending" hidden></span><button type="button" class="text-button" id="toggle-marks"></button></div>
+      <div class="page-metrics"><span id="page-count" role="status" aria-live="polite"></span><span id="page-pending" role="status" hidden></span><button type="button" class="text-button" id="toggle-marks" aria-controls="expressions"></button></div>
       <details class="recurrence" open><summary>${t('here')}${icon('chevron')}</summary><div id="expressions"></div></details>
       <div class="stage-undo" hidden role="status">${t('hidden')}<button type="button" id="undo-stage" class="text-button">${t('undo')}</button></div>
     </div>
@@ -56,9 +56,10 @@ function render(next){
   hint.hidden=!hint.textContent;
   $('#page-reading').hidden=!active;
   if(!active)return;
-  $('#page-count').textContent=t('count',{count:page.count||0});
-  $('#page-pending').hidden=!page.pendingCount;
-  $('#page-pending').textContent=t('pending',{count:page.pendingCount});
+  const count=t('count',{count:page.count||0}),pending=page.pendingCount?t('pending',{count:page.pendingCount}):'';
+  if($('#page-count').textContent!==count)$('#page-count').textContent=count;
+  $('#page-pending').hidden=!pending;
+  if($('#page-pending').textContent!==pending)$('#page-pending').textContent=pending;
   if(toggle.getAttribute('aria-pressed')!==String(!page.marks)){
     toggle.setAttribute('aria-pressed',String(!page.marks));
     toggle.innerHTML=page.marks?icon('eye-off')+t('hide'):icon('eye')+t('show');
@@ -76,13 +77,17 @@ function render(next){
   if(focus.jump||focus.internalize)list.querySelector(`[data-${focus.jump?'jump':'internalize'}="${CSS.escape(focus.jump||focus.internalize)}"]`)?.focus({preventScroll:true});
 }
 async function changePage(change){
+  const focused=document.activeElement;
   enable.disabled=toggle.disabled=true;
   try{
     const result=await change();
     if(!result)throw new Error(t('noResponse'));
     render(result);
   }catch(error){flash(error.message,true);}
-  finally{toggle.disabled=false;enable.disabled=!available();}
+  finally{
+    toggle.disabled=false;enable.disabled=!available();
+    if(document.activeElement===document.body&&(focused===toggle||focused===enable))focused.focus();
+  }
 }
 enable.onclick=()=>changePage(async()=>{
   const result=await rpc('CR_SET_SITE_ENABLED',{tabId:tab.id,enabled:!page.enabled});
@@ -101,11 +106,18 @@ list.onclick=async event=>{
       announce(t('position',{index:result.index+1,count:result.count}));
     }else{
       const {stage}=page.expressions.find(item=>item.id===id);
+      const keyboard=event.detail===0;
       button.disabled=true;await rpc('CR_SET_STAGE',{id,stage:'internalized'});
       clearTimeout(undoTimer);undo.hidden=false;
-      undoTimer=setTimeout(()=>{undo.hidden=true;},4000);
-      $('#undo-stage').onclick=async()=>{
-        try{await rpc('CR_SET_STAGE',{id,stage});undo.hidden=true;}
+      const undoButton=$('#undo-stage');
+      if(keyboard&&document.activeElement===document.body)undoButton.focus();
+      const dismiss=()=>{
+        if(document.activeElement===undoButton)toggle.focus();
+        undo.hidden=true;
+      };
+      undoTimer=setTimeout(()=>{if(document.activeElement!==undoButton)dismiss();},4000);
+      undoButton.onclick=async()=>{
+        try{await rpc('CR_SET_STAGE',{id,stage});clearTimeout(undoTimer);dismiss();}
         catch(error){flash(error.message,true);}
       };
     }

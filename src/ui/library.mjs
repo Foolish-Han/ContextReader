@@ -4,6 +4,8 @@ import {
 import {onPlatformMessage} from './platform.mjs';
 import {escapeHtml as e,keyOf,norm,expressionKind,canonicalizeSourceUrl,passageCandidateRequest,entryStage,displayReading,entryTargetLang,entryNativeLang} from '../shared/core.mjs';
 import {entryIdentityKey,TARGET_LANGUAGES,isRtl} from '../shared/languages.mjs';
+import {ENTRY_STAGES} from '../shared/text.mjs';
+import {exceedsImportBytes,MAX_IMPORT_BYTES,WORD_LIST_TOO_LARGE} from '../shared/word-list.mjs';
 import {ui,initLocale,localizeError} from './locale.mjs';
 import {t} from './library-messages.mjs';
 import {studyExport} from './export.mjs';
@@ -33,16 +35,16 @@ let detailOpen=!!selected,userClosedDetail=false,query='',tab='usage',sort='rece
 let detailRevision=0,refreshRevision=0;
 
 $('#app').innerHTML=`<header class="app-header">${brand()}<nav data-library-label="tools">
-  <button type="button" class="text-button" id="export" data-library-label="exportBackup" title="">${icon('download')}<span class="header-action-label" data-library-text="export"></span></button>
-  <button type="button" class="text-button" id="import" data-library-label="importBackup" title="">${icon('upload')}<span class="header-action-label" data-library-text="import"></span></button>
+  <button type="button" class="text-button" id="export" aria-haspopup="dialog" data-library-label="exportBackup" title="">${icon('download')}<span class="header-action-label" data-library-text="export"></span></button>
+  <button type="button" class="text-button" id="import" aria-haspopup="dialog" data-library-label="importTitle" title="">${icon('upload')}<span class="header-action-label" data-library-text="import"></span></button>
   <a href="options.html" class="inline-meta" data-library-label="settings" title="">${icon('settings')}<span class="header-action-label" data-library-text="settings"></span></a>${themeButton()}
 </nav></header>
-<div class="library-layout"><aside class="library-rail">
+<main class="library-layout"><aside class="library-rail">
   <h1 data-library-text="library"></h1>
-  <nav class="library-nav" data-library-label="types">${views.map(([name,glyph])=>`<button type="button" data-view="${name}"${name==='tasks'?' data-library-label="generationTasks"':''}>${icon(glyph)}<span data-library-text="${name}"></span><span class="nav-count" id="count-${name}"></span></button>`).join('')}</nav>
+  <div class="library-nav" role="tablist" data-library-label="types">${views.map(([name,glyph])=>`<button type="button" role="tab" id="view-${name}" data-view="${name}" data-tab="${name}" aria-controls="collection"${name==='tasks'?' data-library-label="generationTasks"':''}>${icon(glyph)}<span data-library-text="${name}"></span><span class="nav-count" id="count-${name}"></span></button>`).join('')}</div>
   <div class="rail-footer"><p class="library-summary" id="library-summary"></p><div class="cloud-rail"></div></div>
 </aside>
-<main class="library-main">
+<div class="library-main" id="collection" role="tabpanel">
   <header class="collection-header">
     <div class="collection-topline"><h2 id="collection-title"></h2>
       <div class="entry-sort">
@@ -50,15 +52,14 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav data-library-labe
         ${icon('arrow-up-down')}<select id="sort" data-library-label="sort">${['recent','distinctOrigins','contexts','alphabetical'].map(key=>`<option value="${key}" data-library-text="${key}"></option>`).join('')}</select>
       </div>
     </div>
-    <label class="search-box"><span class="sr-only" data-library-text="search"></span><input id="search" type="search" dir="auto" aria-keyshortcuts="/" autocomplete="off">${icon('search')}<kbd aria-hidden="true">/</kbd><button type="button" class="icon-button search-clear" id="search-clear" data-library-label="clear" hidden>${closeIcon}</button></label>
+    <div class="search-box"><label class="sr-only" for="search" data-library-text="search"></label><input id="search" type="search" dir="auto" aria-keyshortcuts="/" aria-controls="list" autocomplete="off">${icon('search')}<kbd aria-hidden="true">/</kbd><button type="button" class="icon-button search-clear" id="search-clear" data-library-label="clear" hidden>${closeIcon}</button></div>
     <div class="collection-filters entry-filters" role="group" data-library-label="filterEntries">${filterControls(entryFilters,'data-entry-filter')}</div>
     <div class="collection-filters task-filters" role="group" data-library-label="filterTasks" hidden>${filterControls(taskFilters,'data-filter')}</div>
   </header>
-  <div id="list"></div>
-</main>
-<aside id="reader-detail" class="library-detail" data-library-label="detail" tabindex="-1"></aside></div>
-<input type="file" id="import-file" accept="application/json,.json" hidden>
-<dialog id="confirm-dialog" closedby="any" aria-labelledby="confirm-title" aria-describedby="confirm-copy"><form method="dialog">
+  <span id="result-count" class="sr-only" role="status" aria-live="polite"></span><div id="list"></div>
+</div>
+<aside id="reader-detail" class="library-detail" data-library-label="detail" tabindex="-1"></aside></main>
+<dialog id="confirm-dialog" closedby="any" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-copy"><form method="dialog">
   <h1 id="confirm-title"></h1><p id="confirm-copy"></p>
   <div class="action-row"><button class="button secondary" value="cancel" autofocus data-library-text="cancel"></button><button class="button primary" id="confirm-action" value="confirm"></button></div>
 </form></dialog>`;
@@ -75,7 +76,10 @@ function localizeControls(){
     node.setAttribute('aria-label',label);
     if(node.hasAttribute('title'))node.title=label;
   }
-  for(const option of language.options)if(option.value)option.textContent=ui.languageName(option.value);
+  for(const select of [language,seedLanguage])for(const option of select.options)if(option.value)option.textContent=ui.languageName(option.value);
+  for(const option of seedStage.options)option.textContent=stageLabel(option.value);
+  seedText.placeholder=t('seedExample');
+  renderSeedStatus();
 }
 function changeLocale(next){
   const changed=reading.uiLocale!==next.uiLocale;
@@ -109,15 +113,25 @@ function confirm(title,copy,action){
     resolve(confirmed);
   },{once:true}));
 }
-// Older Chrome keeps native Escape dismissal; only backdrop clicks need help.
-if(!('closedBy' in HTMLDialogElement.prototype)){
+// showModal makes the document inert and restores the opener. Keep Tab
+// inside the dialog as well, rather than letting focus escape to browser UI.
+for(const modal of document.querySelectorAll('dialog')){
+  modal.addEventListener('keydown',event=>{
+    if(event.isComposing||event.keyCode===229||event.key!=='Tab')return;
+    const controls=[...modal.querySelectorAll('button,select,textarea,input')].filter(el=>!el.disabled&&el.tabIndex>=0&&el.getClientRects().length);
+    const first=controls[0],last=controls.at(-1);
+    if(document.activeElement===(event.shiftKey?first:last)){
+      event.preventDefault();(event.shiftKey?last:first).focus();
+    }
+  });
+  if('closedBy' in modal)continue;
   const outside=event=>{
-    const {left,right,top,bottom}=dialog.getBoundingClientRect();
+    const {left,right,top,bottom}=modal.getBoundingClientRect();
     return event.clientX<left||event.clientX>right||event.clientY<top||event.clientY>bottom;
   };
   let pressedOutside=false;
-  dialog.addEventListener('pointerdown',event=>{pressedOutside=outside(event);});
-  dialog.addEventListener('pointerup',event=>{if(pressedOutside&&outside(event))dialog.close();pressedOutside=false;});
+  modal.addEventListener('pointerdown',event=>{pressedOutside=outside(event);});
+  modal.addEventListener('pointerup',event=>{if(pressedOutside&&outside(event))modal.close();pressedOutside=false;});
 }
 
 const language=$('#language'),entryNeedsIpa=entry=>entryTargetLang(entry)==='en'?!entry.ipaUK||!entry.ipaUS:!entry.reading;
@@ -171,12 +185,12 @@ function renderCollection(){
     const native=entryNativeLang(item);
     if(!entries){
       const src=localizedSourceLabel(item.source),target=langAttrs(entryTargetLang(item));
-      return `<button type="button" class="entry-row snippet-row" data-entry="${e(item.id)}">
+      return `<button type="button" class="entry-row snippet-row" tabindex="-1" data-entry="${e(item.id)}">
       <p class="snippet-summary" ${langAttrs(native)}>${e(item.meaning)}</p><p class="snippet-text target-text" ${target}><bdi ${target}>${e(item.text.slice(0,160))}${item.text.length>160?'…':''}</bdi></p>
       ${searchMatch(match,item)}<span class="row-meta" title="${e(src)}"><bdi>${e(src)}</bdi></span></button>`;
     }
     const source=sources.get(item.id)?.source,src=source?localizedSourceLabel(source):'',ipa=displayReading(item),stage=entryStage(item);
-    return `<button type="button" class="entry-row" data-entry="${e(item.id)}">
+    return `<button type="button" class="entry-row" tabindex="-1" data-entry="${e(item.id)}">
       <div class="row-word">${rowWord(item.canonical,item)}${ipa?`<bdi class="row-ipa ipa-text">${e(ipa)}</bdi>`:''}${stage!=='active'?`<span class="subtle-badge ${stage}-badge">${stageLabel(stage)}</span>`:''}</div>
       <p ${langAttrs(native)}>${e(item.baseMeanings.join(native.startsWith('zh')?'；':'; '))}</p>${searchMatch(match,item)}
       <div class="row-meta"><span>${ui.formatPlural(item.contextCount,'contexts')}</span>${item.distinctOrigins?`<span>${ui.formatPlural(item.distinctOrigins,'sources')}</span>`:''}${src?`<span class="row-source" title="${e(src)}"><bdi>${e(src)}</bdi></span>`:''}</div>
@@ -188,7 +202,7 @@ function renderTasks(){
   const items=tasks.filter(task=>(taskFilter==='all'||taskGroup(task)===taskFilter)&&(!needle||keyOf([task.selected,task.source?.title,localizedSourceLabel(task.source),task.original,taskLabel(task)].join(' ')).includes(needle)));
   return `<p class="task-summary">${e(taskSummary(tasks).text)}</p>`+(items.length?items.map(task=>{
     const group=taskGroup(task),source=e(localizedSourceLabel(task.source));
-    return `<button type="button" class="entry-row task-row" data-task="${e(task.id)}">
+    return `<button type="button" class="entry-row task-row" tabindex="-1" data-task="${e(task.id)}">
     <div class="task-row-status ${group==='attention'?'needs-attention':''}"><span class="status-dot ${group==='active'?'is-pending':''}" aria-hidden="true"></span>${e(taskLabel(task))}</div>
     <div class="row-word">${rowWord(task.selected,task)}</div><div class="row-meta"><span class="row-source" style="text-align:left" title="${source}"><bdi>${source}</bdi></span><time>${e(ui.formatDate(task.createdAt,taskDate))}</time></div></button>`;
   }).join('')
@@ -196,12 +210,15 @@ function renderTasks(){
     +`<p class="task-retention">${t('retention')}</p>`;
 }
 function syncRows(){
-  const rows=[...list.querySelectorAll(rowSelector)],current=rows.find(row=>rowId(row)===selected),focusable=current||rows[0];
-  for(const row of rows){
-    row.classList.toggle('is-selected',row===current);
-    if(row===current)row.setAttribute('aria-current','true');else row.removeAttribute('aria-current');
-    row.tabIndex=row===focusable?0:-1;
+  const previous=list.querySelector('.is-selected'),current=selected?list.querySelector(`[data-${view==='tasks'?'task':'entry'}="${CSS.escape(selected)}"]`):null;
+  if(previous!==current){
+    previous?.classList.remove('is-selected');previous?.removeAttribute('aria-current');
+    current?.classList.add('is-selected');current?.setAttribute('aria-current','true');
   }
+  const first=list.querySelector(rowSelector);
+  if(previous&&previous!==current)previous.tabIndex=-1;
+  if(first)first.tabIndex=current&&first!==current?-1:0;
+  if(current)current.tabIndex=0;
   return current;
 }
 function renderList(){
@@ -217,8 +234,10 @@ function renderList(){
   $('[data-entry-filter="missing-ipa"]').hidden=!showIpaFilter;
   if(!showIpaFilter&&entryFilter==='missing-ipa')entryFilter='all';
   search.placeholder=t(view==='tasks'?'taskSearchHint':'searchHint');
+  $('#collection').setAttribute('aria-labelledby','view-'+view);
   for(const button of layout.querySelectorAll('[data-view]')){
-    button.setAttribute('aria-current',button.dataset.view===view?'page':'false');
+    const active=button.dataset.view===view;
+    button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;
   }
   for(const [selector,filter] of [['.entry-filters',entryFilter],['.task-filters',taskFilter]]){
     layout.querySelectorAll(selector+' button').forEach(b=>b.setAttribute('aria-pressed',String((b.dataset.entryFilter||b.dataset.filter)===filter)));
@@ -227,6 +246,7 @@ function renderList(){
   const focused=document.activeElement.closest(rowSelector);
   if(markup!==listMarkup){
     listMarkup=markup;list.innerHTML=markup;
+    $('#result-count').textContent=ui.formatPlural(list.querySelectorAll(rowSelector).length,view==='entries'?'expressions':view==='snippets'?'passages':'tasks');
     if(focused)[...list.querySelectorAll(rowSelector)].find(row=>rowId(row)===rowId(focused))?.focus({preventScroll:true});
   }
   searchClear.hidden=!query;
@@ -291,9 +311,9 @@ function expressionDetail(entry,contexts){
     <button type="button" role="tab" data-tab="history" aria-selected="${tab==='history'}">${t('history')} <span class="tab-count">${contexts.length}</span></button>
     <button type="button" role="tab" data-tab="edit" aria-selected="${tab==='edit'}">${t('edit')}</button>
   </div>
-  <div class="entry-detail" id="entry-panel" role="tabpanel" aria-labelledby="entry-tab-${tab}">${tab==='history'?historyHtml(contexts,{entry,allowDelete:true}):tab==='edit'?edit:componentsHtml(entry)+learningHtml(entry)}</div>
+  <div class="entry-detail" id="entry-panel" role="tabpanel" tabindex="0" aria-labelledby="entry-tab-${tab}">${tab==='history'?historyHtml(contexts,{entry,allowDelete:true}):tab==='edit'?edit:componentsHtml(entry)+learningHtml(entry)}</div>
   <div class="entry-tools">
-    <button type="button" class="text-button" id="regenerate-entry">${icon('refresh')}${t('regenerate')}</button>
+    ${contexts.length?`<button type="button" class="text-button" id="regenerate-entry">${icon('refresh')}${t('regenerate')}</button>`:''}
     <button type="button" class="text-button" id="pause">${icon(entry.paused?'eye':'eye-off')}${t(entry.paused?'resume':'pause')}</button>
     <button type="button" class="text-button danger" id="delete">${icon('trash')}${t('deleteEntry')}</button>
   </div>${detailStatusNode}`;
@@ -415,7 +435,7 @@ function bindEntry(entry,contexts){
     if(view==='entries'&&selected===entry.id)switchView('tasks',receipt.task.id);
     await refresh();
   });
-  panel.querySelector('#regenerate-entry').addEventListener('click',regenerate);
+  panel.querySelector('#regenerate-entry')?.addEventListener('click',regenerate);
   panel.querySelector('[data-backfill]')?.addEventListener('click',regenerate);
   panel.querySelector('[data-enrich]')?.addEventListener('click',event=>runAction(event.currentTarget,async()=>{
     await rpc('CR_ENRICH',{id:entry.id});await refresh();
@@ -492,8 +512,8 @@ list.addEventListener('click',event=>{
   if(row)selectRow(row,{reveal:true});
 });
 function navigateRows(event,from){
-  const rows=[...list.querySelectorAll(rowSelector)],index=rows.indexOf(from);
-  const next=rows[Math.min(rows.length-1,Math.max(0,index+(event.key==='ArrowDown'?1:-1)))];
+  const adjacent=event.key==='ArrowDown'?from?.nextElementSibling:from?.previousElementSibling;
+  const next=from?adjacent?.matches(rowSelector)?adjacent:from:list.querySelector(rowSelector);
   if(!next)return;
   event.preventDefault();selectRow(next);
   next.focus({preventScroll:true});
@@ -512,7 +532,7 @@ searchClear.addEventListener('click',()=>{
   query='';search.value='';$('.library-main').scrollTop=0;renderList();search.focus({preventScroll:true});
 });
 document.addEventListener('keydown',event=>{
-  if(dialog.open||exportDialog.open||event.isComposing||event.keyCode===229)return;
+  if(dialog.open||exportDialog.open||importDialog.open||event.isComposing||event.keyCode===229)return;
   if(event.key==='/'&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.target.closest('input,textarea,select,[contenteditable]')){
     event.preventDefault();
     if(narrow.matches&&detailOpen){detailOpen=false;layout.classList.remove('has-detail');}
@@ -529,7 +549,10 @@ document.addEventListener('keydown',event=>{
     }else if(detailOpen&&narrow.matches){event.preventDefault();closeDetail();}
   }
 });
-for(const b of layout.querySelectorAll('[data-view]'))b.addEventListener('click',()=>switchView(b.dataset.view));
+const viewTabs=$('.library-nav'),horizontalTabs=matchMedia('(max-width: 640px)');
+const orientViews=()=>viewTabs.setAttribute('aria-orientation',horizontalTabs.matches?'horizontal':'vertical');
+orientViews();horizontalTabs.addEventListener('change',orientViews);
+wireTabs(viewTabs,next=>switchView(next));
 for(const b of layout.querySelectorAll('[data-filter],[data-entry-filter]'))b.addEventListener('click',()=>{
   if(view==='entries')entryFilter=b.dataset.entryFilter;else taskFilter=b.dataset.filter;
   $('.library-main').scrollTop=0;renderList();
@@ -593,12 +616,73 @@ exportDialog.querySelector('form').onsubmit=async event=>{
     setTimeout(()=>URL.revokeObjectURL(url),1000);exportDialog.close();
   }catch(error){$('#export-preview').textContent=error.message;}
 };
-$('#import').addEventListener('click',()=>$('#import-file').click());
+const importDialog=$('#import-dialog'),seedLanguage=$('#seed-language'),seedStage=$('#seed-stage');
+const seedText=$('#seed-text'),seedFile=$('#seed-file'),seedSubmit=$('#seed-import'),seedStatus=$('#seed-status');
+for(const code of TARGET_LANGUAGES)seedLanguage.add(new Option('',code));
+for(const stage of ENTRY_STAGES)seedStage.add(new Option('',stage));
+let seedMessage='',seedCounts;
+function renderSeedStatus(message=seedMessage,counts=seedCounts){
+  seedMessage=message;seedCounts=counts;
+  seedStatus.classList.toggle('error',!!message&&!['seedSelected','importing','seedsImported'].includes(message));
+  seedStatus.textContent=message?localizeError(t(message,counts)):'';
+}
+function importTab(name){
+  for(const button of importDialog.querySelectorAll('[role=tab]')){
+    const active=button.dataset.tab===name;
+    button.tabIndex=active?0:-1;button.setAttribute('aria-selected',String(active));
+    document.getElementById(button.getAttribute('aria-controls')).hidden=!active;
+  }
+}
+wireTabs(importDialog,importTab);
+$('#import').onclick=()=>{
+  if(seedSubmit.getAttribute('aria-disabled')==='true'){importDialog.showModal();return;}
+  importTab('words');renderSeedStatus('');
+  seedLanguage.value=reading.targetLanguage==='auto'?language.value||'en':reading.targetLanguage;
+  seedStage.value='active';seedText.value='';seedFile.value='';
+  importDialog.showModal();
+};
+for(const button of importDialog.querySelectorAll('[data-close-import]'))button.onclick=()=>importDialog.close();
+$('#choose-backup').onclick=()=>$('#import-file').click();
+$('#choose-seeds').onclick=()=>seedFile.click();
+seedText.oninput=()=>{seedFile.value='';renderSeedStatus('');};
+seedFile.onchange=()=>{
+  const file=seedFile.files[0];if(!file)return;
+  if(file.size>MAX_IMPORT_BYTES){seedFile.value='';renderSeedStatus(WORD_LIST_TOO_LARGE);return;}
+  seedText.value='';
+  renderSeedStatus('seedSelected',{name:file.name});
+};
+$('#seed-form').onsubmit=async event=>{
+  event.preventDefault();
+  if(seedSubmit.getAttribute('aria-disabled')==='true')return;
+  const file=seedFile.files[0];
+  let text=seedText.value;
+  if(exceedsImportBytes(text)){renderSeedStatus(WORD_LIST_TOO_LARGE);return;}
+  if(!file&&!text.trim()){renderSeedStatus('请先选择文件或粘贴词单。');seedText.focus();return;}
+  const busy=value=>{
+    seedSubmit.setAttribute('aria-disabled',String(value));
+    seedText.readOnly=value;
+    for(const el of [seedLanguage,seedStage,$('#choose-seeds'),$('#backup-tab')])el.disabled=value;
+  };
+  busy(true);renderSeedStatus('importing');
+  try{
+    if(file){
+      try{text=await file.text();}
+      catch{seedFile.value='';renderSeedStatus('seedReadFailed');return;}
+    }
+    const result=await rpc('CR_IMPORT_SEEDS',{text,targetLanguage:seedLanguage.value,stage:seedStage.value});
+    renderSeedStatus('seedsImported',result);
+    seedText.value='';seedFile.value='';
+  }catch(error){renderSeedStatus(error.message);return;}
+  finally{busy(false);if(!importDialog.open)announce(seedStatus.textContent);}
+  if(refreshTimer){clearTimeout(refreshTimer);refreshTimer=null;}
+  await refresh().catch(error=>announce(error.message));
+};
 $('#import-file').addEventListener('change',async event=>{
   const file=event.target.files[0];
   if(!file)return;
+  importDialog.close();
   try{
-    if(file.size>25*1024*1024)return await confirm('importFailed','tooLarge','gotIt');
+    if(file.size>MAX_IMPORT_BYTES)return await confirm('importFailed','tooLarge','gotIt');
     const data=JSON.parse(await file.text());
     if(!Array.isArray(data?.entries)||!Array.isArray(data.contexts))return await confirm('importFailed','invalid','gotIt');
     if(await confirm('importBackup',()=>t('importCopy',{expressions:ui.formatPlural(data.entries.length,'expressions'),contexts:ui.formatPlural(data.contexts.length,'contexts')}),'import')){

@@ -1,7 +1,7 @@
 import {chromium} from 'playwright';
 import {inspectOAuthVault} from './oauth-fixture.mjs';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
-import {readFile,writeFile,mkdir,cp} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,cp,truncate} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
@@ -87,7 +87,7 @@ async function assertFit(target,label){
  const metrics=await target.evaluate(()=>{
   const visible=element=>element.getClientRects().length&&getComputedStyle(element).visibility==='visible'&&!element.closest('.sr-only');
   return {width:innerWidth,scroll:document.documentElement.scrollWidth,sizes:[...new Set([document.body,...document.querySelectorAll('body *')].filter(visible).map(e=>getComputedStyle(e).fontSize))],
-   paneOverflow:[...document.querySelectorAll('.card-content,.layer-switcher,.boundary-status,.library-main,#list,.library-detail,.settings-main,.popup-content')].filter(e=>visible(e)&&e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.id)};
+   paneOverflow:[...document.querySelectorAll('.card-content,.layer-switcher,.boundary-status,.library-main,#list,.library-detail,.settings-main,.popup-content,dialog[open]')].filter(e=>visible(e)&&e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.id)};
  });
  assert.ok(metrics.scroll<=metrics.width+1,label+' overflows '+JSON.stringify(metrics));
  assert.deepEqual(metrics.paneOverflow,[],label+' has horizontal overflow in a pane');
@@ -239,7 +239,14 @@ try{
  assert.equal(backup.entries.length,5);assert.equal(JSON.stringify(backup).includes('AUDIT_ONLY_KEY'),false);
  await library.locator('#search').fill('');
  pass('filtered study exports produce one cloze per occurrence and quoted Markdown; full backup ignores the filter');
- await library.locator('#import-file').setInputFiles(path);await library.locator('#confirm-dialog[open]').waitFor();await screen(library,'library-import-dialog.png');await library.locator('#confirm-action').click();await until(async()=>(await rpc(options,'CR_SNAPSHOT')).entries.length===5);pass('library search, history, revision and round-trip backup use real UI without duplicate data or credential export');
+ const chooseBackup=async file=>{
+  await library.locator('#import').click();
+  await library.locator('#words-tab').press('ArrowRight');
+  await library.locator('#backup-tab[aria-selected=true]:focus').waitFor();
+  const [chooser]=await Promise.all([library.waitForEvent('filechooser'),library.locator('#choose-backup').click()]);
+  await chooser.setFiles(file);
+ };
+ await chooseBackup(path);await library.locator('#confirm-dialog[open][aria-modal=true]').waitFor();await screen(library,'library-import-dialog.png');await library.locator('#confirm-action').click();await until(async()=>(await rpc(options,'CR_SNAPSHOT')).entries.length===5);pass('library search, history, revision and round-trip backup use real UI without duplicate data or credential export');
  await entryRow.click();await library.locator('#pause').click();await library.getByRole('button',{name:'恢复标记',exact:true}).waitFor();
  await library.getByRole('button',{name:'已暂停',exact:true}).click();assert.equal(await rows.count(),1);await rows.locator('.paused-badge').waitFor();
  await library.keyboard.press('Escape');await library.locator('#pause').click();await library.getByRole('button',{name:'暂停标记',exact:true}).waitFor();
@@ -539,6 +546,14 @@ try{
    [node.matches('button:not([data-entry],[data-task],[data-jump]),summary:not(.sense-branch summary),nav a')?node.innerText:'',node.title,node.getAttribute('aria-label'),node.getAttribute('placeholder')].join(' ')
   ).filter(text=>/\p{Script=Han}/u.test(text)));
   assert.deepEqual(controls,[],title+' has Chinese interface text');
+  if(surface!==setup){
+   assert.ok(await surface.locator('[aria-live=polite]').count(),title+' has a live status');
+   assert.deepEqual(await surface.evaluate(()=>[...document.querySelectorAll('.icon-button,[aria-controls],[role=tab]')].filter(el=>
+    el.classList.contains('icon-button')&&!el.getAttribute('aria-label')?.trim()||
+    el.hasAttribute('aria-controls')&&!document.getElementById(el.getAttribute('aria-controls'))||
+    el.getAttribute('role')==='tab'&&(!el.closest('[role=tablist]')||document.getElementById(el.getAttribute('aria-controls'))?.getAttribute('role')!=='tabpanel')
+   ).map(el=>el.id||el.className)),[],title+' has an unnamed icon or broken control relationship');
+  }
  }
  await settleCard(card);await assertFit(card,'English selection');await screen(page,'reading-selection-en.png',{card:true});
  await closeCard();
@@ -557,7 +572,7 @@ try{
  pass('polyglot reading persists in English settings and the library sorts by concrete languages only');
  const invalidBackup={version:2,entries:[{id:'bad',canonical:'bad',targetLanguage:'en',components:[{word:'x'}]}],contexts:[],snippets:[]};
  const beforeImport=(await rpc(options,'CR_SNAPSHOT')).entries.map(entry=>entry.id);
- await library.locator('#import-file').setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(invalidBackup))});
+ await chooseBackup({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(invalidBackup))});
  await library.getByRole('dialog',{name:'Import backup'}).getByRole('button',{name:'Import',exact:true}).click();
  const importFailure=library.getByRole('dialog',{name:'Import failed'});
  await importFailure.waitFor();
@@ -566,6 +581,63 @@ try{
  await importFailure.getByRole('button',{name:'Got it'}).click();
  assert.deepEqual((await rpc(options,'CR_SNAPSHOT')).entries.map(entry=>entry.id),beforeImport);
  pass('invalid word breakdowns in local backups show an English import error and leave the library intact');
+ const importButton=library.locator('#import'),dialog=library.getByRole('dialog',{name:'Import into library'});
+ const wordsTab=dialog.locator('#words-tab[aria-selected=true]:focus'),backupTab=dialog.locator('#backup-tab[aria-selected=true]:focus');
+ const seedInput=dialog.locator('#seed-text'),seedResult=dialog.locator('#seed-status[role=status][aria-live=polite]');
+ await importButton.press('Enter');
+ await wordsTab.waitFor();
+ assert.equal(await dialog.getAttribute('aria-modal'),'true');
+ assert.deepEqual(await dialog.locator('select').evaluateAll(nodes=>nodes.map(el=>el.value)),['en','active']);
+ await library.keyboard.press('Shift+Tab');
+ await dialog.locator('#seed-import:focus-visible').waitFor();
+ assert.deepEqual(await dialog.locator('#seed-import').evaluate(el=>[getComputedStyle(el).outlineWidth,getComputedStyle(el).outlineStyle]),['2px','solid']);
+ await library.keyboard.press('Tab');
+ await wordsTab.waitFor();
+ await wordsTab.press('End');
+ await backupTab.waitFor();
+ await dialog.locator('#backup-panel').waitFor({state:'visible'});
+ await backupTab.press('Home');
+ await wordsTab.waitFor();
+ await seedInput.waitFor({state:'visible'});
+ await screen(library,'library-seeds-en.png');
+ await seedInput.fill('tacitly\n'.repeat(120));
+ await dialog.locator('#seed-import').click();await seedResult.filter({hasText:'Added: 0. Merged: 120. Missing meanings filled: 0.'}).waitFor();
+ assert.deepEqual((await rpc(options,'CR_SNAPSHOT')).entries.map(entry=>entry.id),beforeImport);
+ await seedInput.fill('hypotheses\n- tacitly: should not replace an edit');
+ await dialog.locator('#seed-import').click();await seedResult.filter({hasText:'Added: 1. Merged: 1. Missing meanings filled: 0.'}).waitFor();
+ const notes=join(out,'notes.tsv');
+ const chooseNotes=async()=>{
+  const [files]=await Promise.all([library.waitForEvent('filechooser'),dialog.locator('#choose-seeds').click()]);
+  await files.setFiles(notes);
+ };
+ await writeFile(notes,'');await truncate(notes,25*1024*1024+1);await chooseNotes();
+ await seedResult.filter({hasText:'25 MB or less'}).waitFor();
+ assert.equal(await dialog.locator('#seed-file').inputValue(),'');
+ const repeated='hypotheses\thipótesis\tThe hypotheses must be tested against observations before the result can be interpreted as evidence for the proposed explanation.\n';
+ await writeFile(notes,'#separator:tab\n'+repeated.repeat(15000)+'signal\tseñal\tA clear signal.');
+ await chooseNotes();await seedResult.filter({hasText:'Selected notes.tsv'}).waitFor();
+ assert.equal(await seedInput.inputValue(),'','file content stays out of the editable DOM');
+ await screen(library,'library-seeds-file-en.png');
+ await seedInput.fill('tacitly');
+ assert.equal(await dialog.locator('#seed-file').inputValue(),'','typing replaces the selected file');
+ await chooseNotes();await seedResult.filter({hasText:'Selected notes.tsv'}).waitFor();
+ await dialog.locator('#seed-stage').selectOption('dimmed');
+ await dialog.locator('#seed-import').click();await seedResult.filter({hasText:'Added: 1. Merged: 15000. Missing meanings filled: 1.'}).waitFor();
+ const seeded=await rpc(options,'CR_SNAPSHOT'),seed=seeded.entries.find(item=>item.canonical==='hypotheses');
+ assert.deepEqual([seed.stage,seed.contextCount,seed.baseMeanings],['active',0,['hipótesis']]);
+ assert.equal(seeded.entries.find(item=>item.canonical==='signal').stage,'dimmed');
+ await library.setViewportSize({width:320,height:760});await assertFit(library,'320px import');
+ assert.ok(await dialog.evaluate(el=>el.scrollHeight<=el.clientHeight+1),'the result and actions fit together at 320 × 760');
+ await screen(library,'library-seeds-en-320.png');
+ await library.keyboard.press('Escape');await library.locator('#import:focus').waitFor();
+ await page.bringToFront();
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(range=>range.toString()==='hypotheses'));
+ card=await hover('hypotheses');
+ await card.locator('.seed-hint').filter({hasText:'Explain here'}).waitFor();
+ await card.getByRole('button',{name:'Explain here',exact:true}).waitFor();await settleCard(card);
+ await screen(page,'reading-seed-en.png',{card:true});await closeCard();
+ assert.equal(modelCalls,savedBefore);
+ pass('keyboard-trapped import, duplicate paste, oversized file retry, large Anki file and seed hover work without inference');
  for(const width of widths){
   await options.setViewportSize({width,height:900});await assertFit(options,'English settings '+width);
   await library.setViewportSize({width,height:900});await assertFit(library,'English library '+width);
@@ -590,6 +662,30 @@ try{
  assert.equal(await options.locator('[name=nativeLanguage]').inputValue(),'zh-CN');
  assert.equal(modelCalls,savedBefore);
  pass('automatic and pinned UI languages update open settings, cards, toolbar, library and standalone pages without losing drafts, changing text direction or calling a model');
+ await library.setViewportSize({width:1280,height:900});
+ await library.locator('#view-entries').press('ArrowDown');
+ await library.locator('#view-snippets[aria-selected=true]:focus').waitFor();
+ assert.equal(await library.locator('#collection').getAttribute('aria-labelledby'),'view-snippets');
+ await library.locator('#view-snippets').press('Home');
+ await library.locator('#view-entries[aria-selected=true]:focus').waitFor();
+ await targetOptions.selectOption('ja');
+ await until(async()=>(await rpc(options,'CR_READING_LOCALE')).targetLanguage==='ja','Japanese reading mode');
+ await importButton.press('Enter');await library.getByRole('dialog',{name:'导入知识库'}).waitFor();
+ assert.equal(await library.locator('#seed-language').inputValue(),'ja');
+ await library.locator('#seed-text').fill('- 図書館: 图书馆');
+ await library.locator('#seed-import').click();await library.locator('#seed-status').filter({hasText:'新增 1 条，合并 0 条'}).waitFor();
+ await screen(library,'library-seeds-zh.png');await library.keyboard.press('Escape');
+ await targetOptions.selectOption('en');await page.bringToFront();
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(range=>range.toString()==='hypotheses'));
+ card=await hover('hypotheses');await card.locator('.seed-hint').filter({hasText:'首个真实语境'}).waitFor();await settleCard(card);
+ assert.equal(modelCalls,savedBefore);
+ await card.getByRole('button',{name:'解释此处',exact:true}).click();
+ await until(async()=>(await rpc(options,'CR_SNAPSHOT')).contexts.some(c=>c.entryId===seed.id&&c.source.url.startsWith(site)),'first real seed context');
+ card=await hover('hypotheses');await card.locator('#reveal').click();
+ await card.locator('.current-context').waitFor();assert.equal(await card.locator('.seed-hint').count(),0);
+ await closeCard();
+ assert.ok(modelCalls>savedBefore);
+ pass('vertical tabs, Chinese import with current concrete language, and explicit first-context capture retain the original seed identity');
  await options.locator('#forget').click();await options.locator('#status').filter({hasText:'已移除 API Key'}).waitFor();assert.equal((await rpc(options,'CR_GET_SETTINGS')).hasApiKey,false);assert.equal(await options.locator('[name=apiKey]').getAttribute('placeholder'),'填写 API Key');pass('removing the API key updates stored state and the visible field immediately');assert.equal(await worker.evaluate(()=>globalThis.__auditUnexpected),0);assert.equal(report.errors.length,0);report.modelFixtureCalls=modelCalls;report.passed=true;pass('keyboard focus, reduced motion, four-size typography and absence of real service calls are verified');
 }catch(error){report.passed=false;report.failure=error.stack;report.tasks=await rpc(options,'CR_TASK_LIST').catch(()=>[]);console.error(error.stack);for(const [name,p] of [['options',options],['library',library],['article',page]])if(p)await p.screenshot({path:join(out,'failure-'+name+'.png'),fullPage:true}).catch(()=>{});process.exitCode=1;}
 finally{await writeFile(join(out,'report.json'),JSON.stringify(report,null,2));console.log('REPORT '+out);await context.close();await new Promise(r=>server.close(r));}

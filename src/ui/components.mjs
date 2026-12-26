@@ -9,6 +9,7 @@ import {ui,translator} from './locale.mjs';
 
 const t=translator({
   source:['原文','Source'],document:['Zotero 文献','Zotero item'],
+  wordList:['导入词单','Imported word list'],
   academic:['学术','Academic'],formal:['正式','Formal'],journalistic:['新闻','Journalistic'],conversational:['口语','Conversational'],
   technical:['专业','Technical'],literary:['文学','Literary'],idiomatic:['惯用','Idiomatic'],slang:['俚语','Slang'],
   highlighting:['原文标记','Highlights'],setStage:['设为{stage}','Mark as {stage}'],
@@ -84,7 +85,7 @@ export function historyHtml(contexts=[],{entry,allowDelete=false}={}){
   const record=c=>{
     const date=new Date(c.createdAt),uncertainty=contextUncertainty(c,entry),native=nativeAttrs(c,entry);
     return `<section class="history-record">
-      <div class="source-line"><span class="source-domain">${sourceLink(c.source)}</span>${Number.isFinite(date.getTime())?`<time datetime="${e(date.toISOString())}">${e(ui.formatDate(date,historyDate))}</time>`:''}</div>
+      <div class="source-line"><span class="source-domain">${c.provider?.service==='word-list'?t('wordList'):sourceLink(c.source)}</span>${Number.isFinite(date.getTime())?`<time datetime="${e(date.toISOString())}">${e(ui.formatDate(date,historyDate))}</time>`:''}</div>
       <p class="context-meaning" ${native}>${e(c.meaning)}</p>${contextCues(c,entry)}${quote(c.sentence,c.selected||c.surface,c)}
       ${c.explanation?`<p class="explanation" ${native}>${e(c.explanation)}</p>`:''}
       ${uncertainty?`<p class="uncertainty" role="note" ${native}>${e(uncertainty)}</p>`:''}

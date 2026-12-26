@@ -31,9 +31,14 @@ function* units(text) {
 
 // Map normalized UTF-16 offsets back to original text. This also handles a
 // combining mark in a different DOM text node from the letter it belongs to.
-export function normalizeMap(source,{lexical=false,fold=false}={}) {
+export function normalizeMap(source,options) {
+  return finish(mapUnits(source,options));
+}
+function* mapUnits(source,{lexical=false,fold=false}={}) {
   const chars=[],starts=[],ends=[];
+  let count=0;
   for (const [unit,start,end] of units(source)) {
+    if(++count%2048===0)yield;
     if(lexical&&INVISIBLE.test(unit))continue;
     const space=/^\s+$/u.test(unit);
     if(space&&!chars.length)continue;
@@ -182,15 +187,19 @@ export function expandSelection(request,surface,targetLanguage=request.targetLan
 const objects=new Set('it them him her me us you this that these those something anything one myself himself herself themselves'.split(' '));
 export const objectSlot=word=>objects.has(word);
 
-// A verb node may have a second route to its exact tail. Only walk that
-// route after complete object tokens; never enumerate all slot combinations.
-export function makeMatcher(entries,nativeLanguage) {
+// Printable ASCII with single spaces has identity offsets and needs neither
+// Unicode normalization nor an offset array. Keep the full map for everything else.
+const plainAscii=/^[!-~]+(?: [!-~]+)*$/u;
+const indexKey=value=>typeof value==='string'&&plainAscii.test(value)?value.toLowerCase():formKey(value);
+function* compileTrie(entries){
   const root=new Map();
-  for(const entry of entries){
-    const stage=entryStage(entry),lang=entryTargetLang(entry);
+  for(let at=0;at<entries.length;at++){
+    if(at&&at%128===0)yield;
+    const entry=entries[at],stage=entryStage(entry),lang=entryTargetLang(entry);
     if(stage==='paused'||stage==='internalized')continue;
-    const suffix=lang==='en'&&entry.separable?formKey(entry.canonical).slice(entry.canonical.indexOf(' ')):'';
-    for(const alias of new Set((entry.forms??[entry.canonical,...(entry.aliases||[])]).map(formKey))){
+    const suffix=lang==='en'&&entry.separable?indexKey(entry.canonical).slice(entry.canonical.indexOf(' ')):'';
+    for(const form of entry.forms??[entry.canonical,...(entry.aliases||[])]){
+      const alias=indexKey(form);
       if(!alias||alias.length>240)continue;
       if(!matchesTargetScript(alias,lang)&&(entry.targetLanguage||scriptGroup(charAt(alias,0))))continue;
       const split=alias.indexOf(' ');
@@ -201,33 +210,52 @@ export function makeMatcher(entries,nativeLanguage) {
       for(let i=0;i<alias.length;i++){
         const char=alias[i];
         if(suffix&&i===split&&alias.slice(i)===suffix)node.separable=true;
-        if(!node.has(char))node.set(char,new Map());
-        node=node.get(char);
+        let child=node.get(char);
+        if(!child)node.set(char,child=new Map());
+        node=child;
       }
-      if(!node.has(null))node.set(null,[]);
-      const terminal=node.get(null);
+      const terminal=node.terminal??=[];
       if(terminal.length&&terminal[0].lang!==lang)terminal.multilingual=true;
-      if(!terminal.some(other=>other.entry.id===entry.id))terminal.push({entry,lang});
+      if(!terminal.some(other=>entries[other.at].id===entry.id))terminal.push({at,lang});
     }
   }
-  if(!root.size)return ()=>[];
-  return (text,languageAt,selectedLanguage)=>{
-    const {text:tokens,starts,ends}=normalizeMap(text,{lexical:true,fold:true}),matches=[],words={};
+  return root;
+}
+function finish(steps){
+  let step;
+  do{step=steps.next();}while(!step.done);
+  return step.value;
+}
+export function makeMatcher(entries,nativeLanguage){
+  return bindTrie(finish(compileTrie(entries)),entries,nativeLanguage).matcher;
+}
+
+// Terminals store positions, not mutable entry objects. Fresh definitions,
+// pronunciations and stages can thus use the same routes without stale metadata.
+function bindTrie(root,entries,nativeLanguage){
+  function* scan(text,languageAt,selectedLanguage){
+    if(!root.size)return [];
+    // Pause *within* long paragraphs, retaining offsets, language hints and
+    // phrase boundaries rather than cutting the source into independent strings.
+    const map=/[^\x20-\x7e]|  /u.test(text)?yield* mapUnits(text,{lexical:true,fold:true}):null;
+    const tokens=map?map.text:text.toLowerCase(),matches=[],words={};
+    const startAt=i=>map?map.starts[i]:i,endAt=i=>map?map.ends[i]:i+1;
     let sentences;
     const languageFor=(terminal,i,j)=>{
       // Explicit selections already used the surrounding sentence, which is
       // unavailable when the trie is called with just the selected word.
       if(selectedLanguage)return selectedLanguage;
-      const languageHint=languageAt?.(starts[i]);
+      const languageHint=languageAt?.(startAt(i));
       if(!terminal.multilingual&&(!languageHint||languageHint===terminal[0].lang))return '';
       const selected=tokens.slice(i,j+1);
       if(!terminal.multilingual&&!matchesTargetScript(selected,languageHint))return '';
       sentences??=getSegmenter('en','sentence').segment(text);
-      const sentence=sentences.containing(starts[i]).segment;
+      const sentence=sentences.containing(startAt(i)).segment;
       return selectionLanguage({selected,sentence,languageHint},nativeLanguage);
     };
     for(let i=0;i<tokens.length;i++){
-      if(starts[i]===starts[i-1])continue;
+      if(i&&i%2048===0)yield;
+      if(map&&map.starts[i]===map.starts[i-1])continue;
       let node=root;
       for(let j=i;j<tokens.length;j++){
         node=node.get(tokens[j]);
@@ -240,34 +268,44 @@ export function makeMatcher(entries,nativeLanguage) {
             let tail=node;
             for(let k=space;k<tokens.length;k++){
               tail=tail.get(tokens[k]);if(!tail)break;
-              const candidates=tail.get(null);
-              if(!candidates||ends[k]===ends[k+1])continue;
+              const candidates=tail.terminal;
+              if(!candidates||map&&map.ends[k]===map.ends[k+1])continue;
               const hint=languageFor(candidates,i,k);
               if(hint&&hint!=='en')continue;
-              for(const {entry,lang} of candidates){
+              for(const {at,lang} of candidates){
+                const entry=entries[at];
                 if(!entry.separable||lang!=='en'||!wholeAt(tokens,i,k+1,lang,words))continue;
-                matches.push({start:starts[i],end:ends[k],entry,parts:[
-                  {start:starts[i],end:ends[j]},{start:starts[space+1],end:ends[k]},
+                matches.push({start:startAt(i),end:endAt(k),entry,parts:[
+                  {start:startAt(i),end:endAt(j)},{start:startAt(space+1),end:endAt(k)},
                 ]});
               }
             }
             slot=space+1;
           }
         }
-        const terminal=node.get(null);
-        if(!terminal||ends[j]===ends[j+1])continue;
+        const terminal=node.terminal;
+        if(!terminal||map&&map.ends[j]===map.ends[j+1])continue;
         const hint=languageFor(terminal,i,j);
-        for(const {entry,lang} of terminal)if((!hint||lang===hint)&&wholeAt(tokens,i,j+1,lang,words))matches.push({start:starts[i],end:ends[j],entry});
+        for(const {at,lang} of terminal)if((!hint||lang===hint)&&wholeAt(tokens,i,j+1,lang,words))matches.push({start:startAt(i),end:endAt(j),entry:entries[at]});
       }
     }
     return matches.sort((a,b)=>a.start-b.start||b.end-a.end);
-  };
+  }
+  return {scan,matcher:(text,languageAt,selectedLanguage)=>finish(scan(text,languageAt,selectedLanguage))};
 }
 
-// Explicit selections may reopen an internalized entry without restoring its
-// marks. Build that second trie only if the visible index has no full hit.
 export function readingIndex(entries,targetLanguage,nativeLanguage){
-  const matcher=makeMatcher(entries,nativeLanguage);
+  return finish(buildReadingIndex(entries,targetLanguage,nativeLanguage));
+}
+function sameRoutes(a,b){
+  return a.id===b.id&&a.canonical===b.canonical&&a.targetLanguage===b.targetLanguage&&a.separable===b.separable&&
+    entryStage(a)===entryStage(b)&&a.forms&&b.forms&&a.forms.length===b.forms.length&&a.forms.every((form,i)=>form===b.forms[i]);
+}
+export function* buildReadingIndex(entries,targetLanguage,nativeLanguage,previous){
+  const reuse=previous?.entries.length===entries.length&&entries.every((entry,i)=>sameRoutes(entry,previous.entries[i]));
+  const trie=reuse?previous.trie:yield* compileTrie(entries);
+  const {scan,matcher}=bindTrie(trie,entries,nativeLanguage);
+  // Explicit selections alone may reopen a retired expression.
   let retired;
   function select(original){
     const request=completeTermSelection(original,targetLanguage);
@@ -281,5 +319,5 @@ export function readingIndex(entries,targetLanguage,nativeLanguage){
     }
     return matches.length===1?{...request,entryId:matches[0].entry.id}:request;
   }
-  return {matcher,select};
+  return {matcher,scan,select,entries,trie};
 }

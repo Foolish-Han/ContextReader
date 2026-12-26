@@ -116,6 +116,7 @@ export function paintForms(raw,entry,contexts) {
   const lang=entryTargetLang(entry);
   if(lang==='en'&&raw.kind==='phrase'&&expressionKind(raw)==='word'&&entry.canonical===raw.canonical&&
      !contexts.some(c=>sameLexicalForm(raw.canonical,c.selected)))return [];
+  if(!contexts.length&&!entry.aliases?.length)return [entry.canonical];
   const known=new Map();
   function remember(form){
     const key=formKey(form);

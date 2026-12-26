@@ -6,13 +6,13 @@
   <link rel="stylesheet" href="ui.css">
   <script type="module" src="oauth-result.js"></script>
 </head><body class="settings-surface result-page">
-  <main class="receipt">
-    <div id="receipt" role="status" aria-live="polite" aria-atomic="true"><h1 data-text="loading"></h1></div>
+  <main class="receipt" aria-labelledby="receipt-title">
+    <div id="receipt" role="status" aria-live="polite" aria-atomic="true"><h1 id="receipt-title" data-text="loading"></h1></div>
     <div class="action-row">
       <button type="button" class="button primary" id="return-settings" data-text="backSettings"></button>
       <button type="button" class="button secondary" id="close-tab" data-text="closeTab"></button>
     </div>
-    <p id="close-note" class="micro-copy" role="status"></p>
+    <p id="close-note" class="micro-copy" role="status" aria-live="polite"></p>
   </main>
   <footer><span data-text="direct"></span></footer>
 </body></html>

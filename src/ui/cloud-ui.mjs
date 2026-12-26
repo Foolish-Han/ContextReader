@@ -78,7 +78,11 @@ export function mountCloudStatus(root,{compact=false}={}){
     output.textContent=error?localizeError(error):key?t(key):'';
     output.classList.toggle('error',!!error);
   }
-  function tokenLabel(){find('[data-toggle-token]').setAttribute('aria-label',t(find('#local-sync-token').type==='password'?'showToken':'hideToken'));}
+  function tokenLabel(){
+    const button=find('[data-toggle-token]');
+    button.title=t(find('#local-sync-token').type==='password'?'showToken':'hideToken');
+    button.setAttribute('aria-controls','local-sync-token');button.setAttribute('aria-label',button.title);
+  }
   function localize(){
     for(const node of root.querySelectorAll('[data-cloud-text]'))node.textContent=t(node.dataset.cloudText);
     if(!compact){

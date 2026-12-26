@@ -318,6 +318,12 @@ export function createEngine({
     if(type==='CR_SNAPSHOT')return repository.entrySnapshot();
     if(type==='CR_EXPORT')return {format:'context-reader',exportedAt:new Date().toISOString(),...await repository.snapshot()};
     if(type==='CR_IMPORT'){const r=await repository.import(payload);await publish();return r;}
+    if(type==='CR_IMPORT_SEEDS'){
+      const {nativeLanguage}=await settings();
+      const result=await repository.importSeeds({...payload,nativeLanguage});
+      if(result.added||result.filled)await publish();
+      return result;
+    }
     if(type==='CR_SET_READING_PREFERENCES'){
       const value=readingPreferences(payload);
       await readingStore.set(value);await publish();return value;
