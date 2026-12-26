@@ -22,6 +22,7 @@ const t=translator({
   reread:['重新读取','Reload'],across:['跨 {count} 处来源','Seen in {count} sources'],again:['又见面了','Seen before'],lastSeen:['上次在','Last seen in'],previous:['上次用法','Previous use'],
   meaning:['此处含义','In this context'],newSense:['新义项','New sense'],checking:['正在查找本处的已存语境…','Checking saved contexts…'],
   unexplained:['这处用法尚未解释。','No explanation for this use yet.'],
+  seed:['导入词单种子。点击「解释此处」记录首个真实语境。','Imported from a word list. Choose “Explain here” to save your first example in context.'],
   historical:['这处用法尚未解释，已积累 {count} 条历史语境。',{one:'Not explained here yet. {count} other context saved.',other:'Not explained here yet. {count} other contexts saved.'}],
   details:['表达详情','Expression details'],collapse:['收起','Collapse'],original:['本处原句','Original sentence'],regenerate:['重新生成','Regenerate'],
   resume:['恢复标记','Resume highlights'],pause:['暂停标记','Pause highlights'],edit:['在知识库修订','Edit in library'],expand:['用法与历史','Usage & history'],
@@ -301,7 +302,8 @@ function knownCard(entry,current,contexts){
   const previous=echo?.source?contexts.find(c=>c.id===echo.contextId):contexts.find(c=>c.id!==current?.id);
   const clue=current||previous||contexts[0];
   const direct=init.mode==='known'&&init.readingScaffold==='l2-first';
-  const concealed=direct&&!state.revealed&&!state.expanded;
+  const seed=!state.checking&&!state.readError&&!entry.contextCount&&!entry.aliases?.length;
+  const concealed=direct&&!state.revealed&&!state.expanded&&(!seed||entry.baseMeanings?.length);
   const origins=echo?.distinctOrigins||entry.distinctOrigins;
   const native=langAttrs(entryNativeLang(current?.nativeLanguage?current:entry));
   const memory=init.mode==='known'&&(echo?.source||previous)?`<aside class="memory-echo">
@@ -319,17 +321,17 @@ function knownCard(entry,current,contexts){
     ${uncertainty?`<p class="uncertainty" role="note" ${native}>${e(uncertainty)}</p>`:''}</section>`
     :state.checking?`<section class="current-context"><h2>${t('meaning')}</h2><p class="context-status" role="status">${t('checking')}</p></section>`
     :state.readError?readRetry()
-    :`<p class="context-status">${entry.contextCount?t('historical',{count:entry.contextCount}):t('unexplained')}</p>`;
+    :seed?'':`<p class="context-status">${entry.contextCount?t('historical',{count:entry.contextCount}):t('unexplained')}</p>`;
   const backfill=backfillStrip(entry,!!current||contexts.length>0);
   const expandedHtml=state.expanded?`<div class="detail-navigation"><div class="entry-tabs" role="tablist" aria-label="${t('details')}">
     <button type="button" role="tab" data-tab="usage" aria-selected="${state.tab==='usage'}">${t('usage')}</button>
     <button type="button" role="tab" data-tab="history" aria-selected="${state.tab==='history'}">${t('history')} <span class="tab-count">${contexts.length}</span></button>
     </div><button type="button" class="text-button" id="collapse">${t('collapse')}</button></div>
-    <section class="entry-detail" id="entry-panel" role="tabpanel" aria-labelledby="entry-tab-${state.tab}">
+    <section class="entry-detail" id="entry-panel" role="tabpanel" tabindex="0" aria-labelledby="entry-tab-${state.tab}">
       ${state.tab==='history'?historyHtml(contexts,{entry}):componentsHtml(entry)+learningHtml(entry)}
     </section>
     ${current&&state.tab==='usage'?`<details class="original-toggle" data-disclosure="current-source" open><summary>${t('original')}${icon('chevron')}</summary>${quote(current.sentence,current.selected||current.surface,current)}</details>`:''}
-    <div class="entry-tools"><button type="button" class="text-button" id="regenerate">${t('regenerate')}</button><button type="button" class="text-button" id="pause">${t(entry.paused?'resume':'pause')}</button><button type="button" class="text-button" id="library">${t('edit')}</button></div>`:'';
+    <div class="entry-tools">${seed?`<button type="button" class="button primary" id="run">${t('explainHere')}</button>`:`<button type="button" class="text-button" id="regenerate">${t('regenerate')}</button>`}<button type="button" class="text-button" id="pause">${t(entry.paused?'resume':'pause')}</button><button type="button" class="text-button" id="library">${t('edit')}</button></div>`:'';
   const sentenceAction=init.mode==='selection'&&sentenceChoice(init.request)?
     `<button type="button" class="text-button" id="sentence">${icon('corner-down-right')}${t('sentence')}</button>`:'';
   const actions=`<div class="action-row reading-actions">${!current?`<button type="button" class="button primary" id="run">${t('explainHere')}</button>`:''}<button type="button" class="button secondary" id="expand">${t('expand')}<span class="expand-glyph" aria-hidden="true">${icon('expand')}</span></button>${current?`<button type="button" class="text-button regenerate-link" id="regenerate">${icon('refresh')}${t('regenerate')}</button>`:''}${sentenceAction}</div>`;
@@ -340,6 +342,7 @@ function knownCard(entry,current,contexts){
   const originalForm=formKey(surface)!==formKey(entry.canonical)?`<p class="context-status">${t('form')}<bdi ${langAttrs(lang)}>${e(surface)}</bdi></p>`:'';
   const retired=init.mode==='selection'&&entryStage(entry)==='internalized'?`<p class="context-status">${t('retired')}</p>`:'';
   return header()+`<div class="card-content">${termHeading(entry)}${originalForm}${retired}${memory}${hints}${meanings}
+    ${seed?`<p class="context-status seed-hint" role="status" aria-live="polite">${t('seed')}</p>`:''}
     ${state.checking||!state.data?.entry?'':(state.expanded?backfill+expandedHtml:actions+backfill)+stageControl(entry)}
     ${actionError()}
   </div>${state.undo&&entryStage(entry)==='internalized'?`<div class="stage-undo" role="status">${t('hidden')}<button id="undo-stage" class="text-button">${t('undo')}</button></div>`:''}`;
@@ -406,6 +409,8 @@ function render({preserveScroll=false,focusId}={}){
 
   desiredWidth=state.expanded?478:(isSelection&&(init.request?.selected?.length||0)<=44?368:430);
   root.className='reading-card'+(state.expanded?' is-expanded':'')+(isSelection?' is-selection':'');
+  root.setAttribute('aria-label',isSelection?selectionLabel(init.request):t('annotation'));
+  root.setAttribute('aria-busy',String(state.loading||state.checking));
   if(html===lastMarkup){reportSize();return;}
   const focus=focusId||(preserveScroll?document.activeElement?.id:'');
   const scroll=preserveScroll?root.querySelector('.card-content')?.scrollTop||0:0;

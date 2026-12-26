@@ -2,6 +2,7 @@ import {emptyLibrary,keyOf,norm,safeUrl,surroundings,expressionKind,canonicalize
   ENTRY_STAGES,entryStage,metadata,GLOSS_FIELDS,SENSE_FIELDS,singleReading,senseId} from './core.mjs';
 import {entryIdentityKey,entryTargetLang,entryNativeLang,languagePair,normalizeTargetLanguage} from './languages.mjs';
 import {formKey} from './text.mjs';
+import {parseWordList} from './word-list.mjs';
 import {collapsedPhrase,lexicalEntry,paintForms,phraseIndex,restoredTermOccurrence} from './lexical-identity.mjs';
 import {captureCloud,cloudEnvelope,mergeCloud,cloudContextKey,cloudSnippetKey,recordSnippetDeletion,
   backupSnapshot,knowledgeVersion,knowledgeExtras,learningFields,candidateFields,checkedComponents} from './cloud.mjs';
@@ -144,6 +145,13 @@ function backfillExpression(entry,expression,replace=false) {
   if(expression.partOfSpeech&&(!entry.partOfSpeech||replace))entry.partOfSpeech=expression.partOfSpeech;
   if(components.length&&(!entry.components?.length||replace))entry.components=components;
 }
+function newEntry(expression,aliases,pair,stage,now,learningStatus){
+  return {id:crypto.randomUUID(),canonical:norm(expression.canonical),aliases,kind:expressionKind(expression),...pair,
+    ...(pair.targetLanguage==='en'?{ipa:normalizeIpa(expression.ipa),ipaUK:'',ipaUS:''}:{reading:'',readingKind:'',romanization:''}),
+    partOfSpeech:'',components:[],baseMeanings:expression.baseMeanings,note:expression.note,stage,paused:stage==='paused',edited:false,
+    createdAt:now,updatedAt:now,contextCount:0,learning:{status:learningStatus}};
+}
+
 export function createRepository(adapter) {
   let cache, loading, indexState, queue = Promise.resolve(),changedListener=()=>{};
   const peek = async () => { if (!cache) {loading ||= Promise.resolve().then(()=>adapter.read()).then(value=>{cache=value||emptyLibrary();}).finally(()=>{loading=null;});await loading;}return cache; };
@@ -214,11 +222,14 @@ export function createRepository(adapter) {
     let entry=resolveEntry(data,canonical,entryId,pair.targetLanguage);
     const created=!entry;
     if(created){
-      entry={id:crypto.randomUUID(),canonical,aliases:[...new Set([canonical,surface])],kind:expressionKind(expression),...pair,
-        ...(pair.targetLanguage==='en'?{ipa:normalizeIpa(expression.ipa),ipaUK:'',ipaUS:''}:{reading:'',readingKind:'',romanization:''}),
-        partOfSpeech:'',components:[],baseMeanings:expression.baseMeanings,note:expression.note,stage:'active',paused:false,edited:false,
-        createdAt:now,updatedAt:now,contextCount:0,learning:{status:'pending'}};
+      entry=newEntry(expression,[...new Set([canonical,surface])],pair,'active',now,'pending');
       data.entries.push(entry);
+    }else if(!entry.contextCount&&!entry.aliases.length){
+      // The first real encounter supplies the previously unobserved form.
+      entry.aliases.push(entry.canonical);
+      if(!entry.edited&&!entry.baseMeanings.length&&expression.baseMeanings?.length){
+        entry.baseMeanings=expression.baseMeanings;entry.nativeLanguage=pair.nativeLanguage;
+      }
     }
     backfillExpression(entry,expression,replace);
     if(replace&&!created){
@@ -374,6 +385,33 @@ export function createRepository(adapter) {
       recordSnippetDeletion(d,await cloudSnippetKey(snippet),id);
       d.snippets=d.snippets.filter(s=>s.id!==id);return true;
     }),
+    async importSeeds(input){
+      const {rows,count,stage}=parseWordList(input),pair=languagePair(input);
+      return mutate(async d=>{
+        const byCanonical=new Map(d.entries.map(e=>[identity(e),e])),now=new Date().toISOString();
+        let added=0,filled=0;
+        for(const [key,{canonical,meaning,sentence}] of rows){
+          const existing=byCanonical.get(key);
+          if(existing){
+            if(meaning&&!existing.edited&&!existing.baseMeanings.length){
+              existing.baseMeanings=[meaning];existing.updatedAt=now;filled++;
+            }
+            continue;
+          }
+          // A bare headword is already paintable. No invented alias, URL,
+          // background task or placeholder context for a word never seen.
+          const entry=newEntry({canonical,baseMeanings:meaning?[meaning]:[],note:''},sentence?[canonical]:[],pair,stage,now,'empty');
+          d.entries.push(entry);added++;
+          if(!sentence)continue;
+          const context={id:crypto.randomUUID(),entryId:entry.id,...pair,selected:canonical,surface:canonical,sentence,context:sentence,
+            before:'',after:'',...surroundings(sentence,canonical),meaning,explanation:'',uncertainty:'',source:{url:'',title:''},
+            provider:{mode:'import',model:'',service:'word-list'},createdAt:now};
+          context.hash=await cloudContextKey(canonical,context);
+          d.contexts.push(context);entry.contextCount=1;
+        }
+        return {added,merged:count-added,filled};
+      });
+    },
     import:incoming=>mutate(d=>{
       if(!incoming||![1,2].includes(incoming.version)||!Array.isArray(incoming.entries)||!Array.isArray(incoming.contexts)||!Array.isArray(incoming.snippets))throw new Error('这不是受支持的语境备份。');
       if(incoming.entries.length>30000||incoming.contexts.length>120000||incoming.snippets.length>30000)throw new Error('备份规模超出当前导入限制。');

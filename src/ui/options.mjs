@@ -26,7 +26,7 @@ const shortcuts=[...zotero?[]:[['explainSelection','Alt','Shift','E'],['nextMatc
   ['toggleMastery','M'],['pronunciation','S','Shift + S'],['usageHistory','U / H'],['reveal','space'],
   ['closeCard','Esc'],['searchLibrary','/'],['switchEntry','↑','↓']];
 const guide=(title,body,cls='')=>`<details class="connection-guide ${cls}"><summary>${caption(title)}${icon('chevron')}</summary><p data-opt="${body}"></p></details>`;
-$('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.html" class="inline-meta">${icon('back')}${caption('library')}</a>${themeButton()}</nav></header>
+$('#app').innerHTML=`<header class="app-header">${brand()}<nav data-opt-label="tools"><a href="library.html" class="inline-meta">${icon('back')}${caption('library')}</a>${themeButton()}</nav></header>
 <div class="settings-layout"><aside><h1 data-opt="settings"></h1><nav class="settings-nav" data-opt-label="sections">
   ${caption('connections')}${nav('settings-form','connection','plug')}${nav('shortcuts','shortcuts','sliders')}
   ${caption('reading')}${nav('reading','highlights','book')}${zotero?nav('zotero-reading','papers','passage'):nav('sites','sites','layers')}${nav('appearance','appearance','palette')}
@@ -37,7 +37,7 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.
   <h2 data-opt="connection"></h2><p class="section-note" data-opt="modelUses"></p>
   <fieldset class="connection-choice"><legend class="sr-only" data-opt="method"></legend>${routes.map(([value,glyph])=>`<label><input type="radio" name="mode" value="${value}" data-opt-label="${value}" ${initialRoute===value?'checked':''}>${icon(glyph)}<span><strong data-opt="${value}"></strong><small data-opt="${value}Hint"></small></span>${icon('check')}</label>`).join('')}</fieldset>
   <section id="oauth-fields">
-    <div id="auth-card"></div>
+    <div id="auth-card" aria-live="polite"></div>
     <div class="field-grid"><label class="field">${caption('explanations')}<select name="oauthModel" id="oauth-model" disabled></select></label>
     <label class="field">${caption('notes')}<select name="oauthLearnModel" disabled></select></label></div>
     ${guide('credentials','credentialDetails','oauth-guide')}
@@ -48,7 +48,7 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.
     <div class="field-grid endpoint-fields"><label class="field">${caption('endpoint')}<input name="baseUrl" type="url" spellcheck="false" value="${e(settings.baseUrl)}" placeholder="https://api.openai.com/v1"></label>
       <label class="field">${caption('protocol')}<select name="protocol">${choices(Object.keys(PROTOCOLS),settings.protocol,id=>PROTOCOLS[id])}</select></label></div>
     <div id="key-field"><div class="field-caption"><label for="api-key">API Key</label><a id="key-link" target="_blank" rel="noopener noreferrer">${caption('getKey')} ${icon('external')}</a></div>
-      <div class="field secret-field"><input id="api-key" name="apiKey" type="password" autocomplete="off" spellcheck="false"><button type="button" class="icon-button" id="show-key">${icon('eye')}</button></div></div>
+      <div class="field secret-field"><input id="api-key" name="apiKey" type="password" aria-describedby="key-note" autocomplete="off" spellcheck="false"><button type="button" class="icon-button" id="show-key" aria-controls="api-key">${icon('eye')}</button></div></div>
     <div class="inline-meta key-options"><label class="check-field"><input type="checkbox" name="rememberKey" ${settings.rememberKey?'checked':''}>${caption('rememberKey')}</label><button type="button" class="text-button" id="forget" hidden data-opt="forgetKey"></button></div>
     <p class="section-note" id="key-note"></p>
     <div class="command-bar" id="cors" hidden><code></code><button type="button" class="small-button">${icon('copy')}${caption('copy')}</button></div>
@@ -56,7 +56,7 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.
       <label class="field">${caption('notes')}<input name="learnModel" list="models" spellcheck="false" value="${e(settings.learnModel)}" data-opt-placeholder="sameModel"></label></div><datalist id="models"></datalist>
   </section>
   <p class="section-note" id="model-note" data-opt="modelHint"></p>
-  <div class="settings-actions"><span id="health" role="status"><span class="status-dot"></span><span></span></span><button type="button" class="button secondary" id="check"></button><button type="submit" class="button primary" id="save" data-opt="saveConnection"></button></div>
+  <div class="settings-actions"><span id="health" role="status" aria-live="polite"><span class="status-dot" aria-hidden="true"></span><span></span></span><button type="button" class="button secondary" id="check" aria-controls="health"></button><button type="submit" class="button primary" id="save" data-opt="saveConnection"></button></div>
   <p id="status" class="status" aria-live="polite"></p><p class="section-note" id="direct"></p>
 </form>
 <section id="shortcuts"><h2 data-opt="shortcuts"></h2><dl class="shortcut-list">${shortcuts.map(([key,...keys])=>`<div><dt data-opt="${key}"></dt><dd>${keys.map(k=>k==='space'?'<kbd data-opt="space"></kbd>':`<kbd>${k}</kbd>`).join('')}</dd></div>`).join('')}</dl>
@@ -69,7 +69,7 @@ ${zotero?'':`<button type="button" class="text-button" id="edit-shortcuts">${cap
     <label class="setting-row">${caption('dimRepeats')}<input name="dimRepeats" role="switch" type="checkbox" ${reading.dimRepeats?'checked':''}></label>
   </form>
   <div class="field-caption"><h3 data-opt="preview"></h3><div class="paper-choices" role="group" data-opt-label="background"><button type="button" data-paper="light" data-opt="lightPaper"></button><button type="button" data-paper="dark" data-opt="darkPaper"></button></div></div>
-  <div id="paper" lang="en"></div><div id="legend"></div><p id="language-status" role="status" class="status"></p>
+  <div id="paper" lang="en"></div><div id="legend"></div><p id="language-status" role="status" aria-live="polite" class="status"></p>
 </section>
 ${zotero?`<section id="zotero-reading"><h2 data-opt="papers"></h2>
   <label class="setting-row">${caption('autoHighlight')}<input type="checkbox" id="zotero-marks-enabled" role="switch"></label>
@@ -96,6 +96,7 @@ function languageLabel(name,id){
 function translateText(root){
   for(const node of root.querySelectorAll('[data-opt]'))node.textContent=t(node.dataset.opt);
   for(const node of root.querySelectorAll('[data-login-name]'))node.textContent=t('needsLogin',{name:node.dataset.loginName});
+  for(const node of root.querySelectorAll('[data-origin]'))node.setAttribute('aria-label',t('enableSite',{site:node.dataset.origin}));
 }
 function translatePage(){
   translateText(document);
@@ -151,7 +152,8 @@ function keyVisibility(show){
   keyLabel();
 }
 function keyLabel(){
-  $('#show-key').setAttribute('aria-label',t(f.apiKey.type==='text'?'hideKey':'showKey'));
+  const button=$('#show-key');
+  button.title=t(f.apiKey.type==='text'?'hideKey':'showKey');button.setAttribute('aria-label',button.title);
 }
 function keyCopy(current=origin(),local=current&&isLoopbackEndpoint(current)){
   const bound=current&&settings.apiKeyOrigin===current&&settings.hasApiKey;
@@ -472,7 +474,10 @@ const observer=new IntersectionObserver(entries=>{
   for(const entry of entries){const hash='#'+entry.target.id;if(entry.isIntersecting)visible.add(hash);else visible.delete(hash);}
   highlightVisible();
 },{rootMargin:'-56px 0px 0px'});
-for(const link of links){observer.observe($(link.hash));link.onclick=()=>highlight(link);}
+for(const link of links){
+  const section=$(link.hash);
+  section.tabIndex=-1;observer.observe(section);link.onclick=()=>highlight(link);
+}
 window.addEventListener('hashchange',()=>anchored()?highlight(anchored()):highlightVisible());
 highlight(anchored()||links[0]);
 if(anchored())$(anchored().hash).scrollIntoView();

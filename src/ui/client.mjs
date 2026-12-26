@@ -39,15 +39,18 @@ export function announce(text){const node=$('#live-status');if(node)node.textCon
 export function flash(text,error=false){const node=$('#status');if(node){node.textContent=text;node.className=error?'status error':'status';node.setAttribute('role',error?'alert':'status');}}
 export function brand(){return `<a class="wordmark" href="library.html" target="_blank" rel="noopener"><span class="brand-mark">${bookIcon}</span><span class="brand-title">${t('brand')}</span><span class="brand-name"${ui.locale==='en'?' hidden':''}>Context Reader</span></a>`;}
 export function wireTabs(root,onSelect){
- const tabs=[...root.querySelectorAll('[data-tab]')];
+ const tabs=[...root.querySelectorAll('[role="tab"]')];
  tabs.forEach((button,i)=>{
-  button.id='entry-tab-'+button.dataset.tab;button.tabIndex=button.getAttribute('aria-selected')==='true'?0:-1;
-  button.setAttribute('aria-controls','entry-panel');
+  button.id||='entry-tab-'+button.dataset.tab;button.tabIndex=button.getAttribute('aria-selected')==='true'?0:-1;
+  if(!button.hasAttribute('aria-controls'))button.setAttribute('aria-controls','entry-panel');
   button.addEventListener('click',()=>onSelect(button.dataset.tab));
   button.addEventListener('keydown',event=>{
-   if(event.isComposing||event.keyCode===229||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+   const vertical=button.parentElement.getAttribute('aria-orientation')==='vertical';
+   const back=vertical?'ArrowUp':'ArrowLeft',forward=vertical?'ArrowDown':'ArrowRight';
+   if(event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.ctrlKey||![back,forward,'Home','End'].includes(event.key))return;
    event.preventDefault();
-   const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(i+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
+   const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(i+(event.key===forward?1:-1)+tabs.length)%tabs.length;
+   if(tabs[next].disabled)return;
    const name=tabs[next].dataset.tab;onSelect(name);root.querySelector('[data-tab="'+name+'"]')?.focus();
   });
  });

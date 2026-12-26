@@ -2,6 +2,8 @@ import {translator} from './locale.mjs';
 
 export const t=translator({
   sections:['设置分节','Settings sections'],
+  tools:['设置工具','Settings tools'],
+  enableSite:['恢复启用 {site}','Enable {site}'],
   connections:['连接与模型','Connections & models'],
   connection:['模型连接','Model connection'],
   shortcuts:['快捷键','Keyboard shortcuts'],

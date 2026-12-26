@@ -1,5 +1,35 @@
 <!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Context Reader</title><link rel="stylesheet" href="ui.css"><script type="module" src="library.js"></script></head><body class="library-surface"><div id="app"></div>
-<dialog id="export-dialog" closedby="any" aria-labelledby="export-title"><form>
+<dialog id="import-dialog" closedby="any" aria-modal="true" aria-labelledby="import-title">
+  <h1 id="import-title" data-library-text="importTitle"></h1>
+  <div class="entry-tabs" role="tablist" aria-labelledby="import-title">
+    <button type="button" role="tab" id="words-tab" data-tab="words" aria-controls="words-panel" aria-selected="true" data-library-text="wordList"></button>
+    <button type="button" role="tab" id="backup-tab" data-tab="backup" aria-controls="backup-panel" aria-selected="false" data-library-text="json"></button>
+  </div>
+  <div id="words-panel" role="tabpanel" aria-labelledby="words-tab"><form id="seed-form">
+    <p class="micro-copy" id="seed-hint" data-library-text="seedHint"></p>
+    <div class="seed-options">
+      <label class="field"><span data-library-text="seedLanguage"></span><select id="seed-language"></select></label>
+      <label class="field"><span data-library-text="seedStage"></span><select id="seed-stage"></select></label>
+    </div>
+    <div class="field">
+      <div class="field-caption"><label for="seed-text" data-library-text="seedText"></label>
+        <button type="button" class="text-button" id="choose-seeds" data-library-text="chooseSeeds"></button></div>
+      <input type="file" id="seed-file" accept=".txt,.csv,.tsv,.md" hidden>
+      <textarea id="seed-text" dir="auto" rows="4" spellcheck="false" aria-describedby="seed-hint seed-format"></textarea>
+      <small id="seed-format" data-library-text="seedFormat"></small>
+    </div>
+    <p id="seed-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+    <div class="action-row"><button class="button secondary" type="button" data-close-import data-library-text="close"></button>
+      <button class="button primary" type="submit" id="seed-import" data-library-text="importSeeds"></button></div>
+  </form></div>
+  <div id="backup-panel" role="tabpanel" aria-labelledby="backup-tab" hidden>
+    <p data-library-text="restoreHint"></p>
+    <input type="file" id="import-file" accept="application/json,.json" hidden>
+    <div class="action-row"><button class="button secondary" type="button" data-close-import data-library-text="cancel"></button>
+      <button class="button primary" type="button" id="choose-backup" data-library-text="chooseBackup"></button></div>
+  </div>
+</dialog>
+<dialog id="export-dialog" closedby="any" aria-modal="true" aria-labelledby="export-title"><form>
   <h1 id="export-title" data-library-text="exportTitle"></h1>
   <label class="field"><span data-library-text="format"></span><select id="export-format">
     <option value="tsv" data-library-text="anki"></option><option value="md">Obsidian / Markdown</option><option value="json" data-library-text="json"></option>
@@ -8,7 +38,7 @@
     <option value="learning" data-library-text="learning"></option><option value="filtered" data-library-text="filtered"></option><option value="all" data-library-text="allEntries"></option><option value="source" data-library-text="bySource"></option>
   </select></label>
   <label class="field" id="source-field" hidden><span data-library-text="source"></span><select id="export-source" dir="auto"></select></label>
-  <p id="export-preview" role="status"></p>
+  <p id="export-preview" role="status" aria-live="polite"></p>
   <div class="action-row"><button type="button" class="button secondary" id="export-cancel" data-library-text="cancel"></button><button type="submit" class="button primary" id="export-action" data-library-text="export"></button></div>
 </form></dialog>
 <p id="live-status" class="sr-only" aria-live="polite"></p></body></html>
