@@ -17,7 +17,7 @@ import {getWeReadAdapter} from './weread.mjs';
   let reading=readingPreferences(),retiredMatcher,jumpAnchor;
   let entries=[],passages=[],pageTasks=[],matcher=()=>[],marks=[],nodeHits=new WeakMap(),scanTimer;
   let frame,host,shadow,nonce,initCard,pinned=false,hovering=false,anchorRect=null,visible=true,frameExpanded=false,frameWidth=430,frameHeight=240,geometryLocked=false,pendingGeometry=null;
-  let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,revealAvailable=false;
+  let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,cardKeys;
   let hoverTimer,closeTimer,hoverCandidate,pointerFrame,pointerX,pointerY,prevPointerX,prevPointerY;
   const HOVER_INTENT_MS=85,CORRIDOR_INTENT_MS=170,CARD_CACHE_LIMIT=64;
   const cardCache=new Map(),uncacheableStates=new Set(['queued','preparing','running','confirm']);
@@ -138,7 +138,7 @@ import {getWeReadAdapter} from './weread.mjs';
     geometryLocked=false;pendingGeometry=null;cancelHover();cancelClose();
     if(pointerFrame){cancelAnimationFrame(pointerFrame);pointerFrame=0;}
     host?.remove();host=null;frame=null;shadow=null;nonce=null;initCard=null;pinned=false;hovering=false;frameExpanded=false;frameWidth=430;frameHeight=240;
-    activeMarks=[];activeLayers=[];activeLayerIndex=0;jumpAnchor=null;revealAvailable=false;
+    activeMarks=[];activeLayers=[];activeLayerIndex=0;jumpAnchor=null;cardKeys=null;
   }
   function invalidateCardCache(){cacheRevision++;cardCache.clear();}
   function rememberCard(key,record){
@@ -242,7 +242,7 @@ import {getWeReadAdapter} from './weread.mjs';
     if(!layer)return;
     pinCard();
     if(index===activeLayerIndex)return;
-    activeLayerIndex=index;
+    activeLayerIndex=index;cardKeys=null;
     const openNonce=nonce,revision=++layerRevision,cached=cachedLayer(layer);
     frame.contentWindow.postMessage({type:'cr-layer',nonce:openNonce,index,payload:layer.payload,...(cached?{prefetched:cached.result}:{})},extensionOrigin);
     if(!cached)void prefetchLayer(layer,result=>{
@@ -264,7 +264,7 @@ import {getWeReadAdapter} from './weread.mjs';
       else hovering=false; // A resized iframe may move away from a stationary pointer.
     }
     if(message.type==='cr-pin')pinCard();
-    if(message.type==='cr-reveal-state')revealAvailable=message.available===true;
+    if(message.type==='cr-shortcuts'&&message.layer===activeLayerIndex)cardKeys=message.active?message:null;
     if(message.type==='cr-jump')jumpRelative(message.direction);
     if(message.type==='cr-switch-layer')switchLayer(message.index);
     if(message.type==='cr-background'){pinned=false;window.getSelection()?.removeAllRanges();}
@@ -656,8 +656,8 @@ import {getWeReadAdapter} from './weread.mjs';
       if(jumpRelative(event.code==='KeyJ'?1:-1)){event.preventDefault();event.stopPropagation();}
       return;
     }
-    if(frame&&!event.altKey&&activeMarks[activeLayerIndex]?.entry&&
-      (event.code==='KeyS'||!event.shiftKey&&(['KeyM','KeyH','KeyU'].includes(event.code)||event.code==='Space'&&revealAvailable))){
+    if(cardKeys&&!event.altKey&&activeMarks[activeLayerIndex]?.entry&&
+      (event.code==='KeyS'||!event.shiftKey&&(['KeyM','KeyH','KeyU'].includes(event.code)||event.code==='Space'&&cardKeys.reveal))){
       event.preventDefault();event.stopPropagation();
       // Runtime-only channel: a web parent must not be able to synthesize M.
       chrome.runtime.sendMessage({type:'CR_CARD_SHORTCUT',nonce,code:event.code,shift:event.shiftKey}).catch(()=>{});
@@ -775,11 +775,10 @@ import {getWeReadAdapter} from './weread.mjs';
   });
   const jumpTarget=mark=>mark.rows?.[0]||mark.ranges?.[0]||mark.range;
   function jump(mark){
-    const target=jumpTarget(mark),rect=target.getBoundingClientRect();
-    const element=target.startContainer?.parentElement||target;
+    const target=jumpTarget(mark),element=target.startContainer?.parentElement||target;
     const behavior=matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth';
-    element.scrollIntoView({block:'center',inline:'nearest',behavior});
-    if(element.getBoundingClientRect().height>innerHeight)window.scrollBy({top:rect.top-innerHeight/2,behavior});
+    if(element.getBoundingClientRect().height>innerHeight)window.scrollBy({top:target.getBoundingClientRect().top-innerHeight/2,behavior});
+    else element.scrollIntoView({block:'center',inline:'nearest',behavior});
     open(markPayload(mark,false),target.getBoundingClientRect(),true,[mark]);
     jumpAnchor=target;
     return true;

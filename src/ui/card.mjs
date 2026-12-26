@@ -61,8 +61,10 @@ async function changeStage(stage){
   }catch(error){showActionError(error);}
   finally{busy=false;}
 }
+const shortcutsActive=()=>!!state.data?.entry&&!state.readError&&!!root.querySelector('.stage-control');
+const editing=el=>el?.isContentEditable||el?.closest('input,textarea,select,[role="textbox"]');
 function shortcut(code,shift){
-  if(!state.data?.entry||!root.querySelector('.stage-control'))return false;
+  if(!shortcutsActive()||editing(document.activeElement))return false;
   if(code==='KeyS'){
     const accent=shift?'en-GB':'en-US';
     const chip=root.querySelector(`.term-heading [data-lang="${accent}"]`)||root.querySelector('.term-heading [data-speak]');
@@ -122,7 +124,7 @@ new ResizeObserver(reportSize).observe(document.body);
 document.addEventListener('keydown',event=>{
   if(event.isComposing||event.keyCode===229||event.defaultPrevented||event.repeat||!event.isTrusted)return;
   if(event.key==='Escape'){parentMessage('cr-close');return;}
-  if(event.ctrlKey||event.metaKey||event.target.isContentEditable||event.target.closest('input,textarea,select,[role="textbox"]'))return;
+  if(event.ctrlKey||event.metaKey||editing(event.target))return;
   if(event.altKey){
     if(!event.shiftKey&&['KeyJ','KeyK'].includes(event.code)){
       event.preventDefault();parentMessage('cr-jump',{direction:event.code==='KeyJ'?1:-1});
@@ -224,7 +226,7 @@ function bind(){
   click('#expand',event=>{state.expanded=true;pinReading();render(event.detail===0?{focusId:'entry-tab-'+state.tab}:{});});
   click('#reveal',reveal);
   const hint=root.querySelector('#reveal');
-  parentMessage('cr-reveal-state',{available:!!hint});
+  parentMessage('cr-shortcuts',{layer:init.activeLayer,active:shortcutsActive(),reveal:!!hint});
   hint?.addEventListener('pointerenter',event=>{
     if(event.pointerType==='mouse')revealTimer=setTimeout(()=>{if(hint.isConnected)reveal();},400);
   });

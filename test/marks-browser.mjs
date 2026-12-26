@@ -349,6 +349,9 @@ async function verifyXReading(library){
  assert.equal(coldRead.mounted,false);assert.equal(coldRead.settled,undefined);assert.ok(coldRead.at<=coldTiming.mountAt);
  assert.equal(coldInit.payload.prefetched,undefined,'iframe receives init even while the read is held');
  assert.deepEqual(coldInit.payload.request, {...request,entryId:coldRead.payload.entryId});
+ await x.evaluate(()=>document.addEventListener('keydown',event=>{window.pageKey=event.code;},{once:true}));
+ await x.keyboard.press('m');
+ assert.equal(await x.evaluate(()=>window.pageKey),'KeyM','an unresolved card must leave shortcuts to the page');
  const frameUrl=new URL(frame.url());assert.equal(frameUrl.searchParams.get('theme'),'dark');assert.equal(frameUrl.hash.slice(1),coldInit.nonce);
  await inspect(()=>readProbe.resume());
  await frame.waitForFunction(()=>cardMessages.some(message=>message.type==='cr-data'));
@@ -648,8 +651,9 @@ async function verifyRecurrence(library){
  await set('minimal');
  const page=await context.newPage();await page.emulateMedia({reducedMotion:'reduce'});
  await page.route(url,route=>route.fulfill({contentType:'text/html',body:`<!doctype html><style>article{font:24px/2 Georgia;margin:100px}</style>
-  <article><p>She picked <i>them</i> up after the concert.</p><p>It boils down to timing.</p>
-  <p>They pick this one up.</p><p>They picked the bags up.</p><input></article>`}));
+  <article><p>She picked <i>them</i> up after the concert.</p><input>
+  <p style="padding-block:200vh">It boils down to timing.</p>
+  <p>They pick this one up.</p><p>They picked the bags up.</p></article>`}));
  await page.goto(url);
  await page.waitForFunction(()=>CSS.highlights.get('context-reader-phrase')?.size===3);
  const ink=()=>page.evaluate(()=>['phrase','dimmed'].map(k=>[...CSS.highlights.get('context-reader-'+k)].map(r=>r.toString())));
@@ -666,6 +670,7 @@ async function verifyRecurrence(library){
  await card.locator('.memory-echo a').filter({hasText:'p.26'}).waitFor();
  assert.match(await card.locator('.memory-echo').innerText(),/跨 2 处来源/);
  await settleFrame(page,card);await page.screenshot({path:join(out,'direct-reading.png')});report.screenshots.push('direct-reading.png');
+ assert.equal(await card.locator('#reveal kbd').evaluate(el=>getComputedStyle(el).borderWidth),'0px');
  await page.keyboard.press('Space');await card.locator('.sense-change').waitFor();
  assert.equal(await card.locator('.memory-echo p').innerText(),'接收到信号');
  assert.match(await card.locator('.context-cues').innerText(),/pick somebody up/);
@@ -686,6 +691,13 @@ async function verifyRecurrence(library){
   return waitCardFrame(page);
  };
  card=await jump('Alt+j');await card.locator('.term-title').filter({hasText:'boil down to'}).waitFor();
+ const hit=await page.evaluate(()=>{
+  const target=[...CSS.highlights.get('context-reader-phrase')].find(r=>r.toString()==='boils down to');
+  const {top,bottom}=target.getBoundingClientRect();
+  return {top,bottom,height:target.startContainer.parentElement.getBoundingClientRect().height,viewport:innerHeight};
+ });
+ assert.ok(hit.height>hit.viewport&&hit.top>=0&&hit.bottom<=hit.viewport,JSON.stringify(hit));
+ pass('Alt+J keeps the matched range in view inside a tall paragraph with reduced motion');
  card=await jump('Alt+k');await card.locator('#reveal').waitFor();
  await settleFrame(page,card);await card.locator('#reveal').hover();
  await card.locator('.context-meaning').waitFor();
