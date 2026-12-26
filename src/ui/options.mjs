@@ -8,7 +8,7 @@ import {icon} from './icons.mjs';
 import {themeButton,appearanceChoices,appearanceReady} from './appearance.mjs';
 import {requestOriginPermission,isZoteroUi,runtimeDiagnostics} from './platform.mjs';
 
-let [settings]=await Promise.all([rpc('CR_GET_SETTINGS'),appearanceReady]);
+let [settings,reading]=await Promise.all([rpc('CR_GET_SETTINGS'),rpc('CR_READING_LOCALE'),appearanceReady]);
 const zotero=isZoteroUi(),runtime=runtimeDiagnostics();
 const routes=[['oauth','ChatGPT 订阅','使用已订阅的账号','sparkles'],['router','OpenRouter','登录获取密钥','plug'],['api','API Key','选择厂商或自定义服务','sliders'],['local','本地模型','Ollama / LM Studio 免密钥','system']];
 const localIds=['ollama','lm-studio'];
@@ -22,7 +22,10 @@ const languageLabel=(id,field)=>{
 };
 const choices=(items,selected,label)=>items.map(id=>`<option value="${id}" ${id===selected?'selected':''}>${label(id)}</option>`).join('');
 const nav=(target,label,glyph)=>`<a href="#${target}">${icon(glyph)}${label}</a>`;
-const shortcuts=[...zotero?[]:[['解释网页选区','Alt','Shift','E']],['确认选区操作','Enter'],['切换重叠标记','←','→'],['首个或末个标记','Home','End'],['关闭阅读卡','Esc'],['搜索知识库','/'],['切换知识库条目','↑','↓']];
+const shortcuts=[...zotero?[]:[['解释网页选区','Alt','Shift','E'],['下一处 / 上一处复现','Alt','J / K']],
+  ['确认选区操作','Enter'],['切换重叠标记','←','→'],['首个或末个标记','Home','End'],
+  ['内化 / 恢复关注','M'],['发音 / 英式发音','S','Shift + S'],['用法 / 历史','U / H'],['揭晓母语释义','空格'],
+  ['关闭阅读卡','Esc'],['搜索知识库','/'],['切换知识库条目','↑','↓']];
 const guide=(title,body,cls='')=>`<details class="connection-guide ${cls}"><summary>${title}${icon('chevron')}</summary>${body}</details>`;
 $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.html" class="inline-meta">${icon('back')}知识库</a>${themeButton()}</nav></header>
 <div class="settings-layout"><aside><h1>设置</h1><nav class="settings-nav" aria-label="设置分节">
@@ -61,6 +64,11 @@ $('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.
 ${zotero?'':'<button type="button" class="text-button" id="edit-shortcuts">前往浏览器快捷键设置 '+icon('external')+'</button>'}</section>
 <section id="reading"><h2>阅读与标记</h2>
   <div class="field-grid languages">${[['nativeLanguage','解释语言',NATIVE_LANGUAGES],['targetLanguage','阅读语言',TARGET_LANGUAGES],['uiLocale','界面语言',UI_LOCALES]].map(([name,label,items])=>`<label class="field">${label}<select name="${name}">${choices(items,settings[name],id=>languageLabel(id,name))}</select></label>`).join('')}</div>
+  <form id="reading-preferences">
+    <label class="setting-row">阅读方式<select name="readingScaffold">${choices(['l1-first','l2-first'],reading.readingScaffold,id=>id==='l2-first'?'直读进阶':'理解优先')}</select></label>
+    <label class="setting-row">标记强度<select name="readingIntensity">${choices(['minimal','standard','distinct'],reading.readingIntensity,id=>({minimal:'克制',standard:'纸面',distinct:'醒目'})[id])}</select></label>
+    <label class="setting-row">淡化同页重复表达<input name="dimRepeats" role="switch" type="checkbox" ${reading.dimRepeats?'checked':''}></label>
+  </form>
   <div class="field-caption"><h3>纸面预览</h3><div class="paper-choices" role="group" aria-label="预览底色"><button type="button" data-paper="light">浅纸</button><button type="button" data-paper="dark">深纸</button></div></div>
   <div id="paper"></div><div id="legend"></div><p id="language-status" role="status" class="status"></p>
 </section>
@@ -309,7 +317,7 @@ window.addEventListener('pagehide',()=>{clearTimeout(pollTimer);if(checkId)void 
 
 function paper(dark){
   for(const button of document.querySelectorAll('[data-paper]'))button.setAttribute('aria-pressed',String(button.dataset.paper===(dark?'dark':'light')));
-  const mark=(kind,text)=>`<span data-mark-kind="${kind}" style="${markStyle(kind,dark)}">${text}</span>`;
+  const mark=(kind,text)=>`<span data-mark-kind="${kind}" style="${markStyle(kind,dark,reading.readingIntensity)}">${text}</span>`;
   $('#paper').className=dark?'dark':'light';
   $('#paper').innerHTML=`<p>As teams ${mark('phrase','roll out')} updates, engineers learn ${mark('known','tacitly')} from one another. ${mark('passage','A saved sentence remains legible')} even where ${mark('overlap','two expressions')} overlap.</p><p>The editor is ${mark('pending','generating')} a note. Compare the ${mark('suggestion','full expression')} with the ${mark('confirm','selected words')} to see what ${mark('attention','needs attention')}.</p>`;
   $('#legend').innerHTML=Object.entries(markTypes).map(([kind,m])=>`<span>${mark(kind,'Aa')} ${m.label}</span>`).join('');
@@ -317,6 +325,19 @@ function paper(dark){
 for(const button of document.querySelectorAll('[data-paper]'))button.onclick=()=>paper(button.dataset.paper==='dark');
 document.addEventListener('cr-appearance',event=>paper(event.detail==='dark'));
 paper(document.documentElement.dataset.theme==='dark');
+$('#reading-preferences').onchange=async event=>{
+  const controls=event.currentTarget.elements,input=event.target;
+  const next={readingIntensity:controls.readingIntensity.value,readingScaffold:controls.readingScaffold.value,dimRepeats:controls.dimRepeats.checked};
+  input.disabled=true;
+  try{
+    reading=await rpc('CR_SET_READING_PREFERENCES',next);
+    paper($('#paper').classList.contains('dark'));
+    $('#language-status').textContent='阅读偏好已保存。';
+  }catch(error){
+    if(input.type==='checkbox')input.checked=reading.dimRepeats;else input.value=reading[input.name];
+    $('#language-status').textContent=error.message;
+  }finally{input.disabled=false;}
+};
 $('.languages').onchange=async()=>{
   const fields=Object.fromEntries([...document.querySelectorAll('.languages select')].map(input=>[input.name,input.value]));
   try{await rpc('CR_SAVE_LANGUAGES',fields);$('#language-status').textContent='语言偏好已保存。';}

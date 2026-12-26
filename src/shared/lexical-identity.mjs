@@ -1,6 +1,6 @@
 import inflectors from 'en-inflectors';
 import {expressionKind} from './core.mjs';
-import {completeTermSelection,formKey,norm} from './text.mjs';
+import {completeTermSelection,formKey,norm,objectSlot} from './text.mjs';
 import {entryTargetLang,matchesTargetScript,normalizeTargetLanguage} from './languages.mjs';
 
 const {Inflectors,infinitives}=inflectors;
@@ -30,8 +30,28 @@ function inflection(base,surface,pos) {
   return allowed.adj&&[word.comparative(),word.superlative()].includes(surface);
 }
 
-// The reader/model already saw this form. Inflection is a validation step,
-// never a source of speculative aliases to paint on pages.
+const particle=/^(?:up|down|out|off|on|in|back|away|over|through|apart|aside|along|around|about|into|together)$/u;
+function verbPhrase(canonical,pos,firstPos){
+  if(!/^[a-z]+(?: [a-z]+)+$/u.test(canonical))return;
+  const [head,...tail]=canonical.split(' '),tag=posOf(firstPos||pos);
+  if(tag.noun||tag.adj||!tag.verb&&!Object.hasOwn(infinitives,head)||['be','do','have'].includes(head))return;
+  return {head,tail,separable:tail.length<=3&&particle.test(tail[0])};
+}
+
+// Compile verbs once per library index. No inflector tables in article scripts,
+// and generated forms never enter aliases, backups or the sync envelope.
+export function phraseIndex(entry,forms){
+  if(!forms.length||entryTargetLang(entry)!=='en'||entry.kind!=='phrase')return {forms};
+  const phrase=verbPhrase(entry.canonical,entry.partOfSpeech,entry.components?.[0]?.partOfSpeech);
+  if(!phrase)return {forms};
+  const {head,tail,separable}=phrase,word=new Inflectors(head),suffix=' '+tail.join(' ');
+  const all=new Set(forms.map(formKey));
+  for(const inflected of [word.toPresentS(),word.toPast(),word.toPastParticiple(),word.toGerund()]){
+    if(simple.test(inflected))all.add(inflected+suffix);
+  }
+  return {forms:[...all],separable};
+}
+
 export function sameLexicalForm(canonical,surface,pos,lang='en') {
   const left=formKey(canonical),right=formKey(surface);
   if(!left||!right)return false;
@@ -46,7 +66,13 @@ export function sameLexicalForm(canonical,surface,pos,lang='en') {
     return parts(left).length===parts(right).length;
   }
   const a=parts(left),b=parts(right);
-  return a.length===b.length&&a.every((word,i)=>word&&b[i]&&(word===b[i]||inflection(word,b[i],a.length===1?pos:'')));
+  if(a.length!==b.length){
+    const phrase=verbPhrase(canonical,pos),gap=b.length-a.length;
+    return !!phrase?.separable&&gap>=1&&gap<=2&&!right.includes('-')&&
+      b.slice(1,1+gap).every(objectSlot)&&phrase.tail.every((word,i)=>word===b[1+gap+i])&&
+      (phrase.head===b[0]||inflection(phrase.head,b[0],'verb'));
+  }
+  return a.every((word,i)=>word&&b[i]&&(word===b[i]||inflection(word,b[i],a.length===1?pos:i===0&&posOf(pos).verb?'verb':'')));
 }
 
 export function termIdentity(expression,selected,{targetLanguage=expression.targetLanguage}={}) {

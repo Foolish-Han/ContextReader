@@ -10,7 +10,7 @@ const redirect='https://extension.chromiumapp.org/openrouter';
 const fakeKey='sk-or-'+'synthetic';
 function fixture(overrides={}){
   const sessionStorage=createMemorySessionStore();
-  let clock=1,launch,exchange,saved,settings={},disk;
+  let clock=1,launch,exchange,saved,settings={},disk,preferences;
   const now=()=>clock;
   const oauth=createOAuth({sessionStorage,now});
   const identity={getRedirectURL:path=>'https://extension.chromiumapp.org/'+path,launchWebAuthFlow:async options=>{
@@ -23,6 +23,7 @@ function fixture(overrides={}){
   },...overrides});
   const repository=createRepository({read:async()=>disk,write:async value=>{disk=structuredClone(value);}});
   const engine=createEngine({repository,openRouterAuth,oauth,isPrivateSender:s=>s.private,
+    readingStore:{get:async()=>preferences,set:async value=>{preferences=value;}},
     settingsStore:{get:async()=>settings,set:async cfg=>{settings=cfg;}},
     apiKeyStore:{ensureReference:async()=> 'ref',get:async()=>saved?.key,set:async(key,{remember})=>{saved={key,remember};},clear:async()=>{saved=null;}},
   });
@@ -51,7 +52,13 @@ for(const rememberKey of [true,false])test(`identity promise burns S256 verifier
   assert.deepEqual([config.mode,config.preset,config.baseUrl,config.apiKeyOrigin,config.protocol],['api','openrouter','https://openrouter.ai/api/v1','https://openrouter.ai','chat']);
   const publicData=JSON.stringify([result,config,await f.rpc('CR_EXPORT'),await f.sessionStorage.get(null)]);
   assert.ok(!publicData.includes(fakeKey)&&!publicData.includes(body.code_verifier));
-  for(const type of ['CR_OAUTH_LAST_RESULT','CR_OPENROUTER_START','CR_OPENROUTER_CANCEL','CR_CHECK_CONNECTION','CR_GET_SETTINGS'])await assert.rejects(f.engine.dispatch(type,{},{}),/扩展界面/);
+  for(const type of ['CR_OAUTH_LAST_RESULT','CR_OPENROUTER_START','CR_OPENROUTER_CANCEL','CR_CHECK_CONNECTION','CR_GET_SETTINGS',
+    'CR_SET_READING_PREFERENCES','CR_RECORD_REVISIT','CR_SET_STAGE'])await assert.rejects(f.engine.dispatch(type,{},{}),/扩展界面/);
+  await f.rpc('CR_SET_READING_PREFERENCES',{readingIntensity:'distinct',readingScaffold:'l2-first',dimRepeats:false,...config});
+  assert.deepEqual(await f.engine.dispatch('CR_READING_LOCALE',{},{}),{
+    targetLanguage:'en',uiLocale:'auto',readingIntensity:'distinct',readingScaffold:'l2-first',
+  });
+  assert.equal((await f.rpc('CR_READING_LOCALE')).dimRepeats,false);
   await f.rpc('CR_FORGET_KEY');assert.equal((await f.rpc('CR_OAUTH_LAST_RESULT')).status,'idle');
 });
 

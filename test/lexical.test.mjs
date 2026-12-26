@@ -106,6 +106,40 @@ test('only attested forms can share an identity; preserve all components and dis
   assert.equal(termIdentity({...model,canonical:'design to'},'designed to').canonical,'design to');
 });
 
+test('English verb heads inflect at index time, with one hit and two ink spans around closed objects',async()=>{
+  const db=repo();
+  for(const canonical of ['boil down to','pick up','take into account','figure out','design system','Goldman Sachs','pick-up','pick']){
+    const partOfSpeech=canonical==='design system'?'名词短语':'';
+    const surface=canonical==='pick up'?'picked them up':canonical;
+    const expression=termIdentity({canonical,partOfSpeech,baseMeanings:['释义']},surface);
+    assert.equal(expression.canonical,canonical);
+    await db.saveTerm(expression,selection(surface,surface),canonical,{});
+  }
+  const match=makeMatcher(await db.index());
+  for(const text of ['boils down to','boiled down to','boiling down to']){
+    assert.deepEqual(match(text).map(m=>[m.entry.canonical,m.start,m.end]),[['boil down to',0,text.length]]);
+  }
+  for(const [surface,canonical,spans] of [
+    ['picked them up','pick up',['picked','up']],['picking it up','pick up',['picking','up']],
+    ['took that into account','take into account',['took','into account']],
+    ['take it into account','take into account',['take','into account']],
+    ['figure that out','figure out',['figure','out']],['figuring them out','figure out',['figuring','out']],
+    ['take this one into account','take into account',['take','into account']],
+  ]){
+    const text=`Read: ${surface}.`,hits=match(text).filter(m=>m.entry.kind==='phrase');
+    assert.deepEqual(hits.map(m=>[m.entry.canonical,text.slice(m.start,m.end),m.parts.map(p=>text.slice(p.start,p.end))]),[[canonical,surface,spans]]);
+    assert.ok(sameLexicalForm(canonical,surface,'动词短语'));
+  }
+  for(const text of ['picked a completely unrelated long sentence up','picked it this one up','picked him, up','picked it upside',
+    'outpicked it up','picked the book up','figured.it out','took it into accounts','designed system','Goldmans Sachs','picked-up','picked']){
+    assert.deepEqual(match(text),[],text);
+  }
+  assert.equal(sameLexicalForm('pick up','picked the book up','verb'),false);
+  assert.deepEqual((await db.snapshot()).entries.find(e=>e.canonical==='boil down to').aliases,['boil down to']);
+  await db.saveTerm({canonical:'pick up',partOfSpeech:'verb',baseMeanings:['释义']},{...selection('pick up','pick up'),targetLanguage:'de'},'german',{});
+  assert.deepEqual(makeMatcher(await db.index({targetLanguage:'de'}))('picked it up, picks up'),[]);
+});
+
 test('candidate resolution stays inside the selected occurrence and refuses invented or ambiguous locations',()=>{
   const context='A river bank. A city bank. Bank and bank.';
   const at=context.indexOf('A city'),middle=selection(context,'A city bank.',at),snippet={...middle,text:middle.selected};

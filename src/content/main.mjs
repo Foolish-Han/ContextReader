@@ -1,7 +1,7 @@
 import {makeMatcher,norm,safeUrl,locateOccurrence,expandSelection,extractSentence,expressionKind,selectionKind} from '../shared/core.mjs';
 import {completeTermSelection,selectionEdges,formKey} from '../shared/text.mjs';
 import {sand,sandDark} from '@radix-ui/colors';
-import {markTypes,markStyle,taskMark} from '../shared/marks.mjs';
+import {markTypes,markStyle,taskMark,dimMark,readingPreferences} from '../shared/marks.mjs';
 import {createSiteAdapter} from './sites.mjs';
 import {getWeReadAdapter} from './weread.mjs';
 (() => {
@@ -13,10 +13,11 @@ import {getWeReadAdapter} from './weread.mjs';
   const site=createSiteAdapter(document,location),weread=getWeReadAdapter();
   const visibleUrls=()=>weread?.visibleUrls()||site.visibleUrls();
   let pageDark=detectPageDark();
-  const markKinds=Object.keys(markTypes);
+  const markKinds=[...Object.keys(markTypes),'dimmed'],seen=new Set(),subscribers=new Set();
+  let reading=readingPreferences(),retiredMatcher,jumpAnchor;
   let entries=[],passages=[],pageTasks=[],matcher=()=>[],marks=[],nodeHits=new WeakMap(),scanTimer;
   let frame,host,shadow,nonce,initCard,pinned=false,hovering=false,anchorRect=null,visible=true,frameExpanded=false,frameWidth=430,frameHeight=240,geometryLocked=false,pendingGeometry=null;
-  let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0;
+  let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,cardKeys;
   let hoverTimer,closeTimer,hoverCandidate,pointerFrame,pointerX,pointerY,prevPointerX,prevPointerY;
   const HOVER_INTENT_MS=85,CORRIDOR_INTENT_MS=170,CARD_CACHE_LIMIT=64;
   const cardCache=new Map(),uncacheableStates=new Set(['queued','preparing','running','confirm']);
@@ -137,7 +138,7 @@ import {getWeReadAdapter} from './weread.mjs';
     geometryLocked=false;pendingGeometry=null;cancelHover();cancelClose();
     if(pointerFrame){cancelAnimationFrame(pointerFrame);pointerFrame=0;}
     host?.remove();host=null;frame=null;shadow=null;nonce=null;initCard=null;pinned=false;hovering=false;frameExpanded=false;frameWidth=430;frameHeight=240;
-    activeMarks=[];activeLayers=[];activeLayerIndex=0;
+    activeMarks=[];activeLayers=[];activeLayerIndex=0;jumpAnchor=null;cardKeys=null;
   }
   function invalidateCardCache(){cacheRevision++;cardCache.clear();}
   function rememberCard(key,record){
@@ -226,7 +227,7 @@ import {getWeReadAdapter} from './weread.mjs';
     initCard=()=>{
       if(initSent||nonce!==openNonce||frame!==openedFrame)return;
       initSent=true;
-      openedFrame.contentWindow.postMessage({type:'cr-init',nonce:openNonce,payload:{...payload,layers,activeLayer:0,maxHeight:cardMaxHeight,...(prefetched===undefined?{}:{prefetched})}},extensionOrigin);
+      openedFrame.contentWindow.postMessage({type:'cr-init',nonce:openNonce,payload:{...payload,layers,activeLayer:0,readingScaffold:reading.readingScaffold,maxHeight:cardMaxHeight,...(prefetched===undefined?{}:{prefetched})}},extensionOrigin);
     };
     frame.addEventListener('load',initCard,{once:true});
     host.addEventListener('pointerenter',()=>trackCardPointer(true));
@@ -241,7 +242,7 @@ import {getWeReadAdapter} from './weread.mjs';
     if(!layer)return;
     pinCard();
     if(index===activeLayerIndex)return;
-    activeLayerIndex=index;
+    activeLayerIndex=index;cardKeys=null;
     const openNonce=nonce,revision=++layerRevision,cached=cachedLayer(layer);
     frame.contentWindow.postMessage({type:'cr-layer',nonce:openNonce,index,payload:layer.payload,...(cached?{prefetched:cached.result}:{})},extensionOrigin);
     if(!cached)void prefetchLayer(layer,result=>{
@@ -263,11 +264,15 @@ import {getWeReadAdapter} from './weread.mjs';
       else hovering=false; // A resized iframe may move away from a stationary pointer.
     }
     if(message.type==='cr-pin')pinCard();
+    if(message.type==='cr-shortcuts'&&message.layer===activeLayerIndex)cardKeys=message.active?message:null;
     if(message.type==='cr-switch-layer')switchLayer(message.index);
     if(message.type==='cr-background'){pinned=false;window.getSelection()?.removeAllRanges();}
-    // Let the out-of-process iframe finish dispatching the closing click
-    // before detaching its input target. Never close a replacement card.
-    if(message.type==='cr-close')requestAnimationFrame(()=>{if(event.source===frame?.contentWindow)close();});
+    // Finish the cross-process click or key event before replacing its target.
+    if(message.type==='cr-close'||message.type==='cr-jump')requestAnimationFrame(()=>{
+      if(event.source!==frame?.contentWindow)return;
+      if(message.type==='cr-jump')jumpRelative(message.direction);
+      else close();
+    });
   });
   function selectionPayload(text,range,kind){
     if(weread?.containsRange(range)){const request=weread.requestForRange(range,kind);if(request)return request;}
@@ -279,7 +284,7 @@ import {getWeReadAdapter} from './weread.mjs';
       raw=scope.text;({start,end}=offsets);
     }
     text=norm(raw.slice(start,end));
-    const sentence=extractSentence(raw,start,end,2200)||text;
+    const sentence=extractSentence(raw,start,end,2200,reading.targetLanguage)||text;
     const original=norm(raw),edges=selectionEdges(raw,start,end);
     let context=original;
     if(original.length>3000){
@@ -287,13 +292,20 @@ import {getWeReadAdapter} from './weread.mjs';
       const from=Math.max(0,Math.min(at-Math.floor((3000-text.length)/2),original.length-3000));
       context=norm(original.slice(from,from+3000));
     }
-    return {kind:kind||selectionKind(text),selected:text,sentence,context,...edges,source:site.canonicalSource(node,location.href,document.title)};
+    return {kind:kind||selectionKind(text,reading.targetLanguage),selected:text,sentence,context,...edges,source:site.canonicalSource(node,location.href,document.title)};
   }
   function openSelection(original,rect,{autoSubmit=false}={},anchorNode){
     if(!original?.selected)return;
-    let request=completeTermSelection(original);
-    const matches=request.kind==='term'?matcher(request.selected).filter(m=>m.start===0&&m.end===request.selected.length):[];
-    if(matches.length===1)request={...request,entryId:matches[0].entry.id};
+    let request=completeTermSelection(original,reading.targetLanguage);
+    if(request.kind==='term'){
+      const exact=match=>match(request.selected).filter(m=>m.start===0&&m.end===request.selected.length);
+      let matches=exact(matcher);
+      if(!matches.length){
+        retiredMatcher??=makeMatcher(entries.filter(e=>e.stage==='internalized').map(e=>({...e,stage:'active'})));
+        matches=exact(retiredMatcher);
+      }
+      if(matches.length===1)request={...request,entryId:matches[0].entry.id};
+    }
     open({mode:'selection',request,completedWord:request.selected.length>original.selected.length,autoSubmit},rect,true,[],anchorNode);
   }
   function showSelection(fallback='',options={}){
@@ -342,12 +354,15 @@ import {getWeReadAdapter} from './weread.mjs';
   }
   async function refresh(){
     if(!enabled)return;
-    const revision=++indexRevision,urls=visibleUrls(),indexRead=call('CR_GET_INDEX');
+    const revision=++indexRevision,urls=visibleUrls();
     void refreshPage(urls);
     try{
-      const index=await indexRead;
+      const [index,next,policy]=await Promise.all([call('CR_GET_INDEX'),call('CR_READING_LOCALE'),call('CR_READING_POLICY')]);
       if(!enabled||revision!==indexRevision)return;
-      entries=index;matcher=makeMatcher(entries);scheduleScan();
+      const intensityChanged=reading.readingIntensity!==next.readingIntensity;
+      reading={...next,dimRepeats:policy.dimRepeats};
+      if(intensityChanged)updateHighlightStyles();
+      entries=index;matcher=makeMatcher(entries);retiredMatcher=null;scheduleScan();
     }catch{}
   }
   function scan(){
@@ -358,16 +373,17 @@ import {getWeReadAdapter} from './weread.mjs';
     // Discovery runs inside the fixed scan throttle, including on an empty index.
     if(signature!==lastVisibleUrls)void refreshPage(urls,signature);
     marks=[];overlaps=[];captionMarks=[];captionOverlaps=[];nodeHits=new WeakMap();
-    if(!entries.length&&!pageTasks.length&&!passages.length){clearHighlights();site.layoutCaptions?.(true);return;}
+    seen.clear();
+    if(!entries.length&&!pageTasks.length&&!passages.length){clearHighlights();site.layoutCaptions?.(true);notifyPage();return;}
     const root=document.body;if(!root)return;if(!style.isConnected)document.documentElement.append(style);
-    collectMarks(root,marks,overlaps);
+    collectMarks(root,marks,overlaps,seen);
     if(!visible)clearHighlights();
     else{
-      weread?.paintMarks(marks,overlaps);
+      weread?.paintMarks(marks,overlaps,reading.readingIntensity);
       if(window.CSS?.highlights&&window.Highlight){
         for(const kind of markKinds){
           const highlight=new Highlight();
-          highlight.priority=markTypes[kind].priority;
+          highlight.priority=markTypes[kind]?.priority??0;
           CSS.highlights.set('context-reader-'+kind,highlight);
         }
         paint(marks,overlaps,'add');
@@ -379,7 +395,7 @@ import {getWeReadAdapter} from './weread.mjs';
       scanCaptions();
     }else reportAnchors();
   }
-  function collectMarks(root,marks,overlapRanges){
+  function collectMarks(root,marks,overlapRanges,encountered){
     const caption=root!==document.body,firstMark=marks.length;
     const blocks=new Map(),{nodes:allNodes,info}=readingUnits(root,!caption);
     for(const node of allNodes){const {block}=info(node);if(!blocks.has(block))blocks.set(block,[]);blocks.get(block).push(node);}
@@ -431,25 +447,34 @@ import {getWeReadAdapter} from './weread.mjs';
         while(scope.barriers[nextBarrier]<=match.start)nextBarrier++;
         if(scope.barriers[nextBarrier]<match.end)continue;
         const mark=add(match,scope);if(!mark)continue;
+        if(match.parts){
+          mark.ranges=match.parts.map(part=>add(part,scope)?.range);
+          if(mark.ranges.some(range=>!range))continue;
+        }
         mark.kind=expressionKind(mark.entry)==='word'?'known':'phrase';
+        mark.dimmed=dimMark(mark.entry,encountered,reading.dimRepeats);
         mark.companions=[];
         marks.push(mark);
-        // Matcher offsets are sorted by start. All intersections with this
-        // match begin here, so merge their union before moving to the next.
+        // Keep one hover target and one count. Intersect ink spans only,
+        // not the pronouns between a verb and its particle.
         active=active.filter(other=>other.end>mark.start);
-        let end=mark.start;
         for(const other of active){
           if(other.entry.id===mark.entry.id)continue;
-          mark.companions.push(other);other.companions.push(mark);
-          end=Math.max(end,Math.min(other.end,mark.end));
+          let touches=false;
+          for(const a of mark.parts||[mark])for(const b of other.parts||[other]){
+            const start=Math.max(a.start,b.start),end=Math.min(a.end,b.end);
+            if(start>=end)continue;
+            touches=true;
+            if(!mark.dimmed&&!other.dimmed)intersections.push({start,end});
+          }
+          if(touches){mark.companions.push(other);other.companions.push(mark);}
         }
         active.push(mark);
-        if(end===mark.start)continue;
-        const previous=intersections.at(-1);
-        if(previous&&previous.end>=mark.start)previous.end=Math.max(previous.end,end);
-        else intersections.push({start:mark.start,end});
       }
-      for(const intersection of intersections){
+      intersections.sort((a,b)=>a.start-b.start);
+      for(let i=0;i<intersections.length;i++){
+        const intersection=intersections[i];
+        while(intersections[i+1]?.start<=intersection.end)intersection.end=Math.max(intersection.end,intersections[++i].end);
         const mark=add(intersection,scope);if(mark)overlapRanges.push(mark);
       }
     }
@@ -464,10 +489,13 @@ import {getWeReadAdapter} from './weread.mjs';
   }
   function paint(items,intersections,operation){
     if(!visible||!window.CSS?.highlights)return;
-    for(const {kind,range,rows} of items){
-      if(rows)continue;
-      CSS.highlights.get('context-reader-'+kind)?.[operation](range);
-      if(kind==='phrase')CSS.highlights.get('context-reader-known')?.[operation](range);
+    for(const mark of items){
+      if(mark.rows)continue;
+      const kind=mark.dimmed?'dimmed':mark.kind;
+      for(const range of mark.ranges||[mark.range]){
+        CSS.highlights.get('context-reader-'+kind)?.[operation](range);
+        if(kind==='phrase')CSS.highlights.get('context-reader-known')?.[operation](range);
+      }
     }
     const overlap=CSS.highlights.get('context-reader-overlap');
     if(overlap)for(const {range,rows} of intersections)if(!rows)overlap[operation](range);
@@ -479,14 +507,18 @@ import {getWeReadAdapter} from './weread.mjs';
     paint(captionMarks,captionOverlaps,'delete');
     for(const mark of captionMarks)for(const node of mark.hitNodes)nodeHits.delete(node);
     captionMarks=[];captionOverlaps=[];
+    const captionSeen=new Set();
+    // Caption churn must not copy or rescan the page-wide vocabulary.
+    const encountered={has:id=>seen.has(id)||captionSeen.has(id),add:id=>captionSeen.add(id)};
     for(const root of captionRoots){
       if(!root.isConnected||!root.matches(site.caption)){captionRoots.delete(root);continue;}
-      collectMarks(root,captionMarks,captionOverlaps);
+      collectMarks(root,captionMarks,captionOverlaps,encountered);
     }
     paint(captionMarks,captionOverlaps,'add');
     reportAnchors();
   }
   function reportAnchors(){
+    notifyPage();
     if(!pageTasks.length)return;
     const found=[...new Set([...marks,...captionMarks].filter(m=>m.task).map(m=>m.task.id))],anchorsSignature=JSON.stringify([lastLocation,pageUrls,pageTasks.map(t=>t.id),found]);
     if(anchorsSignature!==lastAnchors){
@@ -521,10 +553,11 @@ import {getWeReadAdapter} from './weread.mjs';
   }
   function updateHighlightStyles(){
     const captions=site.caption?`:is(${site.caption},${site.caption} *)`:'';
+    const css=(kind,dark)=>markStyle(kind==='dimmed'?'known':kind,dark,reading.readingIntensity,kind==='dimmed');
     style.textContent=(site.selectable?`:is(${site.selectable}),:is(${site.selectable}) *{-webkit-user-select:text!important;user-select:text!important;cursor:text;}`:'')+
-      (site.captionStyles||'')+(weread?.markStyles(markTypes,pageDark)||'')+
-      markKinds.map(kind=>`::highlight(context-reader-${kind}){${markStyle(kind,pageDark)}}`+
-        (captions?`${captions}::highlight(context-reader-${kind}){${markStyle(kind,true)}}`:'')).join('')+
+      (site.captionStyles||'')+(weread?.markStyles(markKinds,pageDark,reading.readingIntensity)||'')+
+      markKinds.map(kind=>`::highlight(context-reader-${kind}){${css(kind,pageDark)}}`+
+        (captions?`${captions}::highlight(context-reader-${kind}){${css(kind,true)}}`:'')).join('')+
       '@media(forced-colors:active){'+markKinds.map(kind=>`::highlight(context-reader-${kind}){background-color:Highlight!important;color:HighlightText!important;text-decoration-color:HighlightText!important;}`).join('')+'}';
   }
   function syncPageTheme(){
@@ -543,7 +576,7 @@ import {getWeReadAdapter} from './weread.mjs';
   const rowAtPoint=(mark,x,y)=>mark.rows?.find(row=>inRect(x,y,row.getBoundingClientRect()));
   function marksAtPoint(x,y){
     const exact=new Set();
-    const hitsPoint=mark=>[...mark.range.getClientRects()].some(rect=>inRect(x,y,rect));
+    const hitsPoint=mark=>(mark.ranges||[mark.range]).some(range=>[...range.getClientRects()].some(rect=>inRect(x,y,rect)));
     const caret=document.caretPositionFromPoint?.(x,y),r=caret?{startContainer:caret.offsetNode,startOffset:caret.offset}:document.caretRangeFromPoint?.(x,y);
     for(const {from,to,mark} of r&&nodeHits.get(r.startContainer)||[]){
       if(r.startOffset>=from&&r.startOffset<=to&&hitsPoint(mark))exact.add(mark);
@@ -619,6 +652,19 @@ import {getWeReadAdapter} from './weread.mjs';
   document.addEventListener('keydown',event=>{
     if(event.isComposing||event.keyCode===229)return;
     if(event.key==='Escape')close();
+    if(!enabled||!visible||!event.isTrusted||event.defaultPrevented||event.repeat||event.metaKey||event.ctrlKey||
+      event.composedPath().some(n=>n.isContentEditable||n.matches?.('input,textarea,select,[role="textbox"]')))return;
+    if(event.altKey&&!event.shiftKey&&['KeyJ','KeyK'].includes(event.code)){
+      if(jumpRelative(event.code==='KeyJ'?1:-1)){event.preventDefault();event.stopPropagation();}
+      return;
+    }
+    if(cardKeys&&!event.altKey&&activeMarks[activeLayerIndex]?.entry&&
+      (event.code==='KeyS'||!event.shiftKey&&(['KeyM','KeyH','KeyU'].includes(event.code)||event.code==='Space'&&cardKeys.reveal))){
+      event.preventDefault();event.stopPropagation();
+      // Runtime-only channel: a web parent must not be able to synthesize M.
+      chrome.runtime.sendMessage({type:'CR_CARD_SHORTCUT',nonce,code:event.code,shift:event.shiftKey}).catch(()=>{});
+      return;
+    }
     if(media&&[' ','k','K','MediaPlayPause'].includes(event.key)&&!event.target.closest?.('input,textarea,[contenteditable="true"]'))media.pausedByCR=false;
   },true);
   document.addEventListener('pointerdown',event=>{
@@ -633,7 +679,11 @@ import {getWeReadAdapter} from './weread.mjs';
   for(const type of ['yt-navigate-finish','turbo:load','soft-nav:end'])document.addEventListener(type,()=>{
     if(enabled){syncLocation(true);scheduleScan();}
   });
-  window.addEventListener('scroll',()=>{if(location.href!==lastHref&&safeUrl(location.href)!==lastLocation)onRouteChange();if(!pinned)close();},{passive:true,capture:true});
+  window.addEventListener('scroll',()=>{
+    if(location.href!==lastHref&&safeUrl(location.href)!==lastLocation)onRouteChange();
+    if(!pinned)close();
+    else if(jumpAnchor){anchorRect=jumpAnchor.getBoundingClientRect();position(frameHeight,frameWidth);}
+  },{passive:true,capture:true});
   window.addEventListener('resize',()=>{if(!frame)return;if(!pinned){close();return;}position(frameHeight||host.clientHeight,frameWidth||(frameExpanded?478:430));});
   const ownNode=node=>node===style||node.id==='context-reader-host'||weread&&node.closest?.('#context-reader-weread-text');
   // Live DOM Ranges can collapse onto a *connected* parent when a virtual
@@ -701,10 +751,68 @@ import {getWeReadAdapter} from './weread.mjs';
     }
     else{invalidateCardCache();observer.disconnect();site.layoutCaptions?.(false);clearTimeout(scanTimer);scanTimer=null;close();marks=[];nodeHits=new WeakMap();entries=[];matcher=()=>[];clearHighlights();style.remove();}
   }
-  const pageState=()=>{
-    const all=captionMarks.length?[...marks,...captionMarks]:marks;
-    return {enabled,marks:enabled&&visible,count:all.filter(m=>!m.task).length,pendingCount:all.filter(m=>m.task).length,...(weread?{readingSupport:weread.state()}:{})};
-  };
-  chrome.runtime.onMessage.addListener((message,_sender,respond)=>{if(message.type==='CR_APPEARANCE_CHANGED'){appearancePreference=message.appearance;updateAppearance();respond({ok:true});}if(message.type==='CR_INDEX_CHANGED'){invalidateCardCache();void refresh();respond({ok:true});}if(message.type==='CR_EXPLAIN_SELECTION'){showSelection(message.text,{autoSubmit:true});respond({ok:enabled});}if(message.type==='CR_PAGE_STATE')respond(pageState());if(message.type==='CR_READING_CHANGED'){policyRevision++;applyEnabled(message.enabled);respond(pageState());}if(message.type==='CR_TOGGLE_MARKS'){if(enabled){visible=!visible;scan();close();}respond(pageState());}});
+  const allMarks=()=>captionMarks.length?[...marks,...captionMarks]:marks;
+  function pageState(){
+    const expressions=new Map();
+    let count=0,pendingCount=0;
+    if(enabled)for(const {task,entry,surface} of allMarks()){
+      if(task){pendingCount++;continue;}
+      count++;
+      if(!entry)continue;
+      if(!expressions.has(entry.id))expressions.set(entry.id,{id:entry.id,canonical:entry.canonical,surface,stage:entry.stage,
+        targetLanguage:entry.targetLanguage,meaning:entry.baseMeanings?.[0]||'',count:0});
+      expressions.get(entry.id).count++;
+    }
+    return {enabled,marks:enabled&&visible,count,pendingCount,expressions:[...expressions.values()],...(weread?{readingSupport:weread.state()}:{})};
+  }
+  function notifyPage(){
+    if(!subscribers.size)return;
+    const state=pageState();
+    for(const port of subscribers)port.postMessage(state);
+  }
+  chrome.runtime.onConnect.addListener(port=>{
+    if(port.name!=='cr-page'||port.sender.url!==chrome.runtime.getURL('popup.html'))return;
+    subscribers.add(port);port.onDisconnect.addListener(()=>subscribers.delete(port));
+    port.postMessage(pageState());
+  });
+  const jumpTarget=mark=>mark.rows?.[0]||mark.ranges?.[0]||mark.range;
+  function jump(mark){
+    const target=jumpTarget(mark),element=target.startContainer?.parentElement||target;
+    const behavior=matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth';
+    if(element.getBoundingClientRect().height>innerHeight)window.scrollBy({top:target.getBoundingClientRect().top-innerHeight/2,behavior});
+    else element.scrollIntoView({block:'center',inline:'nearest',behavior});
+    open(markPayload(mark,false),target.getBoundingClientRect(),true,[mark]);
+    jumpAnchor=target;
+    return true;
+  }
+  function jumpRelative(direction){
+    if(!enabled||!visible)return false;
+    const items=allMarks().filter(m=>m.entry&&!detached(m));
+    if(!items.length)return false;
+    const current=activeMarks[activeLayerIndex],index=current?items.findIndex(m=>sameMark(m,current)):-1;
+    if(index!==-1)return jump(items[(index+direction+items.length)%items.length]);
+    const next=direction===1?items.find(m=>jumpTarget(m).getBoundingClientRect().top>=0):items.findLast(m=>jumpTarget(m).getBoundingClientRect().bottom<=innerHeight);
+    return jump(next||items.at(direction===1?0:-1));
+  }
+  chrome.runtime.onMessage.addListener((message,_sender,respond)=>{
+    switch(message.type){
+      case 'CR_APPEARANCE_CHANGED':appearancePreference=message.appearance;updateAppearance();respond({ok:true});break;
+      case 'CR_INDEX_CHANGED':invalidateCardCache();void refresh();respond({ok:true});break;
+      case 'CR_EXPLAIN_SELECTION':showSelection(message.text,{autoSubmit:true});respond({ok:enabled});break;
+      case 'CR_PAGE_STATE':respond(pageState());break;
+      case 'CR_ACTIVE_REVISIT':{
+        const layer=activeLayers[activeLayerIndex]?.payload;
+        const request=layer?.mode==='known'&&layer.entry?.id===message.id&&nonce===message.nonce&&layer.request;
+        respond(request?{...request.source,sentenceHint:request.sentence}:null);break;
+      }
+      case 'CR_READING_CHANGED':policyRevision++;applyEnabled(message.enabled);notifyPage();respond(pageState());break;
+      case 'CR_TOGGLE_MARKS':if(enabled){visible=!visible;scan();close();}respond(pageState());break;
+      case 'CR_JUMP_TO_MARK':{
+        const items=enabled&&visible?allMarks().filter(m=>m.entry?.id===message.entryId&&!detached(m)):[];
+        const index=message.occurrenceIndex%items.length;
+        respond(items[index]&&jump(items[index])?{index,count:items.length}:null);break;
+      }
+    }
+  });
   void call('CR_READING_POLICY').then(policy=>{if(!policyRevision)applyEnabled(policy.enabled);if(enabled&&window.getSelection()?.toString().trim())showSelection();}).catch(()=>{});
 })();

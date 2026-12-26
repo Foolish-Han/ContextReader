@@ -28,7 +28,20 @@ export const $=selector=>document.querySelector(selector);
 export function announce(text){const node=$('#live-status');if(node)node.textContent=node.textContent===text?text+'\u00a0':text;}
 export function flash(text,error=false){const node=$('#status');if(node){node.textContent=text;node.className=error?'status error':'status';node.setAttribute('role',error?'alert':'status');}}
 export function brand(){return `<a class="wordmark" href="library.html" target="_blank" rel="noopener"><span class="brand-mark">${bookIcon}</span><span>语境</span><span class="brand-name">Context Reader</span></a>`;}
-export function wireTabs(root,onSelect){const tabs=[...root.querySelectorAll('[data-tab]')];tabs.forEach((button,i)=>{button.id='entry-tab-'+button.dataset.tab;button.tabIndex=button.getAttribute('aria-selected')==='true'?0:-1;button.setAttribute('aria-controls','entry-panel');button.addEventListener('click',()=>onSelect(button.dataset.tab));button.addEventListener('keydown',event=>{const keys=['ArrowLeft','ArrowRight','Home','End'];if(!keys.includes(event.key))return;event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(i+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;const name=tabs[next].dataset.tab;onSelect(name);root.querySelector('[data-tab="'+name+'"]')?.focus();});});}
+export function wireTabs(root,onSelect){
+ const tabs=[...root.querySelectorAll('[data-tab]')];
+ tabs.forEach((button,i)=>{
+  button.id='entry-tab-'+button.dataset.tab;button.tabIndex=button.getAttribute('aria-selected')==='true'?0:-1;
+  button.setAttribute('aria-controls','entry-panel');
+  button.addEventListener('click',()=>onSelect(button.dataset.tab));
+  button.addEventListener('keydown',event=>{
+   if(event.isComposing||event.keyCode===229||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+   event.preventDefault();
+   const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(i+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
+   const name=tabs[next].dataset.tab;onSelect(name);root.querySelector('[data-tab="'+name+'"]')?.focus();
+  });
+ });
+}
 
 const unsupportedSpeech='此浏览器无法播放发音。';
 const unavailableSpeech='此设备没有可播放的发音。';
@@ -87,7 +100,7 @@ export async function speakExpression(text,lang,button){
  const play=voice=>{
   const utterance=new Utterance(text);
   utterance.lang=lang==='en'&&!voice?'en-US':lang;
-  utterance.rate=speechRateFor(text);
+  utterance.rate=speechRateFor(text,lang);
   if(voice)utterance.voice=voice;
   return playUtterance(synthesis,utterance,signal);
  };

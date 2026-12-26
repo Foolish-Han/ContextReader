@@ -282,7 +282,7 @@ try{
   page=await context.newPage();try{await page.goto(fixtureUrl+'?early-paint',{waitUntil:'domcontentloaded'});await page.waitForFunction(()=>window.fixture.glyphs.length>0);assert.ok(await worker.evaluate(async()=>{for(let n=0;n<100;n++){if(globalThis.__wereadPolicyReads>0)return true;await new Promise(r=>setTimeout(r,10));}return false;}),'the startup policy read must be held until after the first paint');assert.equal(await page.locator('[data-cr-weread-glyph]').count(),0);}finally{await worker.evaluate(()=>{chrome.storage.local.get=globalThis.__wereadPolicyGet;globalThis.__releaseWereadPolicy();delete globalThis.__wereadPolicyGet;delete globalThis.__releaseWereadPolicy;});}
   const tabId=await library.evaluate(async url=>(await chrome.tabs.query({url:'https://weread.qq.com/*'})).find(t=>t.url===url).id,page.url());let state;const deadline=Date.now()+5000;while(Date.now()<deadline){state=await library.evaluate(tabId=>chrome.tabs.sendMessage(tabId,{type:'CR_PAGE_STATE'}),tabId).catch(()=>null);if(state?.readingSupport?.needsRefresh)break;await page.waitForTimeout(25);}
   assert.equal(state?.readingSupport?.needsRefresh,true,'late policy must report that the existing bitmap needs a new draw');report.latePolicyState=state;assert.equal(state.readingSupport.ready,false);assert.equal(await page.locator('[data-cr-weread-glyph]').count(),0);assert.deepEqual(await page.evaluate(()=>window.__wereadValidationSnapshot.canvases),[]);assert.equal(calls,0);
-  const popup=await context.newPage();await worker.evaluate(id=>chrome.tabs.update(id,{active:true}),tabId);await popup.goto(origin+'/popup.html');await popup.locator('#status').filter({hasText:'尚未捕获正文'}).waitFor();await popup.close();
+  const popup=await context.newPage();await worker.evaluate(id=>chrome.tabs.update(id,{active:true}),tabId);await popup.goto(origin+'/popup.html');await popup.locator('#site-hint').filter({hasText:'尚未捕获正文'}).waitFor();await popup.close();
   await page.locator('#redraw').click();await page.waitForFunction(()=>[...document.querySelectorAll('[data-cr-weread-scope]')].some(p=>p.textContent.includes('fortune')));assert.equal((await library.evaluate(tabId=>chrome.tabs.sendMessage(tabId,{type:'CR_PAGE_STATE'}),tabId)).readingSupport.ready,true);assert.equal(calls,0);await page.close();pass('early paint before delayed site policy stays uncaptured, shows refresh guidance and recovers on explicit redraw without inference');
  }
  page=await context.newPage();await page.goto(live?previewUrl:fixtureUrl,{waitUntil:'domcontentloaded',timeout:60000});
@@ -304,7 +304,15 @@ try{
  if(!live){assert.equal(submitted[0].context,paragraph);assert.equal(submitted[0].sentence,paragraph.slice(0,paragraph.indexOf('. The whole')+1));assert.equal(submitted[0].context.includes('NATIVE_HIDDEN_TRANSLATION'),false);assert.ok(submitted[0].context.includes('original ending.'));}
  const saved=await rpc('CR_SNAPSHOT'),savedContext=saved.contexts.find(c=>c.surface==='fortune');assert.equal(savedContext.source.url,live?previewUrl:fixtureUrl);
  report.explanation={selected:submitted[0].selected,context:submitted[0].context,source:submitted[0].source};pass('explicit explanation stores original source and full original paragraph beyond visible lines, excluding hidden translations');
- await closeCard();await dismissNative();const marks=await page.evaluate(mirrorMarks);assert.ok(marks.length>=1);
+ await closeCard();await dismissNative();
+ if(!live){
+  await page.waitForFunction(()=>document.querySelectorAll('[data-cr-weread-mark="dimmed"]').length===1);
+  assert.equal(await page.locator('[data-cr-weread-mark="dimmed"] [data-cr-ink]').count(),0);
+  assert.deepEqual((await page.evaluate(mirrorMarks)).map(m=>m.text),['fortune']);
+  await rpc('CR_SET_READING_PREFERENCES',{dimRepeats:false});
+  await page.waitForFunction(fortuneMarked,2);
+ }
+ const marks=await page.evaluate(mirrorMarks);assert.ok(marks.length>=1);
  if(!live){
   assert.deepEqual(marks.map(m=>m.text),['fortune','fortune']);
   assert.equal(await page.locator('[data-cr-weread-mark="pending"]').count(),0);

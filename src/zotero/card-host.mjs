@@ -164,7 +164,9 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     if(!host)return;
     const rect=measureAnchor?.();
     if(rect)anchorRect=rect;
-    else if(measureAnchor&&!pinned){close();return;}
+    // A mark can disappear during a stage change before the card's pin
+    // message arrives. Keep the last rect while the reader is interacting.
+    else if(measureAnchor&&!pinned&&!hovering&&!geometryLocked){close();return;}
     position(frameHeight,frameWidth);
   }
 

@@ -2,11 +2,11 @@ import {
   rpc,announce,wireTabs,wireReadingTools,candidateCollection,rememberDisclosures,restoreDisclosures,
 } from './client.mjs';
 import {onPlatformMessage,postToCardHost,onCardHostMessage} from './platform.mjs';
-import {escapeHtml as e,norm,expandSelection,passageCandidateRequest} from '../shared/core.mjs';
+import {escapeHtml as e,norm,expandSelection,passageCandidateRequest,entryStage,entryTargetLang,entryNativeLang} from '../shared/core.mjs';
 import {formKey} from '../shared/text.mjs';
 import {
   closeIcon,bookIcon,quote,historyHtml,learningHtml,termHeading,baseMeaning,
-  componentsHtml,backfillStrip,contextUncertainty,copyButton,candidatesHtml,
+  componentsHtml,backfillStrip,contextUncertainty,copyButton,candidatesHtml,contextCues,sourceLink,stageControl,
 } from './components.mjs';
 import {taskLabel,taskActions,liveStates} from './tasks.mjs';
 import {icon} from './icons.mjs';
@@ -24,6 +24,64 @@ const parentMessage=(type,payload={})=>postToCardHost({type,nonce,...payload});
 let init,busy=false,lastHeight=0,lastWidth=0,lastExpanded=false,desiredWidth=430,readRevision=0,lastMarkup='',renderedLayer,readingPinned=false;
 let prefetchPending=false,fallbackTimer,refreshTimer,trackedTaskId='',historicalBackfill=false;
 function pinReading(){readingPinned=true;parentMessage('cr-pin');}
+let revealTimer,revisitTimer,undoTimer,encounter;
+function resetEncounter(){
+  clearTimeout(revealTimer);clearTimeout(revisitTimer);clearTimeout(undoTimer);
+  encounter=null;state.revealed=false;state.undo=null;
+}
+function observeEncounter(data,echo){
+  if(init.mode!=='known'||!data?.entry||encounter?.id===data.entry.id)return;
+  const {id}=data.entry,{source,sentence}=init.request;
+  const record=encounter={id,echo};
+  revisitTimer=setTimeout(()=>{
+    if(encounter!==record||document.hidden)return;
+    void rpc('CR_RECORD_REVISIT',{id,nonce,...source,sentenceHint:sentence}).catch(error=>announce(error.message));
+  },600);
+}
+function reveal(){
+  if(!root.querySelector('#reveal'))return;
+  clearTimeout(revealTimer);state.revealed=true;
+  render({preserveScroll:true});
+}
+async function changeStage(stage){
+  const entry=state.data?.entry;
+  if(!entry||busy||entryStage(entry)===stage)return;
+  const previous=entryStage(entry);
+  pinReading();busy=true;beginWrite();
+  try{
+    await rpc('CR_SET_STAGE',{id:entry.id,stage});
+    if(state.data?.entry?.id!==entry.id)return;
+    Object.assign(state.data.entry,{stage,paused:stage==='paused'});
+    clearTimeout(undoTimer);state.undo=null;
+    if(stage==='internalized'){
+      state.undo=previous;
+      undoTimer=setTimeout(()=>{state.undo=null;render({preserveScroll:true});},4000);
+    }
+    render({preserveScroll:true});
+  }catch(error){showActionError(error);}
+  finally{busy=false;}
+}
+const shortcutsActive=()=>!!state.data?.entry&&!state.readError&&!!root.querySelector('.stage-control');
+const editing=el=>el?.isContentEditable||el?.closest('input,textarea,select,[role="textbox"]');
+function shortcut(code,shift){
+  if(!shortcutsActive()||editing(document.activeElement))return false;
+  if(code==='KeyS'){
+    const accent=shift?'en-GB':'en-US';
+    const chip=root.querySelector(`.term-heading [data-lang="${accent}"]`)||root.querySelector('.term-heading [data-speak]');
+    chip?.click();return !!chip;
+  }
+  if(shift)return false;
+  if(code==='Space'&&root.querySelector('#reveal')){reveal();return true;}
+  if(code==='KeyM'){
+    void changeStage(entryStage(state.data.entry)==='internalized'?state.undo||'active':'internalized');
+    return true;
+  }
+  if(code!=='KeyU'&&code!=='KeyH')return false;
+  pinReading();state.expanded=true;state.tab=code==='KeyU'?'usage':'history';
+  render({focusId:'entry-tab-'+state.tab});
+  root.querySelector('.detail-navigation')?.scrollIntoView({block:'nearest'});
+  return true;
+}
 
 // Pointer events inside a browsing context don't reach the embedding host.
 document.documentElement.addEventListener('pointerenter',()=>parentMessage('cr-pointer',{inside:true}));
@@ -46,8 +104,16 @@ root.addEventListener('pointerleave',()=>{if(interactionActive)finishInteraction
 document.addEventListener('pointerup',finishInteraction,{capture:true});
 document.addEventListener('pointercancel',finishInteraction,{capture:true});
 root.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)&&event.target.closest('button,summary'))beginInteraction();},{capture:true});
-document.addEventListener('keyup',event=>{if(['Enter',' '].includes(event.key))finishInteraction();},{capture:true});
-window.addEventListener('blur',finishInteraction);
+// A jump replaces this iframe. Keep it alive for both halves of the trusted key press.
+let jumpKey;
+document.addEventListener('keyup',event=>{
+  if(['Enter',' '].includes(event.key))finishInteraction();
+  if(!event.isTrusted||!jumpKey||event.code!==jumpKey)return;
+  jumpKey=null;
+  if(!event.isComposing&&event.keyCode!==229&&!editing(event.target))
+    parentMessage('cr-jump',{direction:event.code==='KeyJ'?1:-1});
+},{capture:true});
+window.addEventListener('blur',()=>{jumpKey=null;finishInteraction();});
 
 function naturalHeight(){
   const bodyH=Math.ceil(document.body.getBoundingClientRect().height);
@@ -64,7 +130,16 @@ function reportSize(){
 }
 new ResizeObserver(reportSize).observe(document.body);
 document.addEventListener('keydown',event=>{
+  if(event.isComposing||event.keyCode===229||event.defaultPrevented||event.repeat||!event.isTrusted)return;
   if(event.key==='Escape'){parentMessage('cr-close');return;}
+  if(event.ctrlKey||event.metaKey||editing(event.target))return;
+  if(event.altKey){
+    if(!event.shiftKey&&['KeyJ','KeyK'].includes(event.code)){
+      event.preventDefault();jumpKey=event.code;
+    }
+    return;
+  }
+  if(!(event.code==='Space'&&event.target.closest('button,a,summary'))&&shortcut(event.code,event.shiftKey)){event.preventDefault();return;}
   if(event.key==='Enter'&&init?.mode==='selection'&&!event.target.closest('button,a,summary,input,textarea')){
     const runButton=root.querySelector('.selection-footer #run');
     if(runButton){event.preventDefault();runButton.click();}
@@ -78,7 +153,7 @@ root.addEventListener('click',event=>{
 },{capture:true});
 root.addEventListener('keydown',event=>{
   const pill=event.target.closest('.layer-pill');
-  if(!pill||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+  if(event.isComposing||event.keyCode===229||!pill||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
   const buttons=[...pill.parentElement.querySelectorAll('.layer-pill')],i=buttons.indexOf(pill);
   const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(i+(event.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;
   event.preventDefault();buttons[next].focus({preventScroll:true});
@@ -102,7 +177,7 @@ onCardHostMessage(nonce,message=>{
     return;
   }
   if(message.type==='cr-layer'&&init){
-    stopPrefetch();clearTimeout(refreshTimer);readRevision++;
+    stopPrefetch();clearTimeout(refreshTimer);readRevision++;resetEncounter();
     readingPinned=true;
     init={...init,...message.payload,activeLayer:message.index};
     Object.assign(state,{expanded:false,tab:'usage',checking:message.prefetched===undefined,data:null,task:null,request:null,readError:'',submitError:'',actionError:''});
@@ -156,7 +231,16 @@ function bind(){
   click('#close',()=>parentMessage('cr-close'));
   click('#run',()=>submit(init.request));
   click('#sentence',expandToSentence);
-  click('#expand',event=>{state.expanded=true;pinReading();render(event.detail===0?{focusId:'entry-tab-usage'}:{});});
+  click('#expand',event=>{state.expanded=true;pinReading();render(event.detail===0?{focusId:'entry-tab-'+state.tab}:{});});
+  click('#reveal',reveal);
+  const hint=root.querySelector('#reveal');
+  parentMessage('cr-shortcuts',{layer:init.activeLayer,active:shortcutsActive(),reveal:!!hint});
+  hint?.addEventListener('pointerenter',event=>{
+    if(event.pointerType==='mouse')revealTimer=setTimeout(()=>{if(hint.isConnected)reveal();},400);
+  });
+  hint?.addEventListener('pointerleave',()=>clearTimeout(revealTimer));
+  root.querySelectorAll('[data-stage]').forEach(button=>button.onclick=()=>changeStage(button.dataset.stage));
+  click('#undo-stage',()=>changeStage(state.undo));
   click('#collapse',event=>{state.expanded=false;render(event.detail===0?{focusId:'expand'}:{});});
   click('#settings',()=>rpc('CR_OPEN_SETTINGS').catch(showActionError));
   click('#library',()=>rpc('CR_OPEN_LIBRARY',{id:state.data?.entry?.id}).catch(showActionError));
@@ -179,15 +263,30 @@ function bind(){
 const readRetry=()=>`<p class="status error" role="alert">${e(state.readError)}</p><button type="button" class="small-button" id="retry-read">重新读取</button>`;
 const actionError=()=>state.actionError?`<p class="status error card-action-error" role="alert">${e(state.actionError)}</p>`:'';
 function knownCard(entry,current,contexts){
-  const uncertainty=contextUncertainty(current,entry);
-  const currentHtml=current?`<section class="current-context"><h2>此处含义</h2><p class="context-meaning">${e(current.meaning)}</p>
+  const uncertainty=contextUncertainty(current,entry),lang=entryTargetLang(entry);
+  const echo=encounter?.echo;
+  const previous=echo?.source?contexts.find(c=>c.id===echo.contextId):contexts.find(c=>c.id!==current?.id);
+  const clue=current||previous||contexts[0];
+  const direct=init.mode==='known'&&init.readingScaffold==='l2-first';
+  const concealed=direct&&!state.revealed&&!state.expanded;
+  const memory=init.mode==='known'&&(echo?.source||previous)?`<aside class="memory-echo">
+    <div>${icon('quote')}<span>${(echo?.distinctOrigins||entry.distinctOrigins)>1?`跨 ${echo?.distinctOrigins||entry.distinctOrigins} 处来源`:'又见面了'}</span>
+      <span>上次在</span>${sourceLink(echo?.source||previous.source)}</div>
+    ${!concealed&&previous?.meaning?`<p dir="auto">${e(previous.meaning)}</p>`:''}
+  </aside>`:'';
+  const hints=direct&&clue?`<section class="direct-reading">
+    ${clue.l2Gloss?`<p lang="${lang}" dir="auto">${!current?'<span>上次用法</span> ':''}${e(clue.l2Gloss)}</p>`:''}
+    ${concealed&&clue.sentence?quote(clue.sentence,clue.selected||clue.surface,clue):''}
+  </section>`:'';
+  const currentHtml=current?`<section class="current-context"><h2>此处含义${current.senseRelation==='new-sense'?'<span class="sense-change">新义项</span>':''}</h2>
+    <p class="context-meaning" lang="${entryNativeLang(entry)}" dir="auto">${e(current.meaning)}</p>${contextCues(current,entry)}
     ${current.explanation?`<p class="explanation">${e(current.explanation)}</p>`:''}
     ${uncertainty?`<p class="uncertainty" role="note">${e(uncertainty)}</p>`:''}</section>`
     :state.checking?'<section class="current-context"><h2>此处含义</h2><p class="context-status" role="status">正在查找本处的已存语境…</p></section>'
     :state.readError?readRetry()
     :`<p class="context-status">这处用法尚未解释${entry.contextCount?`，已积累 ${entry.contextCount} 条历史语境。`:'。'}</p>`;
   const backfill=backfillStrip(entry,!!current||contexts.length>0);
-  const expandedHtml=`<div class="detail-navigation"><div class="entry-tabs" role="tablist" aria-label="表达详情">
+  const expandedHtml=state.expanded?`<div class="detail-navigation"><div class="entry-tabs" role="tablist" aria-label="表达详情">
     <button type="button" role="tab" data-tab="usage" aria-selected="${state.tab==='usage'}">用法</button>
     <button type="button" role="tab" data-tab="history" aria-selected="${state.tab==='history'}">历史 <span class="tab-count">${contexts.length}</span></button>
     </div><button type="button" class="text-button" id="collapse">收起</button></div>
@@ -195,18 +294,20 @@ function knownCard(entry,current,contexts){
       ${state.tab==='history'?historyHtml(contexts,{entry}):componentsHtml(entry)+learningHtml(entry)}
     </section>
     ${current&&state.tab==='usage'?`<details class="original-toggle" data-disclosure="current-source" open><summary>本处原句${icon('chevron')}</summary>${quote(current.sentence,current.selected||current.surface,current)}</details>`:''}
-    <div class="entry-tools"><button type="button" class="text-button" id="regenerate">重新生成</button><button type="button" class="text-button" id="pause">${entry.paused?'恢复标记':'暂停标记'}</button><button type="button" class="text-button" id="library">在知识库修订</button></div>`;
+    <div class="entry-tools"><button type="button" class="text-button" id="regenerate">重新生成</button><button type="button" class="text-button" id="pause">${entry.paused?'恢复标记':'暂停标记'}</button><button type="button" class="text-button" id="library">在知识库修订</button></div>`:'';
   const sentenceAction=init.mode==='selection'&&sentenceChoice(init.request)?
     `<button type="button" class="text-button" id="sentence">${icon('corner-down-right')}解析所在整句</button>`:'';
   const actions=`<div class="action-row reading-actions">${!current?'<button type="button" class="button primary" id="run">解释此处</button>':''}<button type="button" class="button secondary" id="expand">用法与历史<span class="expand-glyph" aria-hidden="true">${icon('expand')}</span></button>${current?`<button type="button" class="text-button regenerate-link" id="regenerate">${icon('refresh')}重新生成</button>`:''}${sentenceAction}</div>`;
-  const pending=entry.learning?.status==='pending',footer=pending?'短解释已保存，学习资料正在补齐。':current?'已保存本处语境。':'已收录';
-  const common=baseMeaning(entry),meanings=narrowCard.matches?currentHtml+common:common+currentHtml;
+  const common=baseMeaning(entry);
+  const meanings=concealed&&!state.readError?state.checking?'':'<button type="button" id="reveal" aria-keyshortcuts="Space">查看母语释义 <kbd>空格</kbd></button>':
+    narrowCard.matches?currentHtml+common:common+currentHtml;
   const surface=init.mode==='known'?init.request.selected:current?.selected||init.request.selected;
-  const originalForm=formKey(surface)!==formKey(entry.canonical)?`<p class="context-status">原文词形：<span lang="en">${e(surface)}</span></p>`:'';
-  return header()+`<div class="card-content">${termHeading(entry)}${originalForm}${meanings}
-    ${state.checking||!state.data?.entry?'':(state.expanded?backfill+expandedHtml:actions+backfill)+`<p class="micro-copy card-footnote"><span class="status-dot ${pending?'is-pending':''}" aria-hidden="true"></span>${footer}</p>`}
+  const originalForm=formKey(surface)!==formKey(entry.canonical)?`<p class="context-status">原文词形：<bdi lang="${lang}">${e(surface)}</bdi></p>`:'';
+  const retired=init.mode==='selection'&&entryStage(entry)==='internalized'?'<p class="context-status">已内化，原文不再标记。可切回关注中。</p>':'';
+  return header()+`<div class="card-content">${termHeading(entry)}${originalForm}${retired}${memory}${hints}${meanings}
+    ${state.checking||!state.data?.entry?'':(state.expanded?backfill+expandedHtml:actions+backfill)+stageControl(entry)}
     ${actionError()}
-  </div>`;
+  </div>${state.undo&&entryStage(entry)==='internalized'?'<div class="stage-undo" role="status">已从原文隐去<button id="undo-stage" class="text-button">撤销</button></div>':''}`;
 }
 function passageCard(s){
   return header('句段解析')+`<div class="card-content">
@@ -214,7 +315,7 @@ function passageCard(s){
     <p class="passage-meaning">${e(s.meaning)}</p>
     ${s.explanation?`<p class="explanation">${e(s.explanation)}</p>`:''}
     ${s.uncertainty?`<p class="uncertainty" role="note">${e(s.uncertainty)}</p>`:''}
-    <details class="original-toggle" data-disclosure="passage-source" open><summary>对照原文${icon('chevron')}</summary>${quote(s.text)}</details>
+    <details class="original-toggle" data-disclosure="passage-source" open><summary>对照原文${icon('chevron')}</summary>${quote(s.text,'',s)}</details>
     ${candidatesHtml(s,(i,c)=>passageCandidateRequest(s,c)?candidates.state(s,i):'unlocated')}${actionError()}
     <div class="entry-tools"><button type="button" class="text-button" id="regenerate">${icon('refresh')}重新生成</button></div>
     <p class="micro-copy card-footnote"><span class="status-dot" aria-hidden="true"></span>句段已保存，只收录你选择的表达。</p>
@@ -261,7 +362,7 @@ function render({preserveScroll=false,focusId}={}){
   }else if(task&&task.state!=='done'&&task.state!=='confirm')html=taskCard(task,entry);
   else if(data?.kind==='boundary')html=boundaryCard(data);
   else if(data?.kind==='passage')html=passageCard(data.snippet);
-  else if(init.mode==='selection'&&data?.entry&&!data.current&&!task){isSelection=true;html=selectionCard(init.request,true);}
+  else if(init.mode==='selection'&&data?.entry&&entryStage(data.entry)!=='internalized'&&!data.current&&!task){isSelection=true;html=selectionCard(init.request,true);}
   else if(data?.entry||entry&&init.mode==='known'&&(state.checking||state.readError))html=knownCard(entry,data?.current,data?.contexts||[]);
   else if(state.readError)html=header()+`<div class="card-content">${readRetry()}</div>`;
   else if(passage||init.mode==='known')html=header()+`<div class="card-content notice-content"><p>${passage?'这条句段解释已不存在。':'这个表达已不在知识库。'}</p></div>`;
@@ -287,6 +388,7 @@ function applyRead(result,{preserveScroll=true,focusId}={}){
   const task=result?.task||null,data=result?.data||task?.data||null;
   if(data?.kind==='boundary'&&state.data?.kind!=='boundary')parentMessage('cr-pin');
   Object.assign(state,{task,data,checking:false,readError:''});
+  observeEncounter(data,result?.echo);
   if(data?.kind==='passage'&&(!task||task.state==='done'))state.expanded=true;
   render({preserveScroll,focusId});
   if(!readingPinned&&liveStates.has(task?.state))parentMessage('cr-background');
@@ -316,6 +418,7 @@ async function refreshCard(){
   }
 }
 onPlatformMessage(message=>{
+  if(message.type==='CR_CARD_SHORTCUT'&&message.nonce===nonce){shortcut(message.code,message.shift);return;}
   if(!init||init.mode==='notice'||state.loading||!['CR_LIBRARY_CHANGED','CR_TASKS_CHANGED'].includes(message.type))return;
   // A publish invalidates earlier read snapshots. Coalesce its two notices.
   stopPrefetch();readRevision++;

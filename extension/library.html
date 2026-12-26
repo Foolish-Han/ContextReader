@@ -1,1 +1,14 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1"><title>你的语境</title><link rel="stylesheet" href="ui.css"><script type="module" src="library.js"></script></head><body class="library-surface"><div id="app"></div><p id="live-status" class="sr-only" aria-live="polite"></p></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1"><title>你的语境</title><link rel="stylesheet" href="ui.css"><script type="module" src="library.js"></script></head><body class="library-surface"><div id="app"></div>
+<dialog id="export-dialog" closedby="any" aria-labelledby="export-title"><form>
+  <h1 id="export-title">导出知识库</h1>
+  <label class="field">格式<select id="export-format">
+    <option value="tsv">Anki 填空题（TSV）</option><option value="md">Obsidian / Markdown</option><option value="json">完整 JSON 备份</option>
+  </select></label>
+  <label class="field" id="scope-field">范围<select id="export-scope">
+    <option value="learning">尚未内化</option><option value="filtered">当前筛选结果</option><option value="all">全部表达</option><option value="source">指定来源</option>
+  </select></label>
+  <label class="field" id="source-field" hidden>来源<select id="export-source"></select></label>
+  <p id="export-preview" role="status"></p>
+  <div class="action-row"><button type="button" class="button secondary" id="export-cancel">取消</button><button type="submit" class="button primary" id="export-action">导出</button></div>
+</form></dialog>
+<p id="live-status" class="sr-only" aria-live="polite"></p></body></html>

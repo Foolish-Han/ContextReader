@@ -164,9 +164,11 @@ async function verifyLayeredReading(library){
  await close(frame);
  frame=await hover('rolling');
  await frame.getByRole('heading',{name:'roll out',exact:true}).waitFor();
- const replaced=page.waitForEvent('framenavigated',{predicate:f=>isCardFrame(f)&&f!==frame});
- const wordPoint=await point('out');await page.mouse.move(wordPoint.x,wordPoint.y);
- await replaced;
+ const wordPoint=await point('out');
+ await Promise.all([
+  page.waitForEvent('framenavigated',{predicate:f=>isCardFrame(f)&&f!==frame,timeout:15000}),
+  page.mouse.move(wordPoint.x,wordPoint.y),
+ ]);
  frame=await waitCardFrame(page);await frame.getByRole('heading',{name:'out',exact:true}).waitFor();
  assert.equal(await pills(frame).first().getAttribute('aria-pressed'),'true');
  await close(frame);
@@ -349,6 +351,9 @@ async function verifyXReading(library){
  assert.equal(coldRead.mounted,false);assert.equal(coldRead.settled,undefined);assert.ok(coldRead.at<=coldTiming.mountAt);
  assert.equal(coldInit.payload.prefetched,undefined,'iframe receives init even while the read is held');
  assert.deepEqual(coldInit.payload.request, {...request,entryId:coldRead.payload.entryId});
+ await x.evaluate(()=>document.addEventListener('keydown',event=>{window.pageKey=event.code;},{once:true}));
+ await x.keyboard.press('m');
+ assert.equal(await x.evaluate(()=>window.pageKey),'KeyM','an unresolved card must leave shortcuts to the page');
  const frameUrl=new URL(frame.url());assert.equal(frameUrl.searchParams.get('theme'),'dark');assert.equal(frameUrl.hash.slice(1),coldInit.nonce);
  await inspect(()=>readProbe.resume());
  await frame.waitForFunction(()=>cardMessages.some(message=>message.type==='cr-data'));
@@ -633,6 +638,87 @@ async function verifySiteReading(){
  assert.equal(calls,before);await page.close();
 }
 
+async function verifyRecurrence(library){
+ const before=calls,url=site+'/recurrence',example='She picked them up after the concert.';
+ const old='The receiver can pick up a weak signal.';
+ await rpc(library,'CR_IMPORT',{version:2,entries:[
+  {id:'pick',canonical:'pick up',kind:'phrase',baseMeanings:['拾起','接收'],partOfSpeech:'动词短语',ipaUK:'/pɪk ʌp/',ipaUS:'/pɪk ʌp/'},
+  {id:'rule',canonical:'boil down to',kind:'phrase',baseMeanings:['归结为']},
+ ],contexts:[
+  {hash:'radio',entryId:'pick',selected:'pick up',sentence:old,context:old,meaning:'接收到信号',source:{title:'The radio',url:'zotero://open-pdf/library/items/ABCD1234?page=26'},createdAt:'2025-05-02'},
+  {hash:'concert',entryId:'pick',selected:'picked them up',sentence:example,context:example,before:'She',after:'after the concert.',source:{url},createdAt:'2025-05-03',
+   meaning:'她接走了他们',senseRelation:'new-sense',l2Gloss:'collect someone by car',register:'conversational',collocationFrame:'pick somebody up',coreBridge:'把人接上车'},
+ ],snippets:[]});
+ const set=readingIntensity=>rpc(library,'CR_SET_READING_PREFERENCES',{readingIntensity,dimRepeats:true,readingScaffold:'l2-first'});
+ await set('minimal');
+ const page=await context.newPage();await page.emulateMedia({reducedMotion:'reduce'});
+ await page.route(url,route=>route.fulfill({contentType:'text/html',body:`<!doctype html><style>article{font:24px/2 Georgia;margin:100px}</style>
+  <article><p>She picked <i>them</i> up after the concert.</p><input>
+  <p style="padding-block:200vh">It boils down to timing.</p>
+  <p>They pick this one up.</p><p>They picked the bags up.</p></article>`}));
+ await page.goto(url);
+ await page.waitForFunction(()=>CSS.highlights.get('context-reader-phrase')?.size===3);
+ const ink=()=>page.evaluate(()=>['phrase','dimmed'].map(k=>[...CSS.highlights.get('context-reader-'+k)].map(r=>r.toString())));
+ assert.deepEqual(await ink(),[['picked','up','boils down to'],['pick','up']]);
+ const bg=()=>page.evaluate(()=>getComputedStyle(document.body,'::highlight(context-reader-phrase)').backgroundColor);
+ assert.equal(await bg(),'rgba(0, 0, 0, 0)');
+ await set('distinct');
+ await page.waitForFunction(value=>getComputedStyle(document.body,'::highlight(context-reader-phrase)').backgroundColor===value,cssRgb(markPalette('phrase',false,'distinct').background));
+ await page.locator('input').focus();await page.keyboard.press('Alt+j');assert.equal(await page.locator('#context-reader-host').count(),0);
+ await page.locator('input').blur();await page.keyboard.press('Alt+j');
+ let card=await waitCardFrame(page);await card.locator('#reveal').waitFor();
+ assert.equal(await card.locator('.base-meaning,.context-meaning').count(),0);
+ assert.match(await card.locator('.direct-reading').innerText(),/collect someone by car/);
+ await card.locator('.memory-echo a').filter({hasText:'p.26'}).waitFor();
+ assert.match(await card.locator('.memory-echo').innerText(),/跨 2 处来源/);
+ await settleFrame(page,card);await page.screenshot({path:join(out,'direct-reading.png')});report.screenshots.push('direct-reading.png');
+ assert.equal(await card.locator('#reveal kbd').evaluate(el=>getComputedStyle(el).borderWidth),'0px');
+ await page.keyboard.press('Space');await card.locator('.sense-change').waitFor();
+ assert.equal(await card.locator('.memory-echo p').innerText(),'接收到信号');
+ assert.match(await card.locator('.context-cues').innerText(),/pick somebody up/);
+ assert.equal(await card.locator('.core-bridge').innerText(),'把人接上车');
+ await page.keyboard.press('h');await card.locator('.sense-branch').first().waitFor();
+ assert.equal(await card.locator('.sense-branch').count(),2);
+ await page.keyboard.press('u');await card.locator('[data-tab=usage][aria-selected=true]').waitFor();
+ await clickFrameControl(page,card,'[data-stage=dimmed]');
+ await page.waitForFunction(()=>CSS.highlights.get('context-reader-dimmed')?.size===4);
+ await page.keyboard.press('m');await card.locator('#undo-stage').waitFor();
+ await page.waitForFunction(()=>!CSS.highlights.get('context-reader-dimmed')?.size);
+ assert.deepEqual(await ink(),[['boils down to'],[]]);
+ await clickFrameControl(page,card,'#undo-stage');await page.waitForFunction(()=>CSS.highlights.get('context-reader-dimmed')?.size===4);
+ await clickFrameControl(page,card,'[data-stage=active]');await page.waitForFunction(()=>CSS.highlights.get('context-reader-dimmed')?.size===2);
+ const jump=async key=>{
+  // Clicking a button doesn't focus it on every platform. Exercise the iframe path explicitly.
+  const button=card.locator('[data-stage=active][aria-pressed=true]');
+  await button.focus();
+  assert.ok(await button.evaluate(el=>document.hasFocus()&&document.activeElement===el),key+' starts inside the card');
+  await Promise.all([
+   page.waitForEvent('framedetached',{predicate:f=>f===card,timeout:15000}),
+   page.keyboard.press(key),
+  ]);
+  return waitCardFrame(page);
+ };
+ card=await jump('Alt+j');await card.locator('.term-title').filter({hasText:'boil down to'}).waitFor();
+ const hit=await page.evaluate(()=>{
+  const target=[...CSS.highlights.get('context-reader-phrase')].find(r=>r.toString()==='boils down to');
+  const {top,bottom}=target.getBoundingClientRect();
+  return {top,bottom,height:target.startContainer.parentElement.getBoundingClientRect().height,viewport:innerHeight};
+ });
+ assert.ok(hit.height>hit.viewport&&hit.top>=0&&hit.bottom<=hit.viewport,JSON.stringify(hit));
+ pass('Alt+J keeps the matched range in view inside a tall paragraph with reduced motion');
+ card=await jump('Alt+k');await card.locator('#reveal').waitFor();
+ assert.equal(await card.locator('.term-title').innerText(),'pick up');
+ pass('Alt+J and Alt+K from a focused card button navigate the owning page in both directions');
+ await settleFrame(page,card);await card.locator('#reveal').hover();
+ await card.locator('.context-meaning').waitFor();
+ await page.keyboard.press('Escape');await page.locator('#context-reader-host').waitFor({state:'detached'});
+ await page.mouse.move(1,1);await page.keyboard.press('Alt+j');card=await waitCardFrame(page);
+ await card.locator('#reveal').waitFor();await clickFrameControl(page,card,'#reveal');
+ assert.equal(await card.locator('.context-meaning').innerText(),'她接走了他们');
+ await page.close();await rpc(library,'CR_SET_READING_PREFERENCES',{readingIntensity:'standard',readingScaffold:'l1-first',dimRepeats:true});
+ assert.equal(calls,before);pass('split ink, three intensities, Echo and Zotero page, direct reading, sense branches, stages, undo and trusted jumps use no inference');
+}
+
 async function verifyLexicalReading(library){
  const url='https://x.com/reading_fixture/status/9000123',page=await context.newPage();
  const sentences=`<div data-testid="User-Name"><b>Reading notes</b> <a href="${url}"><time>1h</time></a></div>
@@ -734,6 +820,16 @@ try{
  assert.ok(learningReady,'the saved expression must finish its learning request');
  assert.equal(await page.locator('#compound').innerHTML(),htmlBefore);assert.equal(calls,2);pass('explaining agnostic inside domain-agnostic immediately marks the saved occurrence without modifying article markup');
  await clickFrameControl(page,frame,'#close');await page.mouse.move(2,2);await page.evaluate(()=>getSelection().removeAllRanges());await page.waitForSelector('#context-reader-host',{state:'detached'});
+ const firstPass=await page.evaluate(()=>['known','dimmed'].map(kind=>[...CSS.highlights.get('context-reader-'+kind)].map(r=>r.toString())));
+ assert.deepEqual(firstPass,[['agnostic'],Array(4).fill('agnostic')]);
+ const pointRepeat=await page.evaluate(()=>{const r=[...CSS.highlights.get('context-reader-dimmed')][0].getClientRects()[0];return [r.x+r.width/2,r.y+r.height/2];});
+ await page.mouse.move(...pointRepeat);
+ const repeatCard=await waitCardFrame(page);
+ await repeatCard.locator('.term-title').filter({hasText:'agnostic'}).waitFor();
+ await clickFrameControl(page,repeatCard,'#close');await page.mouse.move(1,1);
+ await rpc(library,'CR_SET_READING_PREFERENCES',{dimRepeats:false});
+ await page.waitForFunction(()=>CSS.highlights.get('context-reader-dimmed')?.size===0&&CSS.highlights.get('context-reader-known')?.size===5);
+ pass('same-page repeats default to thin hoverable marks and the opt-out restores all five full highlights');
  const words=await page.evaluate(marked);assert.equal(words.length,5);assert.ok(words.some(r=>r.parent==='split'));assert.ok(words.some(r=>r.parent==='linked'));assert.equal(words.some(r=>r.parent==='excluded'),false);pass('all article blocks, inline-split words and reading links mark; navigation, code and editors remain excluded');
  await page.locator('#linked').click();assert.ok(page.url().endsWith('#linked-result'));await page.locator('#hidden').evaluate(el=>el.classList.remove('hidden'));await page.waitForFunction(()=>CSS.highlights.get('context-reader-known').size===6);pass('link navigation and CSS-only visibility changes retain marking behavior');
  const pageBackgrounds=[];
@@ -789,6 +885,7 @@ try{
  await verifySiteReading();
  await verifyXReading(library);
  await verifyLexicalReading(library);
+ await verifyRecurrence(library);
  await library.evaluate(()=>chrome.storage.local.set({appearance:'light'}));
  const popup=await context.newPage();await popup.goto(origin+'/popup.html');await popup.locator('.mark-legend summary').click();
  const swatches=popup.locator('.mark-legend dt span');

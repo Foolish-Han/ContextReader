@@ -134,6 +134,11 @@ try{
  await card.evaluate(()=>__auditSpeech.fail());
  await card.waitForFunction(()=>__auditSpeech.played.at(-1)[2]==='Samantha');
  await card.evaluate(()=>{__auditSpeech.finish();__auditSpeech.setVoices();});
+ await card.locator('.ipa-pair[data-lang="en-GB"]').press('s');
+ await card.locator('.ipa-pair.is-speaking[data-lang="en-US"]').waitFor();
+ await card.locator('.ipa-pair[data-lang="en-US"]').press('Shift+s');
+ await card.locator('.ipa-pair.is-speaking[data-lang="en-GB"]').waitFor();
+ await card.evaluate(()=>__auditSpeech.finish());
  await card.getByRole('button',{name:'复制表达',exact:true}).click();await card.locator('[data-copied="true"]').waitFor();
  assert.deepEqual(await card.evaluate(()=>__auditCopies),['tacitly']);assert.equal(await card.locator('#live-status').textContent(),'已复制');
  await page.mouse.move(2,2);await page.waitForTimeout(240);
@@ -215,7 +220,25 @@ try{
  await library.locator('#sort').selectOption('contexts');assert.equal(await rows.first().getAttribute('data-entry'),entry.id);
  await screen(library,'library-light.png');await library.locator('#sort').selectOption('recent');
  await library.locator('#search').fill('磨炼');assert.equal(await library.locator('[data-entry]').count(),1);await library.locator('#search').fill('nothing-found-8624');await library.getByRole('heading',{name:'没有匹配结果'}).waitFor();await screen(library,'library-search-empty.png');await library.locator('#search').fill('');
- const dl=library.waitForEvent('download');await library.getByRole('button',{name:'导出备份',exact:true}).click();const downloaded=await dl,path=join(out,'audit-backup.json');await downloaded.saveAs(path);const backup=JSON.parse(await readFile(path,'utf8'));assert.equal(JSON.stringify(backup).includes('AUDIT_ONLY_KEY'),false);
+ const download=async format=>{
+  await library.getByRole('button',{name:'导出备份',exact:true}).click();
+  await library.locator('#export-format').selectOption(format);
+  if(format==='tsv')await screen(library,'anki-dialog.png');
+  const dl=library.waitForEvent('download');await library.locator('#export-action').click();
+  const downloaded=await dl,path=join(out,'audit-backup.'+format);
+  await downloaded.saveAs(path);return path;
+ };
+ await library.locator('#search').fill('默示地');
+ assert.equal(await rows.count(),1);
+ const tsv=await readFile(await download('tsv'),'utf8'),md=await readFile(await download('md'),'utf8');
+ assert.equal(tsv[0],'\ufeff');assert.equal(tsv.split('\n').length,2);
+ assert.ok(tsv.split('\n').every(row=>row.split('\t')[0].includes('{{c1::tacitly}}')));
+ assert.match(md,/^---\nsource: context-reader/);assert.match(md,/> She \*\*tacitly\*\* accepted/);
+ assert.doesNotMatch(md,/## hone/);
+ const path=await download('json'),backup=JSON.parse(await readFile(path,'utf8'));
+ assert.equal(backup.entries.length,5);assert.equal(JSON.stringify(backup).includes('AUDIT_ONLY_KEY'),false);
+ await library.locator('#search').fill('');
+ pass('filtered study exports produce one cloze per occurrence and quoted Markdown; full backup ignores the filter');
  await library.locator('#import-file').setInputFiles(path);await library.locator('#confirm-dialog[open]').waitFor();await screen(library,'library-import-dialog.png');await library.locator('#confirm-action').click();await until(async()=>(await rpc(options,'CR_SNAPSHOT')).entries.length===5);pass('library search, history, revision and round-trip backup use real UI without duplicate data or credential export');
  await entryRow.click();await library.locator('#pause').click();await library.getByRole('button',{name:'恢复标记',exact:true}).waitFor();
  await library.getByRole('button',{name:'已暂停',exact:true}).click();assert.equal(await rows.count(),1);await rows.locator('.paused-badge').waitFor();
@@ -373,6 +396,20 @@ try{
  await page.locator('article').evaluate(el=>{const p=document.createElement('p');p.textContent='Another tacitly accepted decision.';el.append(p);});
  await popup.locator('#page-count').filter({hasText:'本页已识别 '+(initialMarkCount+1)+' 处'}).waitFor();
  await screen(popup,'toolbar-popup.png');
+ const jump=popup.locator(`[data-jump="${entry.id}"]`),count=jump.locator('.recurrence-count');
+ assert.equal(await count.textContent(),'×2');
+ for(const [index,position] of [['1/2',0],['2/2',1],['1/2',0]]){
+  await jump.click();await count.filter({hasText:index}).waitFor();
+  const frame=await cardFrame();await frame.locator('.term-title').filter({hasText:'tacitly'}).waitFor();
+  await page.waitForFunction(position=>{
+   const target=[...document.querySelectorAll('article p')].filter(el=>el.textContent.includes('tacitly'))[position];
+   const rect=target.getBoundingClientRect();return rect.top>=0&&rect.bottom<innerHeight;
+  },position);
+ }
+ await jump.hover();await popup.locator(`[data-internalize="${entry.id}"]`).click();
+ await jump.waitFor({state:'detached'});assert.equal((await rpc(options,'CR_SNAPSHOT')).entries.find(e=>e.id===entry.id).stage,'internalized');
+ await popup.locator('#undo-stage').click();await jump.waitFor();
+ pass('popup receives live counts, cycles locations, opens the card, internalizes and restores without polling');
  await popup.getByRole('button',{name:'暂隐本页标记',exact:true}).click();await popup.locator('#toggle-marks[aria-pressed="true"]').waitFor();
  await page.waitForFunction(()=>![...CSS.highlights.keys()].some(key=>key.startsWith('context-reader-')));
  await popup.getByRole('button',{name:'显示本页标记',exact:true}).click();await popup.locator('#toggle-marks[aria-pressed="false"]').waitFor();
@@ -394,7 +431,7 @@ try{
  await library.setViewportSize({width:1440,height:1000});await options.setViewportSize({width:1440,height:1000});await library.locator('[data-tab=history]').click();await library.locator('[data-tab=history]').press('Home');await library.emulateMedia({reducedMotion:'reduce'});await library.locator('[data-tab=usage]').focus();assert.notEqual(await library.locator('[data-tab=usage]').evaluate(e=>getComputedStyle(e).outlineStyle),'none');
  for(const p of [library,options]){const sizes=await p.evaluate(()=>[...new Set([...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length&&!e.classList.contains('sr-only')).map(e=>getComputedStyle(e).fontSize))]);report.metrics.push({surface:p===library?'library':'settings',sizes});assert.ok(sizes.every(n=>['14px','16px','20px','44px'].includes(n)),JSON.stringify(sizes));}
  await page.bringToFront();await closeCard();page=await context.newPage();await page.goto(site+'/context-search');card=await select('out-first','out');await card.locator('#run').scrollIntoViewIfNeeded();await settleCard(card);await card.evaluate(()=>{window.__outEvents=[];for(const type of ['pointerdown','pointerup','click'])document.addEventListener(type,event=>window.__outEvents.push({type,id:event.target.id}),{capture:true});});report.outGeometry={button:await card.locator('#run').boundingBox(),frame:await (await card.frameElement()).boundingBox(),page:await page.evaluate(()=>({scrollY,innerHeight,host:document.querySelector('#context-reader-host')?.getBoundingClientRect().toJSON()}))};await card.locator('#run').click({scroll:'none'});report.outEvents=await card.evaluate(()=>window.__outEvents);assert.ok(report.outEvents.some(event=>event.type==='click'&&event.id==='run'),'selection action must receive a native click: '+JSON.stringify({events:report.outEvents,geometry:report.outGeometry}));await until(async()=>(await rpc(options,'CR_SNAPSHOT')).entries.some(e=>e.canonical==='out'),'first out saved');await until(async()=>(await rpc(options,'CR_SNAPSHOT')).entries.find(e=>e.canonical==='out')?.learning.status==='ready','out learning saved');
- await closeCard();await page.locator('#out-next').scrollIntoViewIfNeeded();await until(()=>page.evaluate(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.startContainer.parentElement.closest('#out-next'))),'known out marked');const outPoint=await page.evaluate(()=>{const r=[...CSS.highlights.get('context-reader-known')].find(r=>r.startContainer.parentElement.closest('#out-next')).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});await page.mouse.move(2,2);await page.mouse.move(outPoint.x,outPoint.y);card=await cardFrame();await card.getByRole('button',{name:'解释此处'}).waitFor();await settleCard(card);await card.getByRole('button',{name:'解释此处'}).click();await until(async()=>{const s=await rpc(options,'CR_SNAPSHOT'),e=s.entries.find(v=>v.canonical==='out');return s.contexts.filter(c=>c.entryId===e.id).length===2;},'known word new context');
+ await closeCard();await page.locator('#out-next').scrollIntoViewIfNeeded();await until(()=>page.evaluate(()=>[...CSS.highlights.get('context-reader-dimmed')||[]].some(r=>r.startContainer.parentElement.closest('#out-next'))),'repeated out dimmed');const outPoint=await page.evaluate(()=>{const r=[...CSS.highlights.get('context-reader-dimmed')].find(r=>r.startContainer.parentElement.closest('#out-next')).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});await page.mouse.move(2,2);await page.mouse.move(outPoint.x,outPoint.y);card=await cardFrame();await card.getByRole('button',{name:'解释此处'}).waitFor();await settleCard(card);await card.getByRole('button',{name:'解释此处'}).click();await until(async()=>{const s=await rpc(options,'CR_SNAPSHOT'),e=s.entries.find(v=>v.canonical==='out');return s.contexts.filter(c=>c.entryId===e.id).length===2;},'known word new context');
  const afterOut=await rpc(options,'CR_SNAPSHOT'),outEntry=afterOut.entries.find(e=>e.canonical==='out');assert.deepEqual(outEntry.aliases,['out']);assert.equal(afterOut.contexts.find(c=>c.entryId===outEntry.id&&c.context.includes('heart goes')).selected,'out');assert.deepEqual(quickInputs.find(v=>v.selected==='out'&&v.context.includes('heart goes')).target,{canonical:'out',kind:'word'});pass('known-word contextual explanation saves a model-proposed phrase to the original entry without changing its aliases');
  await rpc(options,'CR_IMPORT',{version:1,entries:[{id:'outside-fixture',canonical:'outside',aliases:['outside'],baseMeanings:['外面'],createdAt:'2042-08-17T00:00:00.000Z'}],contexts:[],snippets:[]});await library.locator('[data-view=entries]').click();await library.locator('#search').fill('out');await until(async()=>await library.locator('[data-entry]').count()>=2,'ranked search');assert.equal(await library.locator('[data-entry]').first().locator('.row-word').innerText(),'out');await library.locator('#search').fill('2042-08-17');await library.getByRole('heading',{name:'没有匹配结果'}).waitFor();await library.locator('[data-view=tasks]').click();await library.locator('[data-filter=all]').click();await library.locator('#search').fill('heart goes');await until(async()=>await library.locator('[data-task]').count()===1,'search task original text');assert.match(await library.locator('[data-task]').first().innerText(),/out/);await library.locator('#search').fill('');pass('library search prioritizes the exact expression, excludes internal metadata and searches task originals');
  const taskRows=library.locator('[data-task]');
@@ -426,6 +463,48 @@ try{
  assert.notEqual(await layerPills.nth(1).evaluate(el=>getComputedStyle(el).outlineStyle),'none');
  await screen(page,'reading-layer-switcher-320.png',{card:true});
  pass('the 14px layer switcher keeps a visible focus ring, selects by keyboard, and fits a 320px card with one scroll area');
+ await closeCard();
+ const savedBefore=modelCalls;
+ await rpc(options,'CR_IMPORT',{version:2,entries:[
+  {id:'weather',canonical:'天気',targetLanguage:'ja',readingKind:'kana',reading:'てんき',romanization:'tenki',baseMeanings:['天气']},
+  {id:'bank',canonical:'bank',baseMeanings:['银行','河岸']},
+ ],contexts:['a','b','c'].map((host,i)=>({entryId:'bank',hash:'bank-'+host,selected:'bank',sentence:'A bank.',context:'A bank.',
+   source:{url:`https://${host}.example.com/`},senseRelation:i===2?'new-sense':'same',meaning:i===2?'河岸':'银行'})),snippets:[]});
+ await library.locator('[data-view=entries]').click();await library.locator('#language').selectOption('ja');
+ await until(async()=>await rows.count()===1&&await rows.first().locator('.row-word [lang=ja]').count()===1,'Japanese language filter');
+ await rows.first().click();
+ const japanese=library.locator('.ipa-single[data-lang=ja-JP]');
+ const priorSpeech=await library.evaluate(()=>__auditSpeech.played.length);
+ await japanese.click();
+ assert.equal(await library.locator('#live-status').textContent(),'此设备没有可播放的发音。');
+ assert.equal(await library.evaluate(()=>__auditSpeech.played.length),priorSpeech);
+ await library.evaluate(()=>__auditSpeech.setVoices([...speechSynthesis.getVoices(),{lang:'ja-JP',name:'Kyoko',localService:true}]));
+ await japanese.click();
+ assert.deepEqual(await library.evaluate(()=>__auditSpeech.played.at(-1)),['天気','ja-JP','Kyoko']);
+ await library.evaluate(()=>__auditSpeech.finish());
+ await library.keyboard.press('Escape');await library.locator('#sort').selectOption('distinctOrigins');
+ assert.equal(await rows.first().locator('.row-word [lang=en]').textContent(),'bank');
+ for(const filter of ['ready','polysemy']){
+  await library.locator(`[data-entry-filter=${filter}]`).click();
+  assert.equal(await rows.count(),1);assert.equal(await rows.first().locator('.row-word [lang=en]').textContent(),'bank');
+ }
+ await rows.first().click();await library.locator('[data-tab=history]').click();
+ assert.equal(await library.locator('.sense-branch').count(),2);
+ await screen(library,'library-senses.png');
+ for(const stage of ['dimmed','internalized','active']){
+  await library.locator(`[data-stage=${stage}]`).click();
+  await library.locator(`[data-stage=${stage}][aria-pressed=true]`).waitFor();
+  await library.locator(`[data-entry-filter=${stage}]`).click();
+  await rows.filter({hasText:'bank'}).waitFor();
+ }
+ await options.locator('[name=readingScaffold]').selectOption('l2-first');
+ await until(async()=>(await rpc(options,'CR_READING_LOCALE')).readingScaffold==='l2-first','local scaffold');
+ await options.locator('[name=readingIntensity]').selectOption('distinct');
+ await until(async()=>(await rpc(options,'CR_READING_LOCALE')).readingIntensity==='distinct','local intensity');
+ await options.locator('[name=dimRepeats]').uncheck();
+ await until(async()=>(await rpc(options,'CR_READING_LOCALE')).dimRepeats===false,'same-page opt-out');
+ assert.equal(modelCalls,savedBefore);
+ pass('language, distinct-source and sense filters, stage controls, single-track speech and local reading settings require no inference');
  await options.locator('#forget').click();await options.locator('#status').filter({hasText:'已移除 API Key'}).waitFor();assert.equal((await rpc(options,'CR_GET_SETTINGS')).hasApiKey,false);assert.equal(await options.locator('[name=apiKey]').getAttribute('placeholder'),'填写 API Key');pass('removing the API key updates stored state and the visible field immediately');assert.equal(await worker.evaluate(()=>globalThis.__auditUnexpected),0);assert.equal(report.errors.length,0);report.modelFixtureCalls=modelCalls;report.passed=true;pass('keyboard focus, reduced motion, four-size typography and absence of real service calls are verified');
 }catch(error){report.passed=false;report.failure=error.stack;report.tasks=await rpc(options,'CR_TASK_LIST').catch(()=>[]);console.error(error.stack);for(const [name,p] of [['options',options],['library',library],['article',page]])if(p)await p.screenshot({path:join(out,'failure-'+name+'.png'),fullPage:true}).catch(()=>{});process.exitCode=1;}
 finally{await writeFile(join(out,'report.json'),JSON.stringify(report,null,2));console.log('REPORT '+out);await context.close();await new Promise(r=>server.close(r));}

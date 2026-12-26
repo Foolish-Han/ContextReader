@@ -165,6 +165,18 @@ test('YouTube admits only transcript body through the row button and attaches th
   assert.equal(site.canonicalSource(text('old')).url,video);
 });
 
+test('Language Reactor page classes leave native YouTube captions, transcripts and comments readable',()=>{
+  const {site,document}=fixture('https://www.youtube.com/watch?v=abcd',`
+    <body class="lln-watch-page"><div class="lln-events-added">
+      <span class="ytp-caption-segment">Native</span><div id="content-text">Reply</div>
+      <ytd-transcript-segment-renderer><span class="segment-text">Transcript</span></ytd-transcript-segment-renderer>
+      <div id="lln-subs-wrap"><span class="ytp-caption-segment">Duplicate</span></div>
+      <div class="lln-bottom-panel"><span class="ytp-caption-segment">Translation</span></div>
+    </div></body>`);
+  const readable=[...document.querySelectorAll('span,#content-text')].filter(el=>site.accepts(el)&&!el.closest(site.extraOutsideSelector));
+  assert.deepEqual(readable.map(el=>el.textContent),['Native','Reply','Transcript']);
+});
+
 test('Reddit list URLs come from the owning post and cannot point to another origin',()=>{
   const {site,text}=fixture('https://www.reddit.com/r/test/',`
     <shreddit-post permalink="/r/test/comments/abc/post/?ref=share"><p slot="title" id="title">Post</p></shreddit-post>
@@ -179,7 +191,7 @@ test('Reddit list URLs come from the owning post and cannot point to another ori
 
 test('site noise selectors leave article prose and comments available',()=>{
   for(const [host,content,noise] of [
-    ['reddit.com','<p slot="comment" class="text-neutral-content-weak">Reply</p>',`<aside>Rail</aside>
+    ['reddit.com','<p slot="comment" class="text-neutral-content-weak">Reply</p>',`<aside>Rail</aside><div id="right-sidebar-container">Related</div>
       <faceplate-screen-reader-content>Vote</faceplate-screen-reader-content><div slot="credit-bar">Author</div>
       <time>2 days ago</time><faceplate-timeago>Yesterday</faceplate-timeago>
       <p class="text-caption-1 text-neutral-content-weak">Promoted summary</p>`],

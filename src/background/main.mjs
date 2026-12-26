@@ -137,6 +137,10 @@ const engine=createEngine({
   },
   cloud,
   localSync,
+  readingStore:{
+    get:async()=>(await chrome.storage.local.get('readingPreferences')).readingPreferences,
+    set:async value=>chrome.storage.local.set({readingPreferences:value}),
+  },
   appearanceStore:{
     get:async()=>(await chrome.storage.local.get('appearance')).appearance,
     set:async value=>chrome.storage.local.set({appearance:value}),
@@ -160,8 +164,20 @@ const engine=createEngine({
   platformInfo:()=>({platform:'chrome',version:chrome.runtime.getManifest().version,id:chrome.runtime.id}),
   isPrivateSender:privateUi,
   extraDispatch:async(type,payload,sender,{publicPhase})=>{
-    if(publicPhase&&type==='CR_READING_POLICY')return reading.state(sender.url);
+    if(publicPhase&&type==='CR_READING_POLICY'){
+      const [state,{readingPreferences}]=await Promise.all([reading.state(sender.url),chrome.storage.local.get('readingPreferences')]);
+      return {...state,dimRepeats:readingPreferences?.dimRepeats!==false};
+    }
     if(!publicPhase){
+      if(type==='CR_RECORD_REVISIT'){
+        // card.html is web-accessible. A page-created frame cannot attest to
+        // a visit; only the isolated controller can supply the active source.
+        if(!sender.tab||!sender.url.startsWith(chrome.runtime.getURL('card.html')))return false;
+        const visit=await chrome.tabs.sendMessage(sender.tab.id,{type:'CR_ACTIVE_REVISIT',nonce:payload.nonce,id:payload.id},{frameId:0});
+        if(!visit||!await repository.recordRevisit(payload.id,visit))return false;
+        chrome.runtime.sendMessage({type:'CR_REVISITS_CHANGED'}).catch(()=>{});
+        return true;
+      }
       if(type==='CR_DISABLED_ORIGINS')return reading.disabledOrigins();
       if(type==='CR_SET_SITE_ENABLED_BY_ORIGIN')return reading.setOrigin(payload.origin,payload.enabled===true);
       if(type==='CR_OPEN_SHORTCUTS'){await chrome.tabs.create({url:'chrome://extensions/shortcuts'});return true;}
@@ -188,7 +204,7 @@ export async function dispatch(type,payload,sender){
 }
 
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
-  if(!message?.type?.startsWith('CR_')||['CR_LIBRARY_CHANGED','CR_TASKS_CHANGED','CR_CLOUD_CHANGED'].includes(message.type))return;
+  if(!message?.type?.startsWith('CR_')||['CR_LIBRARY_CHANGED','CR_REVISITS_CHANGED','CR_TASKS_CHANGED','CR_CLOUD_CHANGED','CR_CARD_SHORTCUT'].includes(message.type))return;
   dispatch(message.type,message.payload||{},sender).then(data=>respond({ok:true,data})).catch(error=>respond({ok:false,error:errorText(error)}));
   return true;
 });
