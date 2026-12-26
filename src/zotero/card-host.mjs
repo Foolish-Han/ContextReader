@@ -1,5 +1,5 @@
 import {sand,sandDark} from '@radix-ui/colors';
-import {expressionKind} from '../shared/core.mjs';
+import {layerMetadata} from '../shared/card-layers.mjs';
 
 const XHTML='http://www.w3.org/1999/xhtml';
 const CARD_CACHE_LIMIT=64;
@@ -8,7 +8,7 @@ const UNCACHEABLE=new Set(['queued','preparing','running','confirm']);
 // Mounts the shared Context Reader editorial card (card.html) inside Zotero's
 // main chrome window so it can float cleanly above nested PDF/EPUB iframes,
 // expand smoothly, and never be clipped by PDF page containers.
-export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardUrl}){
+export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardUrl,getUi,getReadingLocale}){
   let host=null,frame=null,glass=null,win=null,nonce='',pinned=false,hovering=false;
   let anchorRect=null,frameExpanded=false,frameWidth=430,frameHeight=240,geometryLocked=false,pendingGeometry=null;
   let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,cardMaxHeight=720;
@@ -44,11 +44,12 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
       receive(result);
     }catch{}
   }
-  function layerMetadata({kind,entry,task,passage}){
-    if(entry)return {kind,badge:{word:'单词',compound:'复合词',phrase:'短语'}[expressionKind(entry)]||'单词',label:entry.canonical};
-    if(task)return {kind,badge:kind==='pending'?'生成中':kind==='attention'?'需处理':'待确认',label:task.request.selected};
-    const text=passage.request.selected;
-    return {kind,badge:'句段',label:text.length>24?text.slice(0,23).trimEnd()+'…':text};
+
+  function updateLocale(){
+    if(!frame)return;
+    const ui=getUi();
+    frame.setAttribute('lang',ui.locale);
+    frame.setAttribute('title',ui.t(activeLayers[activeLayerIndex].payload.mode==='selection'?'title.selection':'title.card'));
   }
 
   function postToCard(msg){
@@ -106,6 +107,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     pin();
     if(index===activeLayerIndex)return;
     activeLayerIndex=index;
+    updateLocale();
     const openNonce=nonce,revision=++layerRevision,cached=cachedLayer(layer);
     postToCard({type:'cr-layer',nonce:openNonce,index,payload:layer.payload,...(cached?{prefetched:cached.result}:{})});
     if(!cached)void prefetchLayer(layer,result=>{
@@ -232,7 +234,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     openedFrame.setAttribute('type','content');
     openedFrame.setAttribute('transparent','true');
     openedFrame.setAttribute('flex','1');
-    openedFrame.setAttribute('title',payload.mode==='selection'?'语境划选操作':'语境解释');
+    updateLocale();
     openedFrame.style.cssText=`position:relative;display:block;width:100%;height:100%;border:0;background:transparent;color-scheme:${dark?'dark':'light'};`;
     frameBridge=uiBridgeHub.attachFrame(openedFrame,{
       onCardMessage:message=>{
@@ -248,6 +250,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
         nonce:openNonce,
         payload:{
           ...payload,
+          ...getReadingLocale(),
           layers,
           activeLayer:0,
           maxHeight:cardMaxHeight,
@@ -287,6 +290,7 @@ export function createCardHost({getMainWindow,bridge,uiBridgeHub,isDark,getCardU
     open,
     close,
     updateTheme,
+    updateLocale,
     reposition,
     get owner(){return anchorOwner;},
     invalidateCache,

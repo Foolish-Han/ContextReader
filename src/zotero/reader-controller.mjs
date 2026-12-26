@@ -7,6 +7,20 @@ import {declaredLanguage} from '../shared/languages.mjs';
 import {markTypes,markPalette,markStyle,taskMark,dimMark,readingPreferences} from '../shared/marks.mjs';
 import {buildPdfLayout,matchPdfLayout,locatePdfAnchor,buildPdfRequest,buildReaderRequest,requestForPdfSelection} from '../shared/pdf-text.mjs';
 
+const messages={
+  item:['Zotero 文献','Zotero item'],
+  missingAttachment:['在当前 Zotero 文库中未找到该文献附件。','This attachment isn’t in your Zotero library.'],
+  term:['查词','Look up'],
+  termTitle:['语境：立即查词并收录','Context Reader: Look up and save the selection'],
+  passage:['解析句段','Explain passage'],
+  passageTitle:['语境：立即解析所选句段','Context Reader: Explain the selected passage'],
+  sentence:['析整句','Sentence'],
+  sentenceTitle:['语境：立即解析所在整句','Context Reader: Explain the full sentence'],
+  highlights:['语境高亮','Highlights'],
+  toggleTitle:['语境 Context Reader：切换上下文高亮','Context Reader: Toggle highlights'],
+  toggleLabel:['切换语境上下文高亮','Toggle Context Reader highlights'],
+};
+
 const XHTML='http://www.w3.org/1999/xhtml';
 const HOVER_INTENT_MS=85;
 const CORRIDOR_INTENT_MS=170;
@@ -58,9 +72,9 @@ function toMainWindowRect(viewWin,mainWin,viewportRect){
   };
 }
 
-export function sourceForReader(reader,pageIndex=null){
+export function sourceForReader(reader,pageIndex,t){
   const item=reader?.itemID?Zotero.Items.get(reader.itemID):null;
-  if(!item)return {url:'',title:'Zotero 文献'};
+  if(!item)return {url:'',title:t('item')};
   const library=Zotero.Libraries.get(item.libraryID);
   const libraryPath=library?.libraryType==='group'?`groups/${Zotero.Groups.getGroupIDFromLibraryID(item.libraryID)}`:'library';
   const action=reader.type==='pdf'?'open-pdf':'select';
@@ -70,8 +84,8 @@ export function sourceForReader(reader,pageIndex=null){
   let title='';
   try{
     const parent=item.parentItemID?Zotero.Items.get(item.parentItemID):null;
-    title=norm(parent?.getField?.('title')||item.getField?.('title')||item.attachmentFilename||'Zotero 文献');
-  }catch{title='Zotero 文献';}
+    title=norm(parent?.getField?.('title')||item.getField?.('title')||item.attachmentFilename)||t('item');
+  }catch{title=t('item');}
   if(page&&action==='open-pdf')title=`${title.slice(0,220)} (p.${page})`;
   return {url,title:title.slice(0,240)};
 }
@@ -212,6 +226,7 @@ function createMarkBox(viewDoc,rect,kind,dark,intensity,dimmed){
 
 export function createReaderController({
   pluginID,
+  getUi,
   engine,
   cardHost,
   getMainWindow,
@@ -222,6 +237,7 @@ export function createReaderController({
   let {readingIntensity,readingScaffold,dimRepeats}=readingPreferences(),targetLanguage='en';
   const attachedViews=new Map(); // viewWin -> controller state
   const readerListeners=[];
+  const t=key=>getUi().t(key,undefined,messages);
 
   const SVG_NS='http://www.w3.org/2000/svg';
   function createBookSvg(doc){
@@ -275,6 +291,7 @@ export function createReaderController({
       box-sizing: border-box;
       transition: background-color 140ms ease-out, border-color 140ms ease-out, opacity 140ms ease-out;
     }
+    .cr-sel-btn:lang(en) { padding-inline: 6px; }
     .cr-sel-btn:focus-visible {
       outline: 2px solid #12a594;
       outline-offset: 1px;
@@ -494,7 +511,7 @@ export function createReaderController({
       disposed:false,
     };
 
-    const docUrl=canonicalizeSourceUrl(sourceForReader(reader).url);
+    const docUrl=canonicalizeSourceUrl(sourceForReader(reader,null,t).url);
 
     function clearPdfOverlays(){
       try{
@@ -582,7 +599,7 @@ export function createReaderController({
         if(data===state.pages.get(pageEl)&&data.dark===dark&&(!data.marks.length||data.overlay?.isConnected))continue;
         const {layout,nodeById}=data;
         const pageRect=pageBounds(pageEl);
-        const source=sourceForReader(reader,pageIndex);
+        const source=sourceForReader(reader,pageIndex,t);
         const {matches,overlaps}=matchPdfLayout(layout,index.matcher,{skipReferences:cfg.skipReferences});
         const pageMarks=[];
 
@@ -709,7 +726,7 @@ export function createReaderController({
       if(state.htmlStyle.textContent!==css)state.htmlStyle.textContent=css;
 
       const blocks=htmlBlocks(root);
-      const source=sourceForReader(reader);
+      const source=sourceForReader(reader,null,t);
       const nextMarks=[],nextHits=new WeakMap(),overlapRanges=[];
       for(const block of state.htmlBlocks.keys())if(!blocks.has(block))state.htmlBlocks.delete(block);
       const anchors=[...state.passages.map(p=>({passage:p,request:p.request})),...state.pageTasks.map(task=>({task,request:task.request}))];
@@ -1115,7 +1132,7 @@ export function createReaderController({
     const domRange=sel?.rangeCount&&!sel.isCollapsed?sel.getRangeAt(0):null;
     const startPage=domRange?.startContainer?.parentElement?.closest('.page[data-page-number]');
     const pageIndex=Number.isInteger(pos?.pageIndex)&&pos.pageIndex>=0?pos.pageIndex:startPage?Number(startPage.dataset.pageNumber)-1:null;
-    const source=sourceForReader(reader,pageIndex);
+    const source=sourceForReader(reader,pageIndex,t);
     if(active){
       const {win,view,isPdf}=active;
       const state=attachView(reader,win,view,isPdf);
@@ -1165,6 +1182,29 @@ export function createReaderController({
     };
   }
 
+  function labelSelection(btn){
+    const action=btn.classList.contains('is-secondary')?'sentence':btn.dataset.crAction;
+    btn.lang=getUi().locale;
+    btn.title=t(action+'Title');
+    btn.setAttribute('aria-label',btn.title);
+    btn.lastElementChild.textContent=t(action);
+  }
+
+  function labelToolbar(btn){
+    btn.lang=getUi().locale;
+    btn.title=t('toggleTitle');
+    btn.setAttribute('aria-label',t('toggleLabel'));
+    btn.lastElementChild.textContent=t('highlights');
+  }
+
+  function updateLocale(){
+    for(const reader of liveReaders()){
+      const doc=reader._iframeWindow.document;
+      for(const btn of doc.querySelectorAll('.cr-toolbar-toggle[data-cr-owned]'))labelToolbar(btn);
+      for(const btn of doc.querySelectorAll('.cr-selection-actions[data-cr-owned] .cr-sel-btn'))labelSelection(btn);
+    }
+  }
+
   function registerReaderHooks(){
     const onSelectionPopup=event=>{
       try{
@@ -1177,18 +1217,14 @@ export function createReaderController({
         container.setAttribute('data-cr-owned','1');
 
         const inferred=selectionKind(selectedText,targetLanguage);
-        const makeBtn=(label,primary,kind,tooltip)=>{
+        const makeBtn=(kind,primary)=>{
           const btn=doc.createElementNS(XHTML,'button');
           btn.type='button';
           btn.className=`cr-sel-btn ${primary?'is-primary':'is-secondary'}`;
           btn.dataset.crAction=kind;
-          btn.title=tooltip;
-          if(primary){
-            btn.appendChild(createBookSvg(doc));
-          }
-          const span=doc.createElementNS(XHTML,'span');
-          span.textContent=label;
-          btn.appendChild(span);
+          if(primary)btn.appendChild(createBookSvg(doc));
+          btn.appendChild(doc.createElementNS(XHTML,'span'));
+          labelSelection(btn);
           btn.addEventListener('click',ev=>{
             ev.stopPropagation();
             if(destroyed)return;
@@ -1211,15 +1247,8 @@ export function createReaderController({
           return btn;
         };
 
-        container.appendChild(makeBtn(
-          inferred==='passage'?'解析句段':'查词',
-          true,
-          inferred,
-          inferred==='passage'?'语境：立即解析所选句段':'语境：立即查词并收录'
-        ));
-        if(inferred==='term'){
-          container.appendChild(makeBtn('析整句',false,'passage','语境：立即解析所在整句'));
-        }
+        container.appendChild(makeBtn(inferred,true));
+        if(inferred==='term')container.appendChild(makeBtn('passage',false));
         append(container);
       }catch(error){
         Zotero.logError?.(error);
@@ -1234,14 +1263,11 @@ export function createReaderController({
         btn.type='button';
         btn.className='toolbar-button cr-toolbar-toggle';
         btn.setAttribute('data-cr-owned','1');
-        btn.title='语境 Context Reader：切换上下文高亮';
-        btn.setAttribute('aria-label','切换语境上下文高亮');
         const dot=doc.createElementNS(XHTML,'span');
         dot.className='cr-toolbar-dot';
-        const label=doc.createElementNS(XHTML,'span');
-        label.textContent='语境高亮';
         btn.appendChild(dot);
-        btn.appendChild(label);
+        btn.appendChild(doc.createElementNS(XHTML,'span'));
+        labelToolbar(btn);
         syncToolbarButton(btn);
         btn.addEventListener('click',()=>void toggleMarksGlobal().catch(error=>Zotero.logError(error)));
         append(btn);
@@ -1292,7 +1318,7 @@ export function createReaderController({
       ?Zotero.Groups.getLibraryIDFromGroupID(parsed.groupId)
       :Zotero.Libraries.userLibraryID;
     const item=libraryID&&Zotero.Items.getByLibraryAndKey(libraryID,parsed.itemKey);
-    if(!item||item.deleted||!item.isAttachment())throw new Error('在当前 Zotero 文库中未找到该文献附件。');
+    if(!item||item.deleted||!item.isAttachment())throw new Error(t('missingAttachment'));
     const location={};
     if(parsed.page)location.pageIndex=parsed.page-1;
     if(parsed.annotation)location.annotationID=parsed.annotation;
@@ -1339,6 +1365,7 @@ export function createReaderController({
     start,
     stop,
     refreshIndex,
+    updateLocale,
     syncAttachedReaders,
     unloadWindow(win){
       for(const state of attachedViews.values())if(state.reader._window===win)state.dispose();

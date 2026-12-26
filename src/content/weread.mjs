@@ -41,7 +41,7 @@ function markStyles(kinds,dark,intensity){
 
 function renderScope(scope,canvas,measure){
  const p=document.createElement('p'),records=[];
- p.dataset.crWereadScope=scope.id;p.lang='en';
+ p.dataset.crWereadScope=scope.id;
  p.style.cssText='all:initial;position:absolute;inset:0;pointer-events:none;color:transparent;white-space:pre;user-select:none;';
  function append(span,start,end,glyph){
   const node=document.createTextNode(scope.text.slice(start,end));
@@ -114,7 +114,7 @@ function placeCard(anchor,width,height){
 export function installWeReadAdapter(){
  if(location.hostname!=='weread.qq.com'||location.protocol!=='https:'||getWeReadAdapter())return getWeReadAdapter();
  const layers=new Map(),nodes=new Map(),listeners=new Set(),measure=document.createElement('canvas').getContext('2d');
- let enabled=false,policyRevision=0,root,scopes=[],timer,layoutFrame,geometryDirty=false;
+ let enabled=false,policyRevision=0,root,scopes=[],timer,layoutFrame,geometryDirty=false,targetLanguage='en';
  let lastPage='',lastSelection='',pendingSelection=false,dragging=false;
  let lastSnapshot=null,revision=0,receivedAt=0,armedAt=0;
  const onReader=()=>location.pathname.startsWith('/web/reader/');
@@ -135,6 +135,7 @@ export function installWeReadAdapter(){
  function mount(){
   if(root?.isConnected)return;
   root=document.createElement('div');root.id=ROOT;
+  root.lang=targetLanguage;
   root.style.cssText='position:fixed;inset:0;z-index:10;pointer-events:none;overflow:hidden;user-select:none;-webkit-user-select:none;';
   document.body.append(root);
  }
@@ -305,6 +306,7 @@ export function installWeReadAdapter(){
  window.addEventListener('focusin',event=>{if(!own(event.target)&&event.target.closest?.(EDITOR)){pendingSelection=false;emit('native');}},true);
  document.addEventListener('DOMContentLoaded',()=>{if(enabled&&lastSnapshot)render(lastSnapshot);},{once:true});
  const api={setEnabled,subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},selection:readSelection,requestForRange,placeCard,markStyles,paintMarks,
+  setLanguage(lang){targetLanguage=lang==='auto'?'':lang;if(root&&root.lang!==targetLanguage)root.lang=targetLanguage;},
   containsRange:range=>!!range?.startContainer?.parentElement?.closest('#'+ROOT),blocked:isBlocked,
   surfaceElement:()=>document.querySelector(READER_SURFACE)||document.querySelector('.app_content'),
   visibleUrls:()=>[...new Set(scopes.map(s=>s.source.url))],

@@ -1,14 +1,22 @@
 import {canonicalizeSourceUrl,displayReading,entryTargetLang,escapeHtml,norm,parseZoteroSourceUrl,sourceLabel} from '../shared/core.mjs';
 import {quoteRange} from '../shared/occurrence.mjs';
+import {createI18n} from '../shared/i18n.mjs';
+
+const messages={
+  invalid:['导出格式或日期无效。','Invalid export format or date.'],
+  uk:['英','UK'],us:['美','US'],separator:['；','; '],
+  zotero:['Zotero 文献','Zotero item'],
+  meaning:['本处：','In context: '],source:['来源：','Source: '],
+};
 
 const line=value=>norm(String(value??'').replace(/\p{Cc}/gu,' '));
 const join=parts=>parts.filter(Boolean).join(' ');
-function pronunciation(entry){
+function pronunciation(entry,t){
   if(entryTargetLang(entry)!=='en')return join([displayReading(entry),entry.romanization]);
-  return join([entry.ipaUK&&`英 ${entry.ipaUK}`,entry.ipaUS&&`美 ${entry.ipaUS}`])||displayReading(entry);
+  return join([entry.ipaUK&&`${t('uk')} ${entry.ipaUK}`,entry.ipaUS&&`${t('us')} ${entry.ipaUS}`])||displayReading(entry);
 }
 
-function sourceInfo(source={}){
+function sourceInfo(source={},t){
   // Canonical Zotero URLs group a whole document, but a study link needs its page.
   const zotero=parseZoteroSourceUrl(source.url);
   let url=zotero?.url||canonicalizeSourceUrl(source.url);
@@ -19,7 +27,7 @@ function sourceInfo(source={}){
     }
     url=web.href;
   }
-  const label=url&&sourceLabel({url});
+  const label=zotero?t('zotero'):url&&sourceLabel({url});
   return {title:line(source.title)||label,url,domain:zotero?'zotero':label};
 }
 
@@ -34,9 +42,10 @@ const markdown=text=>text.replace(/[\\`*_[\]{}#|~^$%=]|(?<=\])\(/gu,'\\$&').repl
 const md=value=>markdown(line(value));
 const destination=url=>url.replace(/[()\\`]/gu,c=>`%${c.charCodeAt(0).toString(16)}`).replace(/&(?=\w+;)/gu,'&amp;');
 
-export function studyExport(format,entries,contexts,date){
+export function studyExport(format,entries,contexts,date,locale='zh-CN'){
+  const ui=createI18n(locale),t=key=>ui.t(key,undefined,messages);
   const tsv=format==='tsv';
-  if(!tsv&&(format!=='md'||!/^\d{4}-\d{2}-\d{2}$/u.test(date)))throw new Error('导出格式或日期无效。');
+  if(!tsv&&(format!=='md'||!/^\d{4}-\d{2}-\d{2}$/u.test(date)))throw new Error(t('invalid'));
   const groups=new Map();
   for(const entry of entries)groups.set(entry.id,[]);
   for(const context of contexts)groups.get(context.entryId)?.push(context);
@@ -45,7 +54,7 @@ export function studyExport(format,entries,contexts,date){
   for(const entry of entries){
     const group=groups.get(entry.id);
     if(!group.length)continue;
-    const reading=pronunciation(entry),base=entry.baseMeanings?.join('；');
+    const reading=pronunciation(entry,t),base=entry.baseMeanings?.join(t('separator'));
     const start=count;
     for(const context of group){
       const text=line(context.sentence),surface=context.selected||context.surface;
@@ -53,7 +62,7 @@ export function studyExport(format,entries,contexts,date){
       const range=quoteRange(text,surface,occurrence);
       if(!range){skipped++;continue;}
       const before=text.slice(0,range.start),answer=text.slice(range.start,range.end),after=text.slice(range.end);
-      const {title,url,domain}=sourceInfo(context.source);
+      const {title,url,domain}=sourceInfo(context.source,t);
       if(tsv){
         const cloze=anki(before)+`{{c1::${anki(answer).replaceAll(':','&#58;')}}}`+anki(after);
         const source=join([title,url,domain&&`context-reader::${domain}`]);
@@ -66,7 +75,7 @@ export function studyExport(format,entries,contexts,date){
         }
         const quote=`> ${markdown(before)}**${markdown(answer)}**${markdown(after)}`;
         const source=url?`[${md(title)}](${destination(url)})`:md(title);
-        const notes=[context.meaning&&`- 本处：${md(context.meaning)}`,source&&`- 来源：${source}`].filter(Boolean);
+        const notes=[context.meaning&&`- ${t('meaning')}${md(context.meaning)}`,source&&`- ${t('source')}${source}`].filter(Boolean);
         rows.push(notes.length?`${quote}\n\n${notes.join('\n')}`:quote);
       }
       count++;

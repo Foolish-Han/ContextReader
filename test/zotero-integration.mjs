@@ -291,13 +291,16 @@ try{
         });
         for(let i=0;i<50&&!Zotero.ContextReader;i++)await Zotero.Promise.delay(100);
         const addon=await AddonManager.getAddonByID('context-reader@foolish-han.cn');
-        done({ok:true,active:addon?.isActive,zoteroVersion:Zotero.version,hasApi:!!Zotero.ContextReader});
+        const pane=Zotero.PreferencePanes.pluginPanes.find(p=>p.pluginID===addon.id);
+        const locale=Services.locale.appLocaleAsBCP47;
+        done({ok:true,active:addon?.isActive,zoteroVersion:Zotero.version,hasApi:!!Zotero.ContextReader,locale,paneLabel:pane?.rawLabel});
       }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
     })();
   `,[xpiPath]);
   assert.equal(installInfo.ok,true,installInfo.error);
   assert.equal(installInfo.active,true);
   assert.equal(installInfo.hasApi,true);
+  assert.equal(installInfo.paneLabel,installInfo.locale.startsWith('zh')?'语境 Context Reader':'Context Reader');
   pass(`real .xpi installs and boots cleanly on Zotero ${installInfo.zoteroVersion}`);
 
   // 2. Configure API Key -> verify encrypted vault on disk (no plaintext secret!)
@@ -662,7 +665,15 @@ try{
           rect:b.getBoundingClientRect().toJSON(),
         }));
         const containerBorderTop=reader._iframeWindow.getComputedStyle(box).borderTopWidth;
-        done({ok:true,popupRect,btnMetrics,containerBorderTop,hadNonEmptySelectionBeforeClick});
+        const cr=Zotero.ContextReader;
+        const {nativeLanguage,targetLanguage,uiLocale}=await cr.rpc('CR_GET_SETTINGS');
+        const setUi=value=>cr.rpc('CR_SAVE_LANGUAGES',{nativeLanguage,targetLanguage,uiLocale:value});
+        await setUi('en');
+        const english=buttons.map(b=>({text:b.textContent,lang:b.lang,tip:b.title,fits:b.scrollWidth<=b.clientWidth+1}));
+        const toggleLabel=outerDoc.querySelector('.cr-toolbar-toggle')?.getAttribute('aria-label');
+        await setUi(uiLocale);
+        const restored=(await cr.rpc('CR_READING_LOCALE')).uiLocale;
+        done({ok:true,popupRect,btnMetrics,containerBorderTop,hadNonEmptySelectionBeforeClick,english,toggleLabel,restored});
       }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
     })();
   `,[]);
@@ -671,6 +682,10 @@ try{
   assert.equal(popupInspect.btnMetrics.length,2,'Selection popup must render both primary and secondary buttons');
   assert.equal(popupInspect.btnMetrics[0].text,'查词');
   assert.equal(popupInspect.btnMetrics[1].text,'析整句');
+  assert.deepEqual(popupInspect.english.map(b=>b.text),['Look up','Sentence']);
+  assert.ok(popupInspect.english.every(b=>b.lang==='en'&&b.fits&&b.tip.startsWith('Context Reader:')));
+  assert.equal(popupInspect.toggleLabel,'Toggle Context Reader highlights');
+  assert.equal(popupInspect.restored,'zh-CN');
   assert.ok(popupInspect.btnMetrics.every(b=>b.rect.height<=32&&b.rect.width>=44),'Buttons must stay crisp single-line pills: '+JSON.stringify(popupInspect.btnMetrics));
   assert.ok(Math.abs(popupInspect.btnMetrics[0].rect.top-popupInspect.btnMetrics[1].rect.top)<2,'Buttons must align on one single row');
   assert.ok(popupInspect.btnMetrics[1].rect.right<=popupInspect.popupRect.right+1,'Buttons must stay cleanly inside Zotero 182px popup width');
@@ -1134,6 +1149,32 @@ try{
     const staleResp=await page.goto(`${redirectUri}?code=stale&state=wrong-state&client_id=${oauthClientId}`,{waitUntil:'load'});
     assert.equal(staleResp.status(),200);
     assert.ok((await page.locator('body').innerText()).includes('已过期'));
+    assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
+    assert.equal(await page.title(),'语境 ChatGPT 登录');
+
+    // A language change in Zotero also applies to the browser response of a pending sign-in.
+    const switchUi=uiLocale=>m.evalAsync(`
+      const [uiLocale,done]=arguments;
+      (async()=>{
+        const cr=Zotero.ContextReader,win=Zotero.getMainWindow();
+        const {nativeLanguage,targetLanguage,uiLocale:previous}=await cr.rpc('CR_GET_SETTINGS');
+        await cr.rpc('CR_SAVE_LANGUAGES',{nativeLanguage,targetLanguage,uiLocale});
+        const frame=win.document.querySelector('#cr-tab-settings iframe');
+        const tab=win.Zotero_Tabs._tabs.find(t=>t.id==='cr-tab-settings');
+        done({previous,lang:frame.getAttribute('lang'),title:frame.getAttribute('title'),tabTitle:tab.title});
+      })().catch(e=>done({error:String(e)}));
+    `,[uiLocale]);
+    const english=await switchUi('en');
+    assert.equal(english.lang,'en',english.error);
+    assert.equal(english.title,'Settings — Context Reader');
+    assert.equal(english.tabTitle,english.title);
+    await page.reload({waitUntil:'load'});
+    assert.equal(await page.locator('html').getAttribute('lang'),'en');
+    assert.equal(await page.title(),'ChatGPT sign-in');
+    assert.match(await page.locator('body').innerText(),/link has expired/);
+    const restored=await switchUi(english.previous);
+    assert.equal(restored.lang,'zh-CN',restored.error);
+    assert.equal(restored.tabTitle,'语境设置');
 
     // Real 302 redirect from synthetic IdP -> real Zotero HttpServer loopback!
     const validCb=`${redirectUri}?code=ac.1.${'Z'.repeat(180)}&state=${encodeURIComponent(state)}&client_id=${oauthClientId}`;
@@ -1142,6 +1183,8 @@ try{
     assert.equal(okResp.status(),200);
     const receiptText=await page.locator('body').innerText();
     assert.ok(receiptText.includes('ChatGPT 授权回调已收到'),'Expected UTF-8 receipt HTML, got: '+receiptText);
+    assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
+    assert.equal(await page.locator('h1').innerText(),await page.title());
     // Quick reload during grace window must also return 200 receipt (no ERR_CONNECTION_REFUSED)
     const reloadResp=await page.reload({waitUntil:'load'});
     assert.equal(reloadResp.status(),200);

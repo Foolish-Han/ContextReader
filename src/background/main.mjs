@@ -1,4 +1,6 @@
-import {errorText,digest,isZoteroSourceUrl} from '../shared/core.mjs';
+import {DEFAULTS,errorText,digest,isZoteroSourceUrl} from '../shared/core.mjs';
+import {NATIVE_LANGUAGES} from '../shared/languages.mjs';
+import {createI18n,readingLocale} from '../shared/i18n.mjs';
 import {createRepository,indexedAdapter} from '../shared/store.mjs';
 import {createBrowserOAuth,OAUTH_CALLBACK} from './oauth.mjs';
 import {createOpenRouterAuth} from './openrouter-pkce.mjs';
@@ -12,10 +14,23 @@ const reading=createReadingController(chrome);
 const repository=createRepository(indexedAdapter());
 const retainWorker=()=>{const timer=setInterval(()=>chrome.runtime.getPlatformInfo().catch(()=>{}),20000);return ()=>clearInterval(timer);};
 const privateUi=sender=>sender.url?.startsWith(chrome.runtime.getURL(''));
+let locale;
 const initialize=Promise.all([
   chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}),
   chrome.storage.session.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}),
-]);
+]).then(async()=>{
+  let {settings}=await chrome.storage.local.get('settings');
+  if(!settings||!Object.keys(settings).length){
+    const {entries,contexts,snippets}=await repository.internalPeek();
+    if(!entries.length&&!contexts.length&&!snippets.length){
+      const primary=(navigator.language||chrome.i18n.getUILanguage()).split('-')[0].toLowerCase();
+      const nativeLanguage=primary==='zh'?'zh-CN':NATIVE_LANGUAGES.includes(primary)?primary:'en';
+      settings={nativeLanguage,targetLanguage:'en',uiLocale:'auto'};
+      await chrome.storage.local.set({settings});
+    }
+  }
+  locale=readingLocale({...DEFAULTS,...settings});
+});
 
 const oauth=createBrowserOAuth({chrome});
 const openRouterAuth=createOpenRouterAuth({
@@ -200,11 +215,14 @@ chrome.alarms.onAlarm.addListener(alarm=>{
 
 export async function dispatch(type,payload,sender){
   await initialize;
-  return engine.dispatch(type,payload,sender);
+  const data=await engine.dispatch(type,payload,sender);
+  // The article gets only the resolved UI language, never the user's settings.
+  if(type==='CR_READING_LOCALE')data.uiLocale=locale.uiLocale;
+  return data;
 }
 
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
-  if(!message?.type?.startsWith('CR_')||['CR_LIBRARY_CHANGED','CR_REVISITS_CHANGED','CR_TASKS_CHANGED','CR_CLOUD_CHANGED','CR_CARD_SHORTCUT'].includes(message.type))return;
+  if(!message?.type?.startsWith('CR_')||['CR_LIBRARY_CHANGED','CR_REVISITS_CHANGED','CR_TASKS_CHANGED','CR_CLOUD_CHANGED','CR_CARD_SHORTCUT','CR_LOCALE_CHANGED'].includes(message.type))return;
   dispatch(message.type,message.payload||{},sender).then(data=>respond({ok:true,data})).catch(error=>respond({ok:false,error:errorText(error)}));
   return true;
 });
@@ -216,7 +234,13 @@ chrome.runtime.onConnect.addListener(port=>{
     dispatch(message.type,message.payload||{},port.sender).then(data=>send({ok:true,data})).catch(error=>send({ok:false,error:errorText(error)}));
   });
 });
-chrome.contextMenus?.removeAll(()=>{chrome.contextMenus.create({id:'cr-explain',title:'用语境解释所选内容',contexts:['selection']});});
+function updateMenu(create=false){
+  const {t}=createI18n(locale.uiLocale),title=t('menu.explain');
+  if(create)chrome.contextMenus.create({id:'cr-explain',title,contexts:['selection']});
+  else chrome.contextMenus.update('cr-explain',{title});
+  void chrome.action.setTitle({title:t('menu.manage')});
+}
+if(chrome.contextMenus)void initialize.then(()=>chrome.contextMenus.removeAll(()=>updateMenu(true)));
 chrome.contextMenus?.onClicked.addListener(async(info,tab)=>{
   if(info.menuItemId==='cr-explain'&&tab?.id){
     try{const policy=await reading.ensure(tab.id);if(policy.enabled)await chrome.tabs.sendMessage(tab.id,{type:'CR_EXPLAIN_SELECTION',text:info.selectionText});}
@@ -233,8 +257,24 @@ const initializeReading=()=>{void initialize.then(()=>reading.initialize()).catc
 chrome.runtime.onInstalled.addListener(initializeReading);
 chrome.runtime.onStartup.addListener(initializeReading);
 
+async function notifySites(message){
+  const tabs=await chrome.tabs.query({url:['http://*/*','https://*/*']});
+  await Promise.allSettled(tabs.map(tab=>chrome.tabs.sendMessage(tab.id,message)));
+}
 chrome.storage.onChanged.addListener((changes,area)=>{
-  if(area!=='local'||!changes.appearance)return;
-  const appearance=['light','dark'].includes(changes.appearance.newValue)?changes.appearance.newValue:'system';
-  void chrome.tabs.query({}).then(tabs=>Promise.allSettled(tabs.filter(tab=>/^https?:/.test(tab.url||'')).map(tab=>chrome.tabs.sendMessage(tab.id,{type:'CR_APPEARANCE_CHANGED',appearance}))));
+  if(area!=='local')return;
+  if(changes.settings&&locale){
+    const next=readingLocale({...DEFAULTS,...changes.settings.newValue});
+    const changed=next.uiLocale!==locale.uiLocale;
+    if(changed||next.targetLanguage!==locale.targetLanguage){
+      locale=next;
+      const message={type:'CR_LOCALE_CHANGED',...locale};
+      if(changed){updateMenu();void notifySites(message);}
+      chrome.runtime.sendMessage(message).catch(()=>{});
+    }
+  }
+  if(changes.appearance){
+    const appearance=['light','dark'].includes(changes.appearance.newValue)?changes.appearance.newValue:'system';
+    void notifySites({type:'CR_APPEARANCE_CHANGED',appearance});
+  }
 });

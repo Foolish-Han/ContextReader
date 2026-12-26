@@ -2,12 +2,14 @@ import {
   rpc,$,brand,announce,wireTabs,wireReadingTools,candidateCollection,rememberDisclosures,restoreDisclosures,wireAppNavigation,
 } from './client.mjs';
 import {onPlatformMessage} from './platform.mjs';
-import {escapeHtml as e,keyOf,norm,expressionKind,sourceLabel,canonicalizeSourceUrl,passageCandidateRequest,entryStage,displayReading,entryTargetLang} from '../shared/core.mjs';
-import {entryIdentityKey,TARGET_LANGUAGES} from '../shared/languages.mjs';
+import {escapeHtml as e,keyOf,norm,expressionKind,canonicalizeSourceUrl,passageCandidateRequest,entryStage,displayReading,entryTargetLang,entryNativeLang} from '../shared/core.mjs';
+import {entryIdentityKey,TARGET_LANGUAGES,isRtl} from '../shared/languages.mjs';
+import {ui,initLocale,localizeError} from './locale.mjs';
+import {t} from './library-messages.mjs';
 import {studyExport} from './export.mjs';
 import {
   historyHtml,learningHtml,termHeading,quote,closeIcon,bookIcon,baseMeaning,sourceLink,
-  componentsHtml,backfillStrip,copyButton,candidatesHtml,stageControl,stageLabel,
+  componentsHtml,backfillStrip,copyButton,candidatesHtml,stageControl,stageLabel,langAttrs,localizedSourceLabel,
 } from './components.mjs';
 import {mountCloudStatus} from './cloud-ui.mjs';
 import {icon} from './icons.mjs';
@@ -16,50 +18,49 @@ import {taskLabel,taskGroup,taskActions,taskSummary,liveStates} from './tasks.mj
 import {searchKnowledge,matchExcerpt} from './search.mjs';
 
 const params=new URL(location.href).searchParams;
-const views=[['entries','library','表达'],['snippets','passage','句段'],['tasks','tasks','任务']];
-const entryFilters=[['all','全部'],['active','关注中'],['ready','高重逢待毕业'],['polysemy','多义演变'],['dimmed','眼熟渐淡'],
-  ['internalized','已内化'],['paused','已暂停'],['word','单词'],['multi','短语与复合词'],['missing-ipa','待补音标']];
-const languageNames=new Intl.DisplayNames(['zh-CN'],{type:'language'});
-const taskFilters=[['all','全部'],['active','进行中'],['attention','需处理'],['done','已完成']];
-const filterControls=(filters,attribute)=>filters.map(([value,label])=>`<button type="button" ${attribute}="${value}" aria-pressed="${value==='all'}">${label}</button>`).join('');
+const views=[['entries','library'],['snippets','passage'],['tasks','tasks']];
+const entryFilters=[['all'],['active','stage.active'],['ready'],['polysemy'],['dimmed','stage.dimmed'],
+  ['internalized','stage.internalized'],['paused','stage.paused'],['word'],['multi'],['missing-ipa','missingIpa']];
+const taskFilters=[['all'],['active'],['attention'],['done']];
+const filterControls=(filters,attribute)=>filters.map(([value,label=value])=>`<button type="button" ${attribute}="${value}" data-library-text="${label}" aria-pressed="${value==='all'}"></button>`).join('');
 const narrow=matchMedia('(max-width: 960px)'),reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+const taskDate={month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'};
 let alphabetical;
-const taskDate=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-
-let [snapshot,tasks]=await Promise.all([rpc('CR_SNAPSHOT'),rpc('CR_TASK_LIST'),appearanceReady]);
+let [snapshot,tasks,reading]=await Promise.all([rpc('CR_SNAPSHOT'),rpc('CR_TASK_LIST'),rpc('CR_READING_LOCALE'),appearanceReady]);
+initLocale('library',reading,changeLocale);
 let view=params.get('view')==='tasks'?'tasks':'entries',selected=params.get(view==='tasks'?'task':'entry')||'';
 let detailOpen=!!selected,userClosedDetail=false,query='',tab='usage',sort='recent',entryFilter='all',taskFilter='all';
 let detailRevision=0,refreshRevision=0;
 
-$('#app').innerHTML=`<header class="app-header">${brand()}<nav aria-label="知识库工具">
-  <button type="button" class="text-button" id="export" title="导出备份" aria-label="导出备份">${icon('download')}<span class="header-action-label">导出</span></button>
-  <button type="button" class="text-button" id="import" title="导入备份" aria-label="导入备份">${icon('upload')}<span class="header-action-label">导入</span></button>
-  <a href="options.html" class="inline-meta" aria-label="设置" title="设置">${icon('settings')}<span class="header-action-label">设置</span></a>${themeButton()}
+$('#app').innerHTML=`<header class="app-header">${brand()}<nav data-library-label="tools">
+  <button type="button" class="text-button" id="export" data-library-label="exportBackup" title="">${icon('download')}<span class="header-action-label" data-library-text="export"></span></button>
+  <button type="button" class="text-button" id="import" data-library-label="importBackup" title="">${icon('upload')}<span class="header-action-label" data-library-text="import"></span></button>
+  <a href="options.html" class="inline-meta" data-library-label="settings" title="">${icon('settings')}<span class="header-action-label" data-library-text="settings"></span></a>${themeButton()}
 </nav></header>
 <div class="library-layout"><aside class="library-rail">
-  <h1>知识库</h1>
-  <nav class="library-nav" aria-label="知识类型">${views.map(([name,glyph,label])=>`<button type="button" data-view="${name}"${name==='tasks'?' aria-label="生成任务"':''}>${icon(glyph)}${label}<span class="nav-count" id="count-${name}"></span></button>`).join('')}</nav>
+  <h1 data-library-text="library"></h1>
+  <nav class="library-nav" data-library-label="types">${views.map(([name,glyph])=>`<button type="button" data-view="${name}"${name==='tasks'?' data-library-label="generationTasks"':''}>${icon(glyph)}<span data-library-text="${name}"></span><span class="nav-count" id="count-${name}"></span></button>`).join('')}</nav>
   <div class="rail-footer"><p class="library-summary" id="library-summary"></p><div class="cloud-rail"></div></div>
 </aside>
 <main class="library-main">
   <header class="collection-header">
-    <div class="collection-topline"><h2 id="collection-title">表达</h2>
+    <div class="collection-topline"><h2 id="collection-title"></h2>
       <div class="entry-sort">
-        <select id="language" aria-label="按语言筛选"><option value="">全部语言</option>${TARGET_LANGUAGES.map(id=>`<option value="${id}">${e(languageNames.of(id))}</option>`).join('')}</select>
-        ${icon('arrow-up-down')}<select id="sort" aria-label="表达排序"><option value="recent">最近更新</option><option value="distinctOrigins">跨来源最多</option><option value="contexts">语境最多</option><option value="alphabetical">按字母</option></select>
+        <select id="language" data-library-label="language"><option value="" data-library-text="allLanguages"></option>${TARGET_LANGUAGES.map(id=>`<option value="${e(id)}"></option>`).join('')}</select>
+        ${icon('arrow-up-down')}<select id="sort" data-library-label="sort">${['recent','distinctOrigins','contexts','alphabetical'].map(key=>`<option value="${key}" data-library-text="${key}"></option>`).join('')}</select>
       </div>
     </div>
-    <label class="search-box"><span class="sr-only">搜索知识库</span><input id="search" type="search" placeholder="查找表达、含义、拆解或原句" aria-keyshortcuts="/" autocomplete="off">${icon('search')}<kbd aria-hidden="true">/</kbd><button type="button" class="icon-button search-clear" id="search-clear" aria-label="清空搜索" hidden>${closeIcon}</button></label>
-    <div class="collection-filters entry-filters" role="group" aria-label="筛选表达">${filterControls(entryFilters,'data-entry-filter')}</div>
-    <div class="collection-filters task-filters" role="group" aria-label="筛选任务" hidden>${filterControls(taskFilters,'data-filter')}</div>
+    <label class="search-box"><span class="sr-only" data-library-text="search"></span><input id="search" type="search" dir="auto" aria-keyshortcuts="/" autocomplete="off">${icon('search')}<kbd aria-hidden="true">/</kbd><button type="button" class="icon-button search-clear" id="search-clear" data-library-label="clear" hidden>${closeIcon}</button></label>
+    <div class="collection-filters entry-filters" role="group" data-library-label="filterEntries">${filterControls(entryFilters,'data-entry-filter')}</div>
+    <div class="collection-filters task-filters" role="group" data-library-label="filterTasks" hidden>${filterControls(taskFilters,'data-filter')}</div>
   </header>
   <div id="list"></div>
 </main>
-<aside id="reader-detail" class="library-detail" aria-label="条目详情" tabindex="-1"></aside></div>
+<aside id="reader-detail" class="library-detail" data-library-label="detail" tabindex="-1"></aside></div>
 <input type="file" id="import-file" accept="application/json,.json" hidden>
 <dialog id="confirm-dialog" closedby="any" aria-labelledby="confirm-title" aria-describedby="confirm-copy"><form method="dialog">
   <h1 id="confirm-title"></h1><p id="confirm-copy"></p>
-  <div class="action-row"><button class="button secondary" value="cancel" autofocus>取消</button><button class="button primary" id="confirm-action" value="confirm">确认</button></div>
+  <div class="action-row"><button class="button secondary" value="cancel" autofocus data-library-text="cancel"></button><button class="button primary" id="confirm-action" value="confirm"></button></div>
 </form></dialog>`;
 
 const layout=$('.library-layout'),list=$('#list'),search=$('#search'),searchClear=$('#search-clear'),panel=$('#reader-detail'),dialog=$('#confirm-dialog');
@@ -67,12 +68,42 @@ const rowSelector='[data-entry],[data-task]',rowId=row=>row.dataset.entry||row.d
 let listMarkup='',detailMarkup='',detailKey='',detailOwner='';
 const disclosures=new Map();
 
+function localizeControls(){
+  for(const node of document.querySelectorAll('[data-library-text]'))node.textContent=t(node.dataset.libraryText);
+  for(const node of document.querySelectorAll('[data-library-label]')){
+    const label=t(node.dataset.libraryLabel);
+    node.setAttribute('aria-label',label);
+    if(node.hasAttribute('title'))node.title=label;
+  }
+  for(const option of language.options)if(option.value)option.textContent=ui.languageName(option.value);
+}
+function changeLocale(next){
+  const changed=reading.uiLocale!==next.uiLocale;
+  reading=next;alphabetical=null;
+  if(!changed&&sort!=='alphabetical')return;
+  const scroll=list.scrollTop;
+  if(changed){
+    localizeControls();
+    $('#live-status').textContent='';
+    if(dialog.open)renderConfirmation();
+    if(exportDialog.open)populateSources(source.value);
+  }
+  renderList();list.scrollTop=scroll;
+  if(changed)void renderDetail();
+  if(exportDialog.open)previewExport();
+}
+
+let renderConfirmation;
 function confirm(title,copy,action){
-  $('#confirm-title').textContent=title;
-  $('#confirm-copy').textContent=copy;
-  $('#confirm-action').textContent=action;
-  dialog.showModal();
+  renderConfirmation=()=>{
+    $('#confirm-title').textContent=t(title);
+    $('#confirm-copy').textContent=typeof copy==='function'?copy():t(copy);
+    $('#confirm-action').textContent=t(action);
+  };
+  renderConfirmation();dialog.showModal();
   return new Promise(resolve=>dialog.addEventListener('close',()=>{
+    renderConfirmation=null;
+    for(const node of dialog.querySelectorAll('#confirm-title,#confirm-copy,#confirm-action'))node.textContent='';
     const confirmed=dialog.returnValue==='confirm';
     dialog.returnValue='';
     resolve(confirmed);
@@ -104,16 +135,22 @@ function matchesFilter(item){
   }
 }
 function filteredEntries(){
-  const matches=searchKnowledge(snapshot,'entries',query).filter(({item})=>matchesFilter(item));
+  const matches=searchKnowledge(snapshot,'entries',query,ui.locale).filter(({item})=>matchesFilter(item));
   if(sort==='contexts')matches.sort((a,b)=>b.item.contextCount-a.item.contextCount);
   else if(sort==='distinctOrigins')matches.sort((a,b)=>b.item.distinctOrigins-a.item.distinctOrigins);
   else if(sort==='alphabetical'){
-    alphabetical??=new Intl.Collator(language.value||undefined,{sensitivity:'base',numeric:true});
+    const targetLanguage=language.value||(reading.targetLanguage==='auto'?ui.locale:reading.targetLanguage);
+    alphabetical??=new Intl.Collator(targetLanguage,{sensitivity:'base',numeric:true});
     matches.sort((a,b)=>alphabetical.compare(a.item.canonical,b.item.canonical));
   }
   return matches;
 }
-const searchMatch=match=>match.label?`<p class="row-match"><strong>${e(match.label)}</strong> ${e(matchExcerpt(match.text,query))}</p>`:'';
+function searchMatch(match,item){
+  if(!match.label)return '';
+  const lang=match.target?entryTargetLang(item):entryNativeLang(item);
+  return `<p class="row-match"><strong>${e(match.label)}</strong> <bdi ${langAttrs(lang)}>${e(matchExcerpt(match.text,query))}</bdi></p>`;
+}
+const rowWord=(text,item)=>`<bdi class="row-word-text target-text" ${langAttrs(entryTargetLang(item))}>${e(text)}</bdi>`;
 function renderCollection(){
   const entries=view==='entries';
   const sources=new Map();
@@ -123,36 +160,40 @@ function renderCollection(){
       if(!previous||context.createdAt>previous.createdAt)sources.set(context.entryId,context);
     }
   }
-  const visible=entries?filteredEntries():searchKnowledge(snapshot,view,query);
+  const visible=entries?filteredEntries():searchKnowledge(snapshot,view,query,ui.locale);
   if(!visible.length){
     const filtered=!!keyOf(query)||(entries&&(entryFilter!=='all'||language.value));
-    const title=filtered?'没有匹配结果':entries?'还没有收录表达':'还没有句段笔记';
-    const hint=keyOf(query)?'试试中文含义或原句片段。':filtered?'切换到「全部」查看其他表达。':'在文章中划选词句，解释后会保存在这里。';
-    return `<div class="collection-empty"><span class="empty-mark" aria-hidden="true">${icon(entries?'book':'passage')}</span><h3>${title}</h3><p>${hint}</p>${!filtered?'<a class="text-link" href="options.html">模型连接设置</a>':''}</div>`;
+    const title=t(filtered?'noMatches':entries?'noEntries':'noSnippets');
+    const hint=t(keyOf(query)?'trySearch':filtered?'tryAll':'saveHint');
+    return `<div class="collection-empty"><span class="empty-mark" aria-hidden="true">${icon(entries?'book':'passage')}</span><h3>${title}</h3><p>${hint}</p>${!filtered?`<a class="text-link" href="options.html">${t('modelSettings')}</a>`:''}</div>`;
   }
   return visible.map(({item,match})=>{
+    const native=entryNativeLang(item);
     if(!entries){
-      const src=sourceLabel(item.source);
+      const src=localizedSourceLabel(item.source),target=langAttrs(entryTargetLang(item));
       return `<button type="button" class="entry-row snippet-row" data-entry="${e(item.id)}">
-      <p class="snippet-summary" dir="auto">${e(item.meaning)}</p><p lang="${entryTargetLang(item)}" dir="auto">${e(item.text.slice(0,160))}${item.text.length>160?'…':''}</p>
-      ${searchMatch(match)}<span class="row-meta" title="${e(src)}">${e(src)}</span></button>`;
+      <p class="snippet-summary" ${langAttrs(native)}>${e(item.meaning)}</p><p class="snippet-text target-text" ${target}><bdi ${target}>${e(item.text.slice(0,160))}${item.text.length>160?'…':''}</bdi></p>
+      ${searchMatch(match,item)}<span class="row-meta" title="${e(src)}"><bdi>${e(src)}</bdi></span></button>`;
     }
-    const source=sources.get(item.id)?.source,src=source?sourceLabel(source):'',ipa=displayReading(item),stage=entryStage(item);
+    const source=sources.get(item.id)?.source,src=source?localizedSourceLabel(source):'',ipa=displayReading(item),stage=entryStage(item);
     return `<button type="button" class="entry-row" data-entry="${e(item.id)}">
-      <div class="row-word"><span lang="${entryTargetLang(item)}" dir="auto">${e(item.canonical)}</span>${ipa?`<bdi class="row-ipa">${e(ipa)}</bdi>`:''}${stage!=='active'?`<span class="subtle-badge ${stage}-badge">${stageLabel[stage]}</span>`:''}</div>
-      <p dir="auto">${e(item.baseMeanings.join('；'))}</p>${searchMatch(match)}
-      <div class="row-meta"><span>${item.contextCount} 条语境</span>${item.distinctOrigins?`<span>${item.distinctOrigins} 处来源</span>`:''}${src?`<span class="row-source" title="${e(src)}">${e(src)}</span>`:''}</div>
+      <div class="row-word">${rowWord(item.canonical,item)}${ipa?`<bdi class="row-ipa ipa-text">${e(ipa)}</bdi>`:''}${stage!=='active'?`<span class="subtle-badge ${stage}-badge">${stageLabel(stage)}</span>`:''}</div>
+      <p ${langAttrs(native)}>${e(item.baseMeanings.join(native.startsWith('zh')?'；':'; '))}</p>${searchMatch(match,item)}
+      <div class="row-meta"><span>${ui.formatPlural(item.contextCount,'contexts')}</span>${item.distinctOrigins?`<span>${ui.formatPlural(item.distinctOrigins,'sources')}</span>`:''}${src?`<span class="row-source" title="${e(src)}"><bdi>${e(src)}</bdi></span>`:''}</div>
     </button>`;
   }).join('');
 }
 function renderTasks(){
   const needle=keyOf(query);
-  const items=tasks.filter(t=>(taskFilter==='all'||taskGroup(t)===taskFilter)&&keyOf([t.selected,t.source?.title,sourceLabel(t.source),t.original,taskLabel(t)].join(' ')).includes(needle));
-  return `<p class="task-summary">${e(taskSummary(tasks).text)}</p>`+(items.length?items.map(t=>`<button type="button" class="entry-row task-row" data-task="${e(t.id)}">
-    <div class="task-row-status ${taskGroup(t)==='attention'?'needs-attention':''}"><span class="status-dot ${taskGroup(t)==='active'?'is-pending':''}" aria-hidden="true"></span>${e(taskLabel(t))}</div>
-    <div class="row-word"><span lang="en">${e(t.selected)}</span></div><div class="row-meta"><span class="row-source" style="text-align:left" title="${e(sourceLabel(t.source))}">${e(sourceLabel(t.source))}</span><time>${e(taskDate.format(t.createdAt))}</time></div></button>`).join('')
-    :`<div class="collection-empty"><h3>${needle?'没有找到匹配任务。':taskFilter==='active'?'没有正在生成的解释。':taskFilter==='attention'?'暂时没有需要处理的任务。':'还没有生成任务'}</h3><p>在文章中划选词句后提交解释。</p></div>`)
-    +'<p class="task-retention">完成和取消记录保留 7 天；知识库不随记录清理。</p>';
+  const items=tasks.filter(task=>(taskFilter==='all'||taskGroup(task)===taskFilter)&&(!needle||keyOf([task.selected,task.source?.title,localizedSourceLabel(task.source),task.original,taskLabel(task)].join(' ')).includes(needle)));
+  return `<p class="task-summary">${e(taskSummary(tasks).text)}</p>`+(items.length?items.map(task=>{
+    const group=taskGroup(task),source=e(localizedSourceLabel(task.source));
+    return `<button type="button" class="entry-row task-row" data-task="${e(task.id)}">
+    <div class="task-row-status ${group==='attention'?'needs-attention':''}"><span class="status-dot ${group==='active'?'is-pending':''}" aria-hidden="true"></span>${e(taskLabel(task))}</div>
+    <div class="row-word">${rowWord(task.selected,task)}</div><div class="row-meta"><span class="row-source" style="text-align:left" title="${source}"><bdi>${source}</bdi></span><time>${e(ui.formatDate(task.createdAt,taskDate))}</time></div></button>`;
+  }).join('')
+    :`<div class="collection-empty"><h3>${t(needle?'noTaskMatches':taskFilter==='active'?'noActive':taskFilter==='attention'?'noAttention':'noTasks')}</h3><p>${t('taskHint')}</p></div>`)
+    +`<p class="task-retention">${t('retention')}</p>`;
 }
 function syncRows(){
   const rows=[...list.querySelectorAll(rowSelector)],current=rows.find(row=>rowId(row)===selected),focusable=current||rows[0];
@@ -167,15 +208,15 @@ function renderList(){
   $('#count-entries').textContent=snapshot.entries.length;
   $('#count-snippets').textContent=snapshot.snippets.length;
   $('#count-tasks').textContent=tasks.filter(t=>taskGroup(t)!=='done').length;
-  $('#library-summary').textContent=`共 ${snapshot.contexts.length} 条语境`;
-  $('#collection-title').textContent=view==='entries'?'表达':view==='tasks'?'生成任务':'句段';
+  $('#library-summary').textContent=t('total',{contexts:ui.formatPlural(snapshot.contexts.length,'contexts')});
+  $('#collection-title').textContent=t(view==='tasks'?'generationTasks':view);
   $('.entry-sort').hidden=view!=='entries';
   $('.entry-filters').hidden=view!=='entries';
   $('.task-filters').hidden=view!=='tasks';
   const showIpaFilter=snapshot.entries.some(entryNeedsIpa);
   $('[data-entry-filter="missing-ipa"]').hidden=!showIpaFilter;
   if(!showIpaFilter&&entryFilter==='missing-ipa')entryFilter='all';
-  search.placeholder=view==='tasks'?'查找任务、原文或来源':'查找表达、含义、拆解或原句';
+  search.placeholder=t(view==='tasks'?'taskSearchHint':'searchHint');
   for(const button of layout.querySelectorAll('[data-view]')){
     button.setAttribute('aria-current',button.dataset.view===view?'page':'false');
   }
@@ -203,14 +244,14 @@ let detailStatus='',detailError=false;
 function setDetailStatus(text,error=false){
   detailStatus=text;detailError=error;
   const status=panel.querySelector('#status,#task-error');
-  if(status){status.textContent=text;status.className=error?'status error':'status';status.setAttribute('role',error?'alert':'status');}
+  if(status){status.textContent=!text?'':error?localizeError(text):t(text);status.className=error?'status error':'status';status.setAttribute('role',error?'alert':'status');}
 }
 function replaceDetail(markup,key,owner){
   if(key===detailKey&&markup===detailMarkup)return false;
   const preserve=detailKey===key,oldForm=preserve?panel.querySelector('#edit-form'):null;
   const drafts=oldForm?draftFields(oldForm).map(input=>[input.name,input.value]):[];
   const active=panel.contains(document.activeElement)?document.activeElement:null;
-  const selection=oldForm?.contains(active)&&active.name?{name:active.name,start:active.selectionStart,end:active.selectionEnd,direction:active.selectionDirection}:null;
+  const selection=oldForm?.contains(active)&&active.name?{name:active.name,start:active.selectionStart,end:active.selectionEnd,direction:active.selectionDirection,scroll:active.scrollTop}:null;
   const scroll=panel.scrollTop;
   if(owner===detailOwner)rememberDisclosures(panel,disclosures);else disclosures.clear();
   detailKey=key;detailOwner=owner;detailMarkup=markup;panel.innerHTML=markup;
@@ -221,37 +262,40 @@ function replaceDetail(markup,key,owner){
     if(selection){
       const input=form?.elements.namedItem(selection.name);
       input?.focus({preventScroll:true});input?.setSelectionRange(selection.start,selection.end,selection.direction);
-    }else if(active?.id)panel.querySelector('#'+CSS.escape(active.id))?.focus({preventScroll:true});
+      if(input)input.scrollTop=selection.scroll;
+    }else if(active?.dataset.tab)panel.querySelector(`[data-tab="${CSS.escape(active.dataset.tab)}"]`)?.focus({preventScroll:true});
+    else if(active?.id)panel.querySelector('#'+CSS.escape(active.id))?.focus({preventScroll:true});
     panel.scrollTop=scroll;
   }else panel.scrollTop=0;
   setDetailStatus(detailStatus,detailError);
   return true;
 }
 
-const detailTopline=label=>`<div class="detail-topline"><span>${label}</span><button type="button" class="icon-button" id="close-detail" aria-label="关闭详情">${closeIcon}</button></div>`;
+const detailTopline=label=>`<div class="detail-topline"><span>${e(label)}</span><button type="button" class="icon-button" id="close-detail" aria-label="${t('closeDetail')}">${closeIcon}</button></div>`;
 const detailStatusNode='<p id="status" class="status" aria-live="polite"></p>';
 function expressionDetail(entry,contexts){
-  const edit=`<form id="edit-form">
-    <label class="field">基础释义<textarea name="base" rows="3">${e(entry.baseMeanings.join('；'))}</textarea></label>
-    <label class="field">用法备注<textarea name="note" rows="4">${e(entry.note)}</textarea></label>
+  const native=entryNativeLang(entry);
+  const edit=tab==='edit'?`<form id="edit-form">
+    <label class="field">${t('base')}<textarea name="base" rows="3" ${langAttrs(native)}>${e(entry.baseMeanings.join(native.startsWith('zh')?'；':'\n'))}</textarea></label>
+    <label class="field">${t('note')}<textarea name="note" rows="4" ${langAttrs(native)}>${e(entry.note)}</textarea></label>
     <div class="edit-ipa-fields">
-      ${(entryTargetLang(entry)==='en'?[['ipaUK','英式音标'],['ipaUS','美式音标']]:[['reading','标准读音'],['romanization','罗马化']]).map(([name,label])=>
-        `<label class="field">${label}<input name="${name}" dir="auto" value="${e(entry[name]||'')}" spellcheck="false" autocomplete="off"></label>`).join('')}
+      ${(entryTargetLang(entry)==='en'?['ipaUK','ipaUS']:['reading','romanization']).map(name=>
+        `<label class="field">${t(name)}<input name="${name}" dir="auto" value="${e(entry[name]||'')}" spellcheck="false" autocomplete="off"></label>`).join('')}
     </div>
-    <button type="submit" class="button primary">保存修订</button><p class="micro-copy">新增语境不会覆盖你的修订。</p>
-  </form>`;
-  const stats=[entry.distinctOrigins&&`${entry.distinctOrigins} 处来源`,entry.senseCount&&`${entry.senseCount} 个义项`,entry.distinctRegisters&&`${entry.distinctRegisters} 种语域`].filter(Boolean);
-  return `${detailTopline(stats.length?stats.join('，'):'表达笔记')}${termHeading(entry)}${baseMeaning(entry)}${stageControl(entry)}${backfillStrip(entry,contexts.length>0)}
-  <div class="entry-tabs" role="tablist" aria-label="表达资料">
-    <button type="button" role="tab" data-tab="usage" aria-selected="${tab==='usage'}">用法</button>
-    <button type="button" role="tab" data-tab="history" aria-selected="${tab==='history'}">历史 <span class="tab-count">${contexts.length}</span></button>
-    <button type="button" role="tab" data-tab="edit" aria-selected="${tab==='edit'}">修订</button>
+    <button type="submit" class="button primary" id="save-edits">${t('saveEdits')}</button><p class="micro-copy">${t('keepEdits')}</p>
+  </form>`:'';
+  const stats=[entry.distinctOrigins&&ui.formatPlural(entry.distinctOrigins,'sources'),entry.senseCount&&ui.formatPlural(entry.senseCount,'senses'),entry.distinctRegisters&&t('registers',{count:entry.distinctRegisters})].filter(Boolean);
+  return `${detailTopline(stats.length?stats.join(t('separator')):t('entryNotes'))}${termHeading(entry)}${baseMeaning(entry)}${stageControl(entry)}${backfillStrip(entry,contexts.length>0)}
+  <div class="entry-tabs" role="tablist" aria-label="${t('entryData')}">
+    <button type="button" role="tab" data-tab="usage" aria-selected="${tab==='usage'}">${t('usage')}</button>
+    <button type="button" role="tab" data-tab="history" aria-selected="${tab==='history'}">${t('history')} <span class="tab-count">${contexts.length}</span></button>
+    <button type="button" role="tab" data-tab="edit" aria-selected="${tab==='edit'}">${t('edit')}</button>
   </div>
   <div class="entry-detail" id="entry-panel" role="tabpanel" aria-labelledby="entry-tab-${tab}">${tab==='history'?historyHtml(contexts,{entry,allowDelete:true}):tab==='edit'?edit:componentsHtml(entry)+learningHtml(entry)}</div>
   <div class="entry-tools">
-    <button type="button" class="text-button" id="regenerate-entry">${icon('refresh')}重新生成</button>
-    <button type="button" class="text-button" id="pause">${icon(entry.paused?'eye':'eye-off')}${entry.paused?'恢复标记':'暂停标记'}</button>
-    <button type="button" class="text-button danger" id="delete">${icon('trash')}删除表达</button>
+    <button type="button" class="text-button" id="regenerate-entry">${icon('refresh')}${t('regenerate')}</button>
+    <button type="button" class="text-button" id="pause">${icon(entry.paused?'eye':'eye-off')}${t(entry.paused?'resume':'pause')}</button>
+    <button type="button" class="text-button danger" id="delete">${icon('trash')}${t('deleteEntry')}</button>
   </div>${detailStatusNode}`;
 }
 function snippetDetail(snippet){
@@ -268,29 +312,32 @@ function snippetDetail(snippet){
     const collected=saved.has(JSON.stringify([ids.get(entryIdentityKey(c.canonical,snippet.targetLanguage)),keyOf(request.selected),request.before,request.after]));
     return collected?'saved':candidates.state(snippet,i);
   };
-  return `${detailTopline('句段笔记')}<div class="heading-tools"><h2 class="passage-heading">这段在说什么</h2>${copyButton(snippet.meaning,'复制句段释义')}</div>
-    <p class="passage-meaning">${e(snippet.meaning)}</p>
-    ${snippet.explanation?`<p class="explanation">${e(snippet.explanation)}</p>`:''}
-    ${snippet.uncertainty?`<p class="uncertainty" role="note">${e(snippet.uncertainty)}</p>`:''}
+  const native=langAttrs(entryNativeLang(snippet));
+  return `${detailTopline(t('snippetNotes'))}<div class="heading-tools"><h2 class="passage-heading">${t('snippetHeading')}</h2>${copyButton(snippet.meaning,t('copySnippet'))}</div>
+    <p class="passage-meaning" ${native}>${e(snippet.meaning)}</p>
+    ${snippet.explanation?`<p class="explanation" ${native}>${e(snippet.explanation)}</p>`:''}
+    ${snippet.uncertainty?`<p class="uncertainty" role="note" ${native}>${e(snippet.uncertainty)}</p>`:''}
     ${quote(snippet.text,'',snippet)}<p class="source-line">${sourceLink(snippet.source)}</p>
     ${candidatesHtml(snippet,stateFor)}
-    <div class="entry-tools"><button type="button" class="text-button danger" id="delete-snippet">${icon('trash')}删除句段</button></div>${detailStatusNode}`;
+    <div class="entry-tools"><button type="button" class="text-button danger" id="delete-snippet">${icon('trash')}${t('deleteSnippet')}</button></div>${detailStatusNode}`;
 }
 function taskDetail(task){
-  return `${detailTopline('生成任务')}
-    <h2 class="task-selection${task.selected.length>18?' is-long':''}" lang="en">${e(task.selected)}</h2>
+  const item=task.data?.entry||task.data?.snippet||tasks.find(row=>row.id===task.id)||task;
+  const targetLanguage=entryTargetLang(item),target=langAttrs(targetLanguage),native=langAttrs(entryNativeLang(item));
+  return `${detailTopline(t('generationTasks'))}
+    <h2 class="task-selection target-text${task.selected.length>18?' is-long':''}" ${target}><bdi ${target}>${e(task.selected)}</bdi></h2>
     <p class="task-state ${taskGroup(task)==='attention'?'needs-attention':''}" role="status"><span class="status-dot ${taskGroup(task)==='active'?'is-pending':''}" aria-hidden="true"></span>${e(taskLabel(task))}</p>
-    <p class="task-provider">${task.mode==='oauth'?'ChatGPT 订阅':'API'} <span>${e(task.model)}</span></p>
-    ${task.anchorStatus==='changed'?'<p class="task-anchor-note">上次打开的原文位置已变化，页面未标记。已提交的内容仍在下方保留。</p>':''}
-    ${task.error?`<p class="task-error" role="alert">${e(task.error)}</p>`:''}
-    ${task.learning?.error?`<p class="task-error">学习资料：${e(task.learning.error)}</p>`:''}
-    ${task.state==='queued'?`<p class="explanation">${task.ahead?`前面还有 ${task.ahead} 项。`:'已排队，等待可用位置。'}</p>`:''}
-    ${task.state==='confirm'?`<section class="current-context"><h3 lang="en">${e(task.data.result.expression.surface)}</h3><p class="context-meaning">${e(task.data.result.meaning)}</p><p class="explanation">建议收录完整表达，也可以保留原选区。</p></section><div class="action-row"><button type="button" class="button primary" data-confirm="full">收录完整表达</button><button type="button" class="text-button" data-confirm="original">保留原选区</button></div>`:''}
-    ${task.data?.kind==='term'?`<section class="task-result"><p class="context-meaning">${e(task.data.current?.meaning||'')}</p><button type="button" class="text-button" id="open-entry">查看表达与历史</button></section>`:''}
-    ${task.data?.kind==='passage'?`<section class="task-result"><p class="context-meaning">${e(task.data.snippet.meaning)}</p><button type="button" class="text-button" id="open-snippet">查看句段笔记</button></section>`:''}
+    <p class="task-provider">${task.mode==='oauth'?t('subscription'):'API'} <span><bdi>${e(task.model)}</bdi></span></p>
+    ${task.anchorStatus==='changed'?`<p class="task-anchor-note">${t('moved')}</p>`:''}
+    ${task.error?`<p class="task-error" role="alert">${e(localizeError(task.error))}</p>`:''}
+    ${task.learning?.error?`<p class="task-error">${e(t('learningError',{error:localizeError(task.learning.error)}))}</p>`:''}
+    ${task.state==='queued'?`<p class="explanation">${task.ahead?t('ahead',{count:task.ahead}):t('queued')}</p>`:''}
+    ${task.state==='confirm'?`<section class="current-context"><h3 class="target-text" ${target}><bdi ${target}>${e(task.data.result.expression.surface)}</bdi></h3><p class="context-meaning" ${native}>${e(task.data.result.meaning)}</p><p class="explanation">${t('boundary')}</p></section><div class="action-row"><button type="button" class="button primary" data-confirm="full">${t('fullExpression')}</button><button type="button" class="text-button" data-confirm="original">${t('keepSelection')}</button></div>`:''}
+    ${task.data?.kind==='term'?`<section class="task-result"><p class="context-meaning" ${native}>${e(task.data.current?.meaning||'')}</p><button type="button" class="text-button" id="open-entry">${t('openEntry')}</button></section>`:''}
+    ${task.data?.kind==='passage'?`<section class="task-result"><p class="context-meaning" ${native}>${e(task.data.snippet.meaning)}</p><button type="button" class="text-button" id="open-snippet">${t('openSnippet')}</button></section>`:''}
     <div class="action-row">${taskActions(task)}</div>
-    ${liveStates.has(task.state)?'<p class="micro-copy">关闭本页，任务仍继续。完全退出 Chrome 后，未发送的任务会在下次恢复。</p>':''}
-    ${task.request?`<details class="original-toggle" data-disclosure="task-source" open><summary>本次原文${icon('chevron')}</summary>${quote(task.request.context,task.request.selected)}</details>`:''}
+    ${liveStates.has(task.state)?`<p class="micro-copy">${t('background')}</p>`:''}
+    ${task.request?`<details class="original-toggle" data-disclosure="task-source" open><summary>${t('taskOriginal')}${icon('chevron')}</summary>${quote(task.request.context,task.request.selected,{...task.request,targetLanguage})}</details>`:''}
     ${task.source?.url?`<p class="source-line">${sourceLink(task.source)}</p>`:''}<p id="task-error" class="status" aria-live="polite"></p>`;
 }
 
@@ -299,7 +346,7 @@ async function renderDetail(){
   layout.classList.toggle('has-detail',!!selected&&detailOpen);
   const owner=`${view}:${selected}`,key=`${owner}:${tab}`;
   if(!selected){
-    replaceDetail(`<div class="detail-placeholder"><span class="placeholder-icon" aria-hidden="true">${view==='entries'?bookIcon:icon(view==='tasks'?'tasks':'passage')}</span><p>${view==='entries'?'选择表达，查看用法与历史':view==='snippets'?'选择句段，读原文与解释':'选择任务，查看生成进度'}</p></div>`,key,owner);
+    replaceDetail(`<div class="detail-placeholder"><span class="placeholder-icon" aria-hidden="true">${view==='entries'?bookIcon:icon(view==='tasks'?'tasks':'passage')}</span><p>${t(view==='entries'?'chooseEntry':view==='snippets'?'chooseSnippet':'chooseTask')}</p></div>`,key,owner);
     return;
   }
   const click=(selector,fn)=>panel.querySelector(selector)?.addEventListener('click',fn);
@@ -307,7 +354,7 @@ async function renderDetail(){
     let task;
     try{task=await rpc('CR_TASK_GET',{id:selected});}
     catch(error){
-      if(revision===detailRevision)replaceDetail(detailTopline('生成任务')+`<p class="error" role="alert">${e(error.message)}</p>`,key,owner);
+      if(revision===detailRevision)replaceDetail(detailTopline(t('generationTasks'))+`<p class="error" role="alert">${e(error.message)}</p>`,key,owner);
     }
     if(revision!==detailRevision)return;
     if(task===null){closeDetail();return;}
@@ -378,7 +425,7 @@ function bindEntry(entry,contexts){
     if(entryStage(entry)===stage)return;
     void runAction(button,async()=>{
       await rpc('CR_SET_STAGE',{id:entry.id,stage});await refresh();
-      announce(stageLabel[stage]);
+      announce(stageLabel(stage));
     });
   };
   panel.querySelector('#pause').addEventListener('click',event=>runAction(event.currentTarget,async()=>{
@@ -387,33 +434,34 @@ function bindEntry(entry,contexts){
   panel.querySelector('#edit-form')?.addEventListener('submit',event=>{
     event.preventDefault();
     const changed=draftFields(event.currentTarget),patch=Object.fromEntries(changed.map(input=>[input.name,input.value]));
-    if(!changed.length){setDetailStatus('没有需要保存的改动');return;}
+    if(!changed.length){setDetailStatus('unchanged');return;}
     void runAction(event.submitter||event.currentTarget.querySelector('[type=submit]'),async()=>{
       await rpc('CR_EDIT',{id:entry.id,...patch});
-      await refresh();announce('修订已保存。');
-      if(view==='entries'&&selected===entry.id)setDetailStatus('修订已保存');
+      await refresh();announce(t('savedAnnouncement'));
+      if(view==='entries'&&selected===entry.id)setDetailStatus('saved');
     });
   });
   panel.querySelector('#delete').addEventListener('click',async event=>{
     const button=event.currentTarget;
-    if(!await confirm('删除这个表达？',`将同时删除“${entry.canonical}”的学习资料和 ${contexts.length} 条语境。`,'删除'))return;
+    const expression=isRtl(entryTargetLang(entry))?`\u2067${entry.canonical}\u2069`:entry.canonical;
+    if(!await confirm('removeEntry',()=>t('removeEntryCopy',{expression,contexts:ui.formatPlural(contexts.length,'contexts')}),'delete'))return;
     void runAction(button,async()=>{
-      await rpc('CR_DELETE_ENTRY',{id:entry.id});announce('表达已删除。');await refresh();
+      await rpc('CR_DELETE_ENTRY',{id:entry.id});announce(t('entryDeleted'));await refresh();
     });
   });
   for(const button of panel.querySelectorAll('[data-delete-context]')){
     button.addEventListener('click',async()=>{
-      if(!await confirm('删除这条语境？','表达、学习资料与其他历史语境会保留。','删除'))return;
+      if(!await confirm('removeContext','removeContextCopy','delete'))return;
       void runAction(button,async()=>{
-        await rpc('CR_DELETE_CONTEXT',{id:button.dataset.deleteContext});announce('已删除这条语境。');await refresh();
+        await rpc('CR_DELETE_CONTEXT',{id:button.dataset.deleteContext});announce(t('contextDeleted'));await refresh();
       });
     });
   }
 }
 async function removeSnippet(snippet,button){
-  if(!await confirm('删除这条句段？','原文中的句段标记也会移除。已收录的表达会保留。','删除句段'))return;
+  if(!await confirm('removeSnippet','removeSnippetCopy','deleteSnippet'))return;
   void runAction(button,async()=>{
-    await rpc('CR_DELETE_SNIPPET',{id:snippet.id});announce('句段已删除。');await refresh();
+    await rpc('CR_DELETE_SNIPPET',{id:snippet.id});announce(t('snippetDeleted'));await refresh();
   });
 }
 function bindTask(task){
@@ -504,25 +552,29 @@ function previewExport(){
   const date=new Date().toISOString().slice(0,10);
   if(full){
     prepared={date};
-    $('#export-preview').textContent='完整备份包含所有表达、语境与句段，不含模型凭据。';
+    $('#export-preview').textContent=t('backupPreview');
   }else{
     const entries=scope.value==='filtered'?filteredEntries().map(({item})=>item):
       scope.value==='learning'?snapshot.entries.filter(item=>entryStage(item)!=='internalized'):snapshot.entries;
     const contexts=bySource?snapshot.contexts.filter(c=>canonicalizeSourceUrl(c.source?.url)===source.value):snapshot.contexts;
-    prepared={date,...studyExport(format.value,entries,contexts,date)};
-    $('#export-preview').textContent=`可导出 ${prepared.count} 条语境。`+(prepared.skipped?`有 ${prepared.skipped} 条无法定位原文，已跳过。`:'')+
-      (format.value==='tsv'?'每行一道填空题。导入 Anki 时选择填空题型并允许 HTML。':'按表达分组，保留原句、此处含义与来源。');
+    prepared={date,...studyExport(format.value,entries,contexts,date,ui.locale)};
+    $('#export-preview').textContent=t('exportCount',{contexts:ui.formatPlural(prepared.count,'contexts')})+
+      (prepared.skipped?t('skipped',{count:prepared.skipped}):'')+t(format.value==='tsv'?'tsvPreview':'mdPreview');
   }
   $('#export-action').disabled=!full&&!prepared.count;
 }
-$('#export').onclick=()=>{
+function populateSources(selectedUrl){
   const sources=new Map();
   for(const {source:item} of snapshot.contexts){
     const key=canonicalizeSourceUrl(item?.url);
-    if(key&&!sources.has(key))sources.set(key,item.title||sourceLabel(item));
+    if(key&&!sources.has(key))sources.set(key,item.title||localizedSourceLabel(item));
   }
   source.replaceChildren(...Array.from(sources,([url,label])=>new Option(label,url)));
+  if(sources.has(selectedUrl))source.value=selectedUrl;
   scope.querySelector('[value=source]').disabled=!sources.size;
+}
+$('#export').onclick=()=>{
+  populateSources();
   scope.querySelector('[value=filtered]').disabled=view!=='entries';
   scope.value=view==='entries'&&(entryFilter!=='all'||language.value||query)?'filtered':'learning';
   previewExport();exportDialog.showModal();
@@ -546,13 +598,13 @@ $('#import-file').addEventListener('change',async event=>{
   const file=event.target.files[0];
   if(!file)return;
   try{
-    if(file.size>25*1024*1024)throw new Error('备份文件超过 25 MB，请拆分后导入。');
+    if(file.size>25*1024*1024)return await confirm('importFailed','tooLarge','gotIt');
     const data=JSON.parse(await file.text());
-    if(!Array.isArray(data.entries)||!Array.isArray(data.contexts))throw new Error('备份格式不正确。');
-    if(await confirm('导入备份',`包含 ${data.entries.length} 个表达与 ${data.contexts.length} 条语境。已有同名表达会保留，重复语境不会翻倍。`,'导入')){
-      const result=await rpc('CR_IMPORT',data);announce(`已新增 ${result.added} 个表达。`);await refresh();
+    if(!Array.isArray(data?.entries)||!Array.isArray(data.contexts))return await confirm('importFailed','invalid','gotIt');
+    if(await confirm('importBackup',()=>t('importCopy',{expressions:ui.formatPlural(data.entries.length,'expressions'),contexts:ui.formatPlural(data.contexts.length,'contexts')}),'import')){
+      const result=await rpc('CR_IMPORT',data);announce(t('imported',{expressions:ui.formatPlural(result.added,'expressions')}));await refresh();
     }
-  }catch(error){await confirm('导入没有完成',error.message,'知道了');}
+  }catch(error){await confirm('importFailed',error instanceof SyntaxError?'invalid':()=>localizeError(error.message),'gotIt');}
   finally{event.target.value='';}
 });
 let refreshTimer;
@@ -561,4 +613,4 @@ onPlatformMessage(message=>{
     clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>void refresh().catch(error=>announce(error.message)),40);
   }
 });
-renderList();void renderDetail();mountCloudStatus($('.cloud-rail'),{compact:true});
+localizeControls();renderList();void renderDetail();mountCloudStatus($('.cloud-rail'),{compact:true});

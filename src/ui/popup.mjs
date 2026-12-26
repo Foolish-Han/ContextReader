@@ -4,8 +4,26 @@ import {taskSummary} from './tasks.mjs';
 import {icon} from './icons.mjs';
 import {markTypes,markStyle} from '../shared/marks.mjs';
 import {themeButton,appearanceReady} from './appearance.mjs';
+import {langAttrs} from './components.mjs';
+import {initLocale,translator} from './locale.mjs';
+
+const t=translator({
+  here:['本页复现表达','On this page'],hidden:['已从原文隐去','Highlights removed'],legend:['原文标记说明','Highlight guide'],
+  guide:['眼熟的表达只留微线，已内化的表达不再标记。','Familiar expressions get a faint underline. Learned expressions stay unmarked.'],
+  viewTasks:['查看任务','View tasks'],unavailable:['此页面不可用','Unavailable here'],disable:['停用此网站','Disable on this site'],enable:['在此网站启用','Enable on this site'],
+  protected:['浏览器保护的页面无法启用。','Your browser protects this page. Open a regular website instead.'],
+  off:['本站已停用，其他网站不受影响。','Off for this site only.'],refresh:['尚未捕获正文。请刷新页面，或翻页后返回。','No text found yet. Reload or turn the page and come back.'],
+  count:['本页已识别 {count} 处',{one:'{count} match',other:'{count} matches'}],pending:['进行中 {count}','{count} in progress'],
+  hide:['暂隐本页标记','Hide highlights'],show:['显示本页标记','Show highlights'],
+  learned:['标为已内化','Mark as learned'],markLearned:['将 {word} 标为已内化','Mark {word} as learned'],
+  none:['本页还没有重逢的表达。','No saved expressions on this page.'],
+  noResponse:['原文没有响应，请刷新页面。','The page isn’t responding. Reload it and try again.'],
+  enabled:['此网站已启用','Enabled on this site'],disabled:['此网站已停用','Disabled on this site'],
+  moved:['原文已变化，请重新定位。','The text changed. Try again.'],position:['已定位到第 {index} 处，共 {count} 处。','Match {index} of {count}'],
+});
 
 const [[tab],reading]=await Promise.all([chrome.tabs.query({active:true,currentWindow:true}),rpc('CR_READING_LOCALE'),appearanceReady]);
+initLocale('popup',reading);
 const positions=new Map();
 let page={},taskRevision=0,undoTimer,lastList='';
 $('#app').innerHTML=`<header class="popup-header">${brand()}${themeButton()}</header>
@@ -14,44 +32,44 @@ $('#app').innerHTML=`<header class="popup-header">${brand()}${themeButton()}</he
     <p class="muted" id="site-hint" hidden></p>
     <div id="page-reading" hidden>
       <div class="page-metrics"><span id="page-count"></span><span id="page-pending" hidden></span><button type="button" class="text-button" id="toggle-marks"></button></div>
-      <details class="recurrence" open><summary>本页复现表达${icon('chevron')}</summary><div id="expressions"></div></details>
-      <div class="stage-undo" hidden role="status">已从原文隐去<button type="button" id="undo-stage" class="text-button">撤销</button></div>
+      <details class="recurrence" open><summary>${t('here')}${icon('chevron')}</summary><div id="expressions"></div></details>
+      <div class="stage-undo" hidden role="status">${t('hidden')}<button type="button" id="undo-stage" class="text-button">${t('undo')}</button></div>
     </div>
-    <details class="mark-legend"><summary>原文标记说明${icon('chevron')}</summary>
-      <dl>${Object.entries(markTypes).map(([kind,m])=>`<div><dt><span lang="en" data-mark-kind="${kind}">${e(m.sample)}</span></dt><dd>${e(m.label)}</dd></div>`).join('')}</dl>
-      <p class="micro-copy">眼熟的表达只留微线，已内化的表达不再标记。</p>
+    <details class="mark-legend"><summary>${t('legend')}${icon('chevron')}</summary>
+      <dl>${Object.entries(markTypes).map(([kind,m])=>`<div><dt><span lang="en" data-mark-kind="${kind}">${e(m.sample)}</span></dt><dd>${t('mark.'+kind)}</dd></div>`).join('')}</dl>
+      <p class="micro-copy">${t('guide')}</p>
     </details>
-    <button type="button" id="task-summary" class="popup-task-summary" hidden><span id="task-summary-text"></span><span class="task-view-link">查看任务</span></button>
+    <button type="button" id="task-summary" class="popup-task-summary" hidden><span id="task-summary-text"></span><span class="task-view-link">${t('viewTasks')}</span></button>
     <p id="status" class="status" aria-live="polite"></p>
   </section>
-  <footer class="popup-footer"><button type="button" class="text-button" id="library">${icon('library')}知识库</button><button type="button" class="text-button" id="settings">${icon('settings')}设置</button></footer>`;
+  <footer class="popup-footer"><button type="button" class="text-button" id="library">${icon('library')}${t('library')}</button><button type="button" class="text-button" id="settings">${icon('settings')}${t('settings')}</button></footer>`;
 const list=$('#expressions'),enable=$('#enable'),toggle=$('#toggle-marks'),undo=$('.stage-undo');
 const available=()=>page.supported&&page.available;
 function render(next){
   Object.assign(page,next);
   const active=available()&&page.enabled;
   $('.site-status .status-dot').classList.toggle('is-connected',!!active);
-  $('.site-host').textContent=page.origin?new URL(page.origin).host:'此页面不可用';
-  enable.textContent=!available()?'此页面不可用':active?'停用此网站':'在此网站启用';
+  $('.site-host').textContent=page.origin?new URL(page.origin).host:t('brand');
+  enable.textContent=t(!available()?'unavailable':active?'disable':'enable');
   const hint=$('#site-hint');
-  hint.textContent=!available()?'浏览器保护的页面无法启用。':!active?'本站已停用，其他网站不受影响。':page.readingSupport?.needsRefresh?'尚未捕获正文。请刷新页面，或翻页后返回。':'';
+  hint.textContent=!available()?t('protected'):!active?t('off'):page.readingSupport?.needsRefresh?t('refresh'):'';
   hint.hidden=!hint.textContent;
   $('#page-reading').hidden=!active;
   if(!active)return;
-  $('#page-count').textContent=`本页已识别 ${page.count||0} 处`;
+  $('#page-count').textContent=t('count',{count:page.count||0});
   $('#page-pending').hidden=!page.pendingCount;
-  $('#page-pending').textContent=`进行中 ${page.pendingCount}`;
+  $('#page-pending').textContent=t('pending',{count:page.pendingCount});
   if(toggle.getAttribute('aria-pressed')!==String(!page.marks)){
     toggle.setAttribute('aria-pressed',String(!page.marks));
-    toggle.innerHTML=page.marks?icon('eye-off')+'暂隐本页标记':icon('eye')+'显示本页标记';
+    toggle.innerHTML=page.marks?icon('eye-off')+t('hide'):icon('eye')+t('show');
   }
   const html=(page.expressions||[]).map(({id,canonical,surface,meaning,targetLanguage,count})=>{
     const at=positions.get(id);
     return `<div class="recurrence-row"><button type="button" data-jump="${e(id)}" ${page.marks?'':'disabled'} title="${e(canonical)}">
-      <bdi lang="${e(targetLanguage)}">${e(surface)}</bdi><bdi class="recurrence-gloss">${e(meaning)}</bdi>
+      <bdi class="target-text" ${langAttrs(targetLanguage)}>${e(surface)}</bdi><bdi class="recurrence-gloss">${e(meaning)}</bdi>
       <span class="recurrence-count">${at<count?`${at+1}/${count}`:'×'+count}</span></button>
-      <button type="button" class="icon-button" data-internalize="${e(id)}" title="标为已内化" aria-label="将 ${e(canonical)} 标为已内化">${icon('check')}</button></div>`;
-  }).join('')||'<p class="micro-copy">本页还没有重逢的表达。</p>';
+      <button type="button" class="icon-button" data-internalize="${e(id)}" title="${t('learned')}" aria-label="${e(t('markLearned',{word:canonical}))}">${icon('check')}</button></div>`;
+  }).join('')||`<p class="micro-copy">${t('none')}</p>`;
   if(html===lastList)return;
   const focus=document.activeElement.dataset,scroll=list.scrollTop;
   lastList=html;list.innerHTML=html;list.scrollTop=scroll;
@@ -61,14 +79,14 @@ async function changePage(change){
   enable.disabled=toggle.disabled=true;
   try{
     const result=await change();
-    if(!result)throw new Error('原文没有响应，请刷新页面。');
+    if(!result)throw new Error(t('noResponse'));
     render(result);
   }catch(error){flash(error.message,true);}
   finally{toggle.disabled=false;enable.disabled=!available();}
 }
 enable.onclick=()=>changePage(async()=>{
   const result=await rpc('CR_SET_SITE_ENABLED',{tabId:tab.id,enabled:!page.enabled});
-  announce(result.enabled?'此网站已启用':'此网站已停用');return result;
+  announce(t(result.enabled?'enabled':'disabled'));return result;
 });
 toggle.onclick=()=>changePage(()=>chrome.tabs.sendMessage(tab.id,{type:'CR_TOGGLE_MARKS'}));
 list.onclick=async event=>{
@@ -78,9 +96,9 @@ list.onclick=async event=>{
     if(jump){
       const index=(positions.get(id)??-1)+1;
       const result=await chrome.tabs.sendMessage(tab.id,{type:'CR_JUMP_TO_MARK',entryId:id,occurrenceIndex:index});
-      if(!result)throw new Error('原文已变化，请重新定位。');
+      if(!result)throw new Error(t('moved'));
       positions.set(id,result.index);render({});
-      announce(`已定位到第 ${result.index+1} 处，共 ${result.count} 处。`);
+      announce(t('position',{index:result.index+1,count:result.count}));
     }else{
       const {stage}=page.expressions.find(item=>item.id===id);
       button.disabled=true;await rpc('CR_SET_STAGE',{id,stage:'internalized'});

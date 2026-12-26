@@ -48,7 +48,7 @@ const server=http.createServer(async(req,res)=>{try{
   meaning:payload.selected==='tacitly'?'排查问题的能力，往往是在明确学习某项技能的过程中附带学会的。':'这种排查方法的有效性不依赖特定的专业领域。',explanation:'理解作者在本处的表达，而不是机械套用字面含义。',uncertainty:'',candidates:[]};
  res.writeHead(200,{'Content-Type':'text/event-stream'});res.write(': accepted\n\n');setTimeout(()=>{if(res.destroyed)return;res.write('data: '+JSON.stringify({type:'response.output_text.delta',delta:JSON.stringify(data)})+'\n\n');res.write('data: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:1,output_tokens:1}}})+'\n\n');res.end('data: [DONE]\n\n');},learn?200:850);
  }catch(error){report.errors.push('server: '+error.message);res.writeHead(500);res.end('{}');}});await new Promise(r=>server.listen(0,'127.0.0.1',r));const site='http://127.0.0.1:'+server.address().port;
-const context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',ignoreDefaultArgs:['--disable-extensions'],headless:true,viewport:{width:1440,height:1000},acceptDownloads:true,args:[`--load-extension=${extension}`,`--disable-extensions-except=${extension}`]});
+const context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',ignoreDefaultArgs:['--disable-extensions'],headless:true,viewport:{width:1440,height:1000},acceptDownloads:true,args:['--accept-lang=zh-CN',`--load-extension=${extension}`,`--disable-extensions-except=${extension}`]});
 context.on('weberror',event=>report.errors.push(event.error().message));
 context.on('console',message=>{if(message.type()==='error')report.errors.push(message.text());});
 await context.addInitScript(extensionOrigin=>{
@@ -505,6 +505,91 @@ try{
  await until(async()=>(await rpc(options,'CR_READING_LOCALE')).dimRepeats===false,'same-page opt-out');
  assert.equal(modelCalls,savedBefore);
  pass('language, distinct-source and sense filters, stage controls, single-track speech and local reading settings require no inference');
+ assert.equal(await options.locator('html').getAttribute('lang'),'zh-CN');
+ const polyglot=options.locator('[name=targetLanguage] option[value=auto]');
+ assert.equal(await polyglot.textContent(),'自动识别（多语混读）');
+ assert.equal(await polyglot.evaluate(option=>option.index),0);
+ assert.equal(await library.locator('#language option[value=auto]').count(),0);
+ await page.setViewportSize({width:1280,height:900});
+ card=await select('a','explicitly');
+ await card.getByRole('button',{name:'查词并收录',exact:true}).waitFor();
+ const languageOptions=options.locator('[name=uiLocale]');
+ assert.equal(await languageOptions.inputValue(),'auto');
+ const keyDraft=options.locator('[name=apiKey]');
+ await keyDraft.fill('unsaved draft');
+ await options.locator('[name=nativeLanguage]').selectOption('es');
+ await options.getByRole('button',{name:'Save connection',exact:true}).waitFor();
+ await library.locator('[data-view=entries]').filter({hasText:'Expressions'}).waitFor();
+ await card.getByRole('button',{name:'Look up & save',exact:true}).waitFor();
+ await popup.getByRole('button',{name:'Settings',exact:true}).waitFor();
+ assert.equal(await keyDraft.inputValue(),'unsaved draft');
+ await keyDraft.fill('');
+ const cfg=await rpc(options,'CR_GET_SETTINGS');
+ assert.deepEqual([cfg.nativeLanguage,cfg.targetLanguage,cfg.uiLocale],['es','en','auto']);
+ assert.equal(await polyglot.textContent(),'Auto-detect (polyglot)');
+ assert.equal(await worker.evaluate(()=>chrome.action.getTitle({})),'Context Reader: Manage this site');
+ const setup=await context.newPage(),receipt=await context.newPage();
+ await setup.goto(origin+'/google-setup.html');await receipt.goto(origin+'/oauth-result.html');
+ const surfaces=[[options,'Settings'],[library,'Library'],[popup,'On this page'],[card,'Reading card'],[setup,'Google Drive setup'],[receipt,'Sign-in status']];
+ for(const [surface,title] of surfaces){
+  await surface.locator('html[lang=en]').waitFor();
+  await surface.waitForFunction(prefix=>document.title.startsWith(prefix),title);
+  // Saved definitions and article text keep their original language inside result rows.
+  const controls=await surface.locator('button,summary,nav a,[aria-label],[placeholder]').evaluateAll(nodes=>nodes.map(node=>
+   [node.matches('button:not([data-entry],[data-task],[data-jump]),summary:not(.sense-branch summary),nav a')?node.innerText:'',node.title,node.getAttribute('aria-label'),node.getAttribute('placeholder')].join(' ')
+  ).filter(text=>/\p{Script=Han}/u.test(text)));
+  assert.deepEqual(controls,[],title+' has Chinese interface text');
+ }
+ await settleCard(card);await assertFit(card,'English selection');await screen(page,'reading-selection-en.png',{card:true});
+ await closeCard();
+ await options.locator('#settings-form').scrollIntoViewIfNeeded();
+ await screen(options,'settings-en.png',{fullPage:true});
+ await screen(library,'library-en.png');
+ await screen(popup,'toolbar-en.png');
+ const targetOptions=options.locator('[name=targetLanguage]');
+ await targetOptions.selectOption('auto');
+ await until(async()=>(await rpc(options,'CR_GET_SETTINGS')).targetLanguage==='auto','save polyglot reading mode');
+ await options.reload();
+ assert.equal(await targetOptions.inputValue(),'auto');
+ assert.equal(await polyglot.textContent(),'Auto-detect (polyglot)');
+ await library.locator('#sort').selectOption('alphabetical');
+ assert.equal(await library.locator('#language option[value=auto]').count(),0);
+ pass('polyglot reading persists in English settings and the library sorts by concrete languages only');
+ const invalidBackup={version:2,entries:[{id:'bad',canonical:'bad',targetLanguage:'en',components:[{word:'x'}]}],contexts:[],snippets:[]};
+ const beforeImport=(await rpc(options,'CR_SNAPSHOT')).entries.map(entry=>entry.id);
+ await library.locator('#import-file').setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(invalidBackup))});
+ await library.getByRole('dialog',{name:'Import backup'}).getByRole('button',{name:'Import',exact:true}).click();
+ const importFailure=library.getByRole('dialog',{name:'Import failed'});
+ await importFailure.waitFor();
+ assert.equal(await importFailure.locator('#confirm-copy').textContent(),'Invalid word breakdown. Local data is unchanged.');
+ await screen(library,'library-import-error-en.png');
+ await importFailure.getByRole('button',{name:'Got it'}).click();
+ assert.deepEqual((await rpc(options,'CR_SNAPSHOT')).entries.map(entry=>entry.id),beforeImport);
+ pass('invalid word breakdowns in local backups show an English import error and leave the library intact');
+ for(const width of widths){
+  await options.setViewportSize({width,height:900});await assertFit(options,'English settings '+width);
+  await library.setViewportSize({width,height:900});await assertFit(library,'English library '+width);
+ }
+ await rpc(options,'CR_IMPORT',{version:2,entries:[
+  {id:'book-ar',canonical:'كتاب',targetLanguage:'ar',nativeLanguage:'es',baseMeanings:['libro'],reading:'kitaab',readingKind:'romanization'},
+ ],contexts:[],snippets:[]});
+ await library.locator('[data-entry-filter=all]').click();await library.locator('#language').selectOption('ar');
+ await rows.filter({hasText:'كتاب'}).click();
+ const arabic=library.locator('.term-title[dir=rtl] bdi[lang=ar]');
+ await arabic.waitFor();
+ assert.deepEqual(await arabic.evaluate(word=>[getComputedStyle(word).direction,getComputedStyle(word).unicodeBidi,getComputedStyle(word.closest('.term-heading')).direction]),['rtl','isolate','ltr']);
+ await screen(library,'library-ar-en.png');
+ await languageOptions.selectOption('zh-CN');
+ await library.locator('html[lang="zh-CN"]').waitFor();await options.getByRole('navigation',{name:'设置分节'}).waitFor();
+ assert.equal(await arabic.textContent(),'كتاب');
+ await options.locator('[name=nativeLanguage]').selectOption('zh-CN');
+ await languageOptions.selectOption('en');
+ await library.locator('html[lang=en]').waitFor();
+ await languageOptions.selectOption('auto');
+ await library.locator('html[lang="zh-CN"]').waitFor();
+ assert.equal(await options.locator('[name=nativeLanguage]').inputValue(),'zh-CN');
+ assert.equal(modelCalls,savedBefore);
+ pass('automatic and pinned UI languages update open settings, cards, toolbar, library and standalone pages without losing drafts, changing text direction or calling a model');
  await options.locator('#forget').click();await options.locator('#status').filter({hasText:'已移除 API Key'}).waitFor();assert.equal((await rpc(options,'CR_GET_SETTINGS')).hasApiKey,false);assert.equal(await options.locator('[name=apiKey]').getAttribute('placeholder'),'填写 API Key');pass('removing the API key updates stored state and the visible field immediately');assert.equal(await worker.evaluate(()=>globalThis.__auditUnexpected),0);assert.equal(report.errors.length,0);report.modelFixtureCalls=modelCalls;report.passed=true;pass('keyboard focus, reduced motion, four-size typography and absence of real service calls are verified');
 }catch(error){report.passed=false;report.failure=error.stack;report.tasks=await rpc(options,'CR_TASK_LIST').catch(()=>[]);console.error(error.stack);for(const [name,p] of [['options',options],['library',library],['article',page]])if(p)await p.screenshot({path:join(out,'failure-'+name+'.png'),fullPage:true}).catch(()=>{});process.exitCode=1;}
 finally{await writeFile(join(out,'report.json'),JSON.stringify(report,null,2));console.log('REPORT '+out);await context.close();await new Promise(r=>server.close(r));}

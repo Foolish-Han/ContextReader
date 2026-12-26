@@ -1,4 +1,5 @@
 import {digest,errorText} from '../shared/core.mjs';
+import {createI18n,readingLocale} from '../shared/i18n.mjs';
 import {createRepository} from '../shared/store.mjs';
 import {createOAuth,OAUTH_CALLBACK} from '../background/oauth.mjs';
 import {createOpenRouterAuth} from '../background/openrouter-pkce.mjs';
@@ -17,6 +18,9 @@ import {createUiBridgeHub} from './ui-bridge.mjs';
 
 const CHROME_BASE='chrome://context-reader/content/';
 const RESOURCE_BASE='resource://context-reader/';
+const messages={
+  googleClientId:['Google Desktop Client ID 格式不正确。','Enter a valid Google desktop client ID.'],
+};
 
 function randomTokenHex(cryptoObj){
   const bytes=new Uint8Array(24);
@@ -35,6 +39,8 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
   let apis,libraryAdapter,stateStore,sessionStore,vault,repository,oauth,googleIdentity,drive,cloud,syncServer,engine,uiBridgeHub,cardHost,readerController,tabsController;
   let cachedConfig={marksEnabled:true,skipReferences:true,googleClientId:bundledGoogle.clientId||'',syncToken:''};
   let cachedAppearance='system';
+  let locale,ui;
+  const getUi=()=>ui;
   let configQueue=Promise.resolve();
 
   const getMainWindow=()=>Zotero.getMainWindow?.()||null;
@@ -42,6 +48,21 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
   function broadcastUi(message){
     for(const listener of [...uiSubscribers]){
       try{listener(message);}catch{uiSubscribers.delete(listener);}
+    }
+  }
+
+  function updateLocale(cfg){
+    const next=readingLocale(cfg),previous=locale;
+    if(previous?.uiLocale===next.uiLocale&&previous.targetLanguage===next.targetLanguage)return;
+    locale=next;
+    const changed=previous?.uiLocale!==next.uiLocale;
+    if(changed)ui=createI18n(next.uiLocale);
+    if(!previous)return;
+    broadcastUi({type:'CR_LOCALE_CHANGED',...next});
+    if(changed){
+      tabsController.updateLocale();
+      cardHost.updateLocale();
+      readerController.updateLocale();
     }
   }
 
@@ -89,7 +110,10 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
   }
 
   const bridge={
-    rpc:(type,payload={})=>engine.dispatch(type,payload,{privateUi:true}),
+    rpc(type,payload={}){
+      const result=engine.dispatch(type,payload,{privateUi:true});
+      return type==='CR_READING_LOCALE'?result.then(reading=>({...reading,...locale})):result;
+    },
     subscribe:listener=>{
       uiSubscribers.add(listener);
       return ()=>uiSubscribers.delete(listener);
@@ -101,6 +125,29 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
     await readerController?.refreshIndex();
     broadcastUi({type:'CR_LIBRARY_CHANGED'});
     broadcastUi({type:'CR_TASKS_CHANGED'});
+  }
+
+  function initPreferences(doc){
+    const byId=id=>doc.getElementById('cr-pref-'+id);
+    const local=byId('local'),summary=byId('summary'),marks=byId('marks-enabled'),refs=byId('skip-refs');
+    const set=(el,key,args)=>doc.l10n.setAttributes(el,'context-reader-prefs-'+key,args);
+    async function refresh(){
+      const [state,cloud]=await Promise.all([bridge.rpc('CR_ZOTERO_STATE'),bridge.rpc('CR_CLOUD_STATE')]);
+      marks.checked=state.marksEnabled;
+      refs.checked=state.skipReferences;
+      if(state.syncServerActive)set(local,'ready',{endpoint:state.syncEndpoint});
+      else set(local,'offline');
+      set(byId('readers'),'readers',{count:state.readerStats.attachedViews});
+      const status=!cloud.enabled?'disconnected':cloud.status==='synced'&&!cloud.pending?'synced':'pending';
+      set(summary,'summary',{count:state.readerStats.entries,status});
+    }
+    const failed=()=>set(summary,'failed');
+    byId('open-library').addEventListener('command',()=>tabsController.openLibrary());
+    byId('open-settings').addEventListener('command',()=>tabsController.openSettings());
+    byId('rescan').addEventListener('command',()=>bridge.rpc('CR_ZOTERO_RESCAN').then(refresh).catch(failed));
+    marks.addEventListener('command',()=>bridge.rpc('CR_ZOTERO_CONFIG',{marksEnabled:marks.checked}).catch(failed));
+    refs.addEventListener('command',()=>bridge.rpc('CR_ZOTERO_CONFIG',{skipReferences:refs.checked}).catch(failed));
+    return refresh().catch(()=>set(local,'failed'));
   }
 
   function registerMenus(){
@@ -175,8 +222,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
           expectedPath:'/auth/callback',
           expectedState:attemptId,
           timeoutMs:600000,
-          title:'语境 ChatGPT 登录',
-          successMessage:'ChatGPT 授权回调已收到，请关闭此页面并返回 Zotero。',
+          provider:'chatgpt',getUi,
         });
         activeOAuthLoopbacks.set(attemptId,loopback);
         void loopback.promise.then(res=>{
@@ -202,6 +248,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
 
     googleIdentity=createZoteroGoogleIdentity({
       vault,
+      getUi,
       getConfig:getGoogleDesktopConfig,
       fetcher:apis.fetch,
       cryptoObj:apis.crypto,
@@ -247,12 +294,15 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
 
     tabsController=createTabsController({
       getMainWindow,
+      getUi,
       uiBridgeHub,
       baseUiUri:RESOURCE_BASE,
     });
 
     cardHost=createCardHost({
       getMainWindow,
+      getUi,
+      getReadingLocale:()=>locale,
       bridge,
       uiBridgeHub,
       isDark,
@@ -262,13 +312,17 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
     openRouterAuth=createOpenRouterAuth({
       sessionStorage:sessionStore,cryptoObj:apis.crypto,fetcher:apis.fetch,
       AbortSignalCtor:apis.AbortSignal,AbortControllerCtor:apis.AbortController,
-      startLoopbackListener,launchURL:url=>Zotero.launchURL(url),
+      startLoopbackListener:options=>startLoopbackListener({...options,provider:'openrouter',getUi}),
+      launchURL:url=>Zotero.launchURL(url),
     });
     engine=createEngine({
       repository,
       settingsStore:{
         get:async()=>(await stateStore.get('settings')).settings||{},
-        set:async cfg=>stateStore.set({settings:cfg}),
+        set:async cfg=>{
+          await stateStore.set({settings:cfg});
+          if(!stopped)updateLocale(cfg);
+        },
       },
       apiKeyStore:{
         get:async()=>(await sessionStore.get('apiKey')).apiKey||(await vault.getApiKey().catch(()=>''))||'',
@@ -357,7 +411,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
         if(type==='CR_ZOTERO_GOOGLE_CONFIG'){
           const clientId=String(payload.clientId||'').trim();
           if(clientId&&!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(clientId)){
-            throw new Error('Google Desktop Client ID 格式不正确。');
+            throw new Error(ui.t('googleClientId',undefined,messages));
           }
           const changedClient=clientId!==cachedConfig.googleClientId;
           await saveZoteroConfig({googleClientId:clientId});
@@ -376,8 +430,11 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
       },
     });
 
+    updateLocale(await engine.settings());
+    if(stopped)return;
     readerController=createReaderController({
       pluginID:id,
+      getUi,
       engine,
       cardHost,
       getMainWindow,
@@ -397,7 +454,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
         prefPaneID=await Zotero.PreferencePanes.register({
           pluginID:id,
           src:CHROME_BASE+'prefs.xhtml',
-          label:'语境 Context Reader',
+          label:await new Localization(['context-reader.ftl']).formatValue('context-reader-name'),
           image:CHROME_BASE+'icons/context-reader.svg',
         });
       }
@@ -412,7 +469,8 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
     Zotero.ContextReader={
       version,
       id,
-      rpc:(type,payload)=>engine.dispatch(type,payload,{privateUi:true}),
+      rpc:bridge.rpc,
+      initPreferences,
       openLibrary:payload=>tabsController.openLibrary(payload),
       openSettings:payload=>tabsController.openSettings(payload),
       openSource:url=>readerController.openSource(url),

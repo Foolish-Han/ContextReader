@@ -9,6 +9,33 @@ import {createEngine} from '../src/background/engine.mjs';
 import {DEFAULTS,selectionKind,passageCandidateRequest,providerIdentity,exampleTarget,exampleNative,entryStage,makeMatcher} from '../src/shared/core.mjs';
 import {QUICK_SCHEMA,LEARN_SCHEMA,SYSTEM,LEARNING_SYSTEM,quickSchemaFor,learnSchemaFor,promptFor,parseResult} from '../src/shared/model.mjs';
 import {createRepository} from '../src/shared/store.mjs';
+import {createI18n,readingLocale,resolveUiLocale} from '../src/shared/i18n.mjs';
+
+test('automatic UI follows the native language, not the text or the service settings',()=>{
+ for(const native of ['zh','zh-CN','zh-TW','zh-Hant-HK'])assert.equal(resolveUiLocale('auto',native),'zh-CN');
+ for(const native of ['es','en','ja','ar','fr'])assert.equal(resolveUiLocale('auto',native),'en');
+ assert.equal(resolveUiLocale('en','zh-CN'),'en');
+ assert.equal(resolveUiLocale('zh-CN','es'),'zh-CN');
+ assert.deepEqual(readingLocale({...DEFAULTS,nativeLanguage:'es'}),{uiLocale:'en',targetLanguage:'en'});
+ assert.deepEqual(readingLocale({...DEFAULTS,targetLanguage:'ar'}),{uiLocale:'zh-CN',targetLanguage:'ar'});
+});
+
+test('the interface localizes counts, dates, self-names and the polyglot preference',()=>{
+ const en=createI18n('en'),zh=createI18n('zh-CN');
+ assert.deepEqual([0,1,3].map(n=>en.formatPlural(n,'contexts')),['0 contexts','1 context','3 contexts']);
+ assert.equal(zh.formatPlural(3,'contexts'),'3 条语境');
+ assert.equal(en.t('menu.explain'),'Explain selection with Context Reader');
+ assert.equal(zh.t('menu.explain'),'用语境解释所选内容');
+ assert.equal(en.t('missing.key'),'missing.key');
+ assert.equal(en.languageName('auto'),'Auto-detect (polyglot)');
+ assert.equal(zh.languageName('auto'),'自动识别（多语混读）');
+ assert.match(en.languageName('es'),/Spanish.*español/iu);
+ assert.match(zh.languageName('ja'),/日语.*日本語/u);
+ assert.notEqual(en.languageName('zh-CN'),en.languageName('zh-TW'));
+ const instant=Date.UTC(2026,7,14),options={month:'long',day:'numeric',timeZone:'UTC'};
+ assert.equal(en.formatDate(instant,options),'August 14');
+ assert.equal(zh.formatDate(instant,options),'8月14日');
+});
 
 const repository=()=>createRepository({read:async()=>undefined,write:async()=>{}});
 const source={url:'https://example.org/read',title:'Read'};
