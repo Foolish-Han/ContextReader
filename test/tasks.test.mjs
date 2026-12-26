@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRepository} from '../src/shared/store.mjs';
-import {createTaskQueue,connectionIdentity} from '../src/background/tasks.mjs';
+import {createTaskQueue,connectionIdentity,taskConfig} from '../src/background/tasks.mjs';
 import {DEFAULTS,sanitizeRequest,locateOccurrence,contextKey,providerIdentity} from '../src/shared/core.mjs';
 const wait=async fn=>{for(let i=0;i<300;i++){const r=await fn();if(r)return r;await new Promise(r=>setTimeout(r,2));}throw new Error('condition not reached');};
 const request=(selected='honed',context='Skills can be honed.')=>sanitizeRequest({kind:'term',selected,context,sentence:context,before:context.slice(0,context.indexOf(selected)),after:context.slice(context.indexOf(selected)+selected.length),source:{url:'https://example.com/article',title:'Test'}});
@@ -11,6 +11,53 @@ function harness(initial){let disk=structuredClone(initial),fail=false;const ada
  const options={repository,getSettings:async()=>settings,getCredential:async()=>{if(!settings.apiKeyId)throw Object.assign(new Error('missing key'),{code:'connection'});return 'secret-not-for-task';},runInference:(config,key,kind,payload,{signal})=>new Promise((resolve,reject)=>calls.push({config,key,kind,payload,signal,resolve,reject}))};
  const queue=createTaskQueue(options);return {queue,repository,calls,options,adapter,disk:()=>disk,config:()=>settings,change:patch=>{settings={...settings,...patch};},fail:value=>{fail=value;}};
 }
+test('changing languages or learning model leaves a submitted pair and its learning task frozen without poisoning the connection',async()=>{
+ const h=harness(),pair={targetLanguage:'ja',nativeLanguage:'en'},req=request('食べた','昨日食べた。');
+ h.change({...pair,learnModel:'careful',apiKeyOrigin:'http://127.0.0.1:1234'});
+ const config=taskConfig(h.config());
+ assert.deepEqual(Object.keys(config),['mode','preset','model','learnModel','oauthModel','oauthLearnModel','oauthProfileId','baseUrl','protocol','apiKeyId','apiKeyOrigin','nativeLanguage','targetLanguage']);
+ const {task}=await h.queue.submit(req);await wait(()=>h.calls.length===1);
+ h.change({targetLanguage:'en',nativeLanguage:'zh-CN',learnModel:'changed'});await h.queue.connectionChanged();
+ assert.equal(connectionIdentity(config),connectionIdentity(h.config()));assert.equal(await h.queue.lookup(req),null);
+ assert.deepEqual(h.disk().tasks[0].config,config);assert.equal(h.calls[0].signal.aborted,false);
+ const answer=output('食べた','食べる');Object.assign(answer.data.expression,{reading:'たべる',readingKind:'kana',romanization:'taberu',register:'formal'});
+ answer.data.senseRelation='same';answer.data.matchedSenseId='invented';h.calls[0].resolve(answer);
+ await wait(()=>h.calls.length===2);
+ const learn=h.calls[1];assert.equal(learn.config.model,'careful');assert.equal(learn.config.targetLanguage,'ja');assert.equal(learn.config.nativeLanguage,'en');
+ assert.equal(learn.payload.missingPronunciation,false);
+ const {entry,current}=(await h.queue.get(task.id)).data;
+ assert.equal(current.register,'formal');assert.equal(current.senseRelation,'');assert.equal(current.matchedSenseId,'');assert.equal(entry.canonical,'食べる');
+ await h.repository.edit(entry.id,{reading:'たべます',romanization:'tabemasu'});
+ await h.repository.setStage(entry.id,'internalized');
+ learn.resolve({data:{usage:'Use with objects',registerContrast:'plain',examples:[{target:'食べた。',native:'I ate.'}],reading:'モデル',readingKind:'kana',romanization:'model'}});
+ await wait(async()=>(await h.repository.get(entry.id)).entry.learning.status==='ready');
+ const saved=(await h.repository.get(entry.id)).entry;
+ assert.equal(saved.reading,'たべます');assert.equal(saved.romanization,'tabemasu');assert.equal(saved.stage,'internalized');assert.equal(saved.learning.registerContrast,'plain');
+});
+test('only a targeted explanation can compare up to three minimal sense summaries',async()=>{
+ const h=harness();let entryId;
+ for(let i=0;i<5;i++){
+  const seed={...output('bank').data.expression,meaning:`义项 ${i}`,matchedSenseId:`s${i}`,register:'formal'};
+  const prior=request('bank',`Private excerpt ${i}: bank.`);
+  entryId=(await h.repository.saveTerm(seed,{...prior,source:{url:'https://private.example/old',title:'Private'}},`old-${i}`,{})).entry.id;
+ }
+ const {task}=await h.queue.submit({...request('bank','She went to the bank.'),entryId});await wait(()=>h.calls.length===1);
+ const {knownSenses}=h.calls[0].payload;assert.equal(knownSenses.length,3);
+ assert.doesNotMatch(JSON.stringify(h.calls[0].payload),/private/i);
+ for(const sense of knownSenses)assert.deepEqual(Object.keys(sense),['id','label','register']);
+ const result=output('bank');Object.assign(result.data,{senseRelation:'nuance',matchedSenseId:knownSenses[0].id});h.calls[0].resolve(result);
+ const current=await wait(async()=>(await h.queue.get(task.id)).data?.current);
+ assert.equal(current.matchedSenseId,knownSenses[0].id);assert.equal(current.senseRelation,'nuance');
+});
+test('mixed-script passage candidates are filtered against the submitted target language',async()=>{
+ const h=harness(),text='我们学习context这个词。',req={...request(text,text),kind:'passage'};
+ const {task}=await h.queue.submit(req);await wait(()=>h.calls.length===1);
+ h.change({targetLanguage:'zh'});
+ h.calls[0].resolve({data:{kind:'passage',meaning:'句意',explanation:'',uncertainty:'',candidates:['学习','context','这个词'].map(w=>output(w).data.expression)},provider:'fixture',model:'fast'});
+ const snippet=await wait(async()=>(await h.queue.get(task.id)).data?.snippet);
+ assert.deepEqual(snippet.candidates.map(c=>c.surface),['context']);assert.equal(snippet.targetLanguage,'en');
+});
+
 test('durable receipt, concurrent submissions and cross-tab equivalent dedup use one identity',async()=>{
  const h=harness(),receipts=await Promise.all(Array.from({length:8},()=>h.queue.submit(request())));assert.equal(new Set(receipts.map(r=>r.task.id)).size,1);await wait(()=>h.calls.length===1);assert.equal(h.disk().tasks[0].id,receipts[0].task.id);assert.equal((await h.queue.lookup(request())).task.state,'running');assert.equal(h.calls[0].kind,'quick');h.calls[0].resolve(output());await wait(async()=>(await h.queue.get(receipts[0].task.id)).state==='done');assert.equal((await h.queue.submit(request())).data.current.meaning,'本次测试语义');
  assert.equal(JSON.stringify(h.disk().tasks).includes('secret-not-for-task'),false);assert.equal('tasks' in await h.repository.snapshot(),false);

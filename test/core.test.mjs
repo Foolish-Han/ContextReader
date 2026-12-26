@@ -3,6 +3,35 @@ import assert from 'node:assert/strict';
 import { makeMatcher,contextKey,sanitizeRequest,providerIdentity,safeUrl,validateEndpoint,escapeHtml,emptyLibrary,surroundings,normalizeIpa,cleanPronunciationUncertainty,extractSentence,canonicalizeSourceUrl,equivalentOrigin,matchRetainedTokens,sourceLabel } from '../src/shared/core.mjs';
 import { createRepository } from '../src/shared/store.mjs';
 import { parseResult } from '../src/shared/model.mjs';
+import {DEFAULTS,effectiveModel,isLoopbackEndpoint,errorText} from '../src/shared/core.mjs';
+
+test('explanation-v3 cache identity separates credentials, language pair and per-task models, not UI preferences',()=>{
+ const cfg={...DEFAULTS,mode:'api',baseUrl:'https://example.org/v1',protocol:'chat',model:'quick',learnModel:'slow',apiKeyId:'ref'};
+ assert.deepEqual(JSON.parse(providerIdentity(cfg)),['api','quick',cfg.baseUrl,'chat','explanation-v3','zh-CN','en','ref']);
+ for(const patch of [{uiLocale:'en'},{readingIntensity:'minimal'},{readingScaffold:'l2-first'},{learnModel:'next'}])assert.equal(providerIdentity({...cfg,...patch}),providerIdentity(cfg));
+ for(const patch of [{apiKeyId:'other'},{baseUrl:'https://example.net'},{model:'other'},{protocol:'responses'},{targetLanguage:'de'},{nativeLanguage:'ja'}])assert.notEqual(providerIdentity({...cfg,...patch}),providerIdentity(cfg));
+ assert.equal(effectiveModel(cfg,'learn'),'slow');assert.equal(effectiveModel({...cfg,learnModel:''},'learn'),'quick');
+ const oauth={...cfg,mode:'oauth',oauthProfileId:'account',oauthLearnModel:'deep'};
+ assert.deepEqual(JSON.parse(providerIdentity(oauth,'learn')),['oauth','deep','https://api.openai.com/v1','responses','explanation-v3','zh-CN','en','account']);
+ assert.equal(effectiveModel(oauth),'gpt-6-luna');assert.equal(effectiveModel({...oauth,oauthModel:'',oauthLearnModel:''},'learn'),'quick');
+ assert.equal(providerIdentity(oauth),providerIdentity({...oauth,oauthLearnModel:'another'}));
+});
+test('only exact loopback HTTP hosts qualify; userinfo, queries, fragments and non-loopback HTTP fail closed',()=>{
+ for(const host of ['localhost','127.0.0.1','[::1]'])assert.equal(isLoopbackEndpoint(`http://${host}:11434/v1`),true);
+ for(const host of ['192.168.0.10','10.1.0.1','0.0.0.0','169.254.169.254','127.0.0.1.evil.com','localhost.evil.org','[::]','name@localhost','localhost?key=x','localhost/#anchor']){
+  const url=`http://${host}`;assert.equal(isLoopbackEndpoint(url),false);assert.throws(()=>validateEndpoint(url));
+ }
+ assert.equal(isLoopbackEndpoint('https://localhost'),false);
+ assert.equal(validateEndpoint('http://127.0.0.1:1180/',{bridge:true}),'http://127.0.0.1:1180');
+});
+test('service errors hide credential families and URL secrets without swallowing surrounding Chinese',()=>{
+ for(const prefix of ['sk-','AIza','gsk_','ghp_','gho_','ghu_','ghs_','ghr_','github_pat_','Bearer ']){
+  assert.equal(errorText(new Error('凭据'+prefix+'x'.repeat(32)+'无效')),'凭据[已隐藏]无效');
+ }
+ for(const key of ['key','api_key','code','code_verifier','state','access_token','id_token','refresh_token']){
+  assert.equal(errorText(`https://example.org/?${key}=discard&ok=1`),`https://example.org/?${key}=[已隐藏]&ok=1`);
+ }
+});
 const request=sanitizeRequest({kind:'term',selected:'honed',sentence:'Her skills can be honed.',context:'Her skills can be honed.',source:{url:'https://example.com/post?utm_source=test',title:'Example'}});
 const expression={canonical:'hone',surface:'honed',kind:'word',ipa:'/hoʊn/',partOfSpeech:'动词',baseMeanings:['磨利','磨练'],meaning:'磨练技能',note:'此处为技能被磨练。'};
 function memoryAdapter(){let saved;return {read:async()=>structuredClone(saved),write:async value=>{saved=structuredClone(value);}};}
@@ -149,7 +178,6 @@ test('source URLs canonicalize X post identity without changing existing cache o
  assert.ok(!equivalentOrigin('https://x.com.evil.invalid/home','https://x.com/home'));
  assert.ok(!equivalentOrigin('file:///one','file:///two'));
  assert.equal(canonicalizeSourceUrl('javascript:void 0'),'');
- assert.ok(providerIdentity({mode:'api'}).includes('explanation-v2'));
 });
 
 test('retained token matching requires contiguous lexical boundaries, exact order and unique simple inflections',()=>{

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createRepository} from '../src/shared/store.mjs';
 import {createCloudSync} from '../src/background/cloud-sync.mjs';
 import {createGoogleDrive,DRIVE_SCOPE} from '../src/background/google-drive.mjs';
-import {validateCloud} from '../src/shared/cloud.mjs';
+import {validateCloud,cloudContextKey,cloudSnippetKey} from '../src/shared/cloud.mjs';
+import {digest} from '../src/shared/core.mjs';
 const adapter=()=>{let saved;return {read:async()=>structuredClone(saved),write:async d=>{saved=structuredClone(d);}};};
 const repository=()=>createRepository(adapter());
 const expression={canonical:'tacitly',surface:'tacitly',kind:'word',ipa:'',ipaUK:'/ˈtæs.ɪt.li/',ipaUS:'/ˈtæs.ɪt.li/',partOfSpeech:'副词',baseMeanings:['默示地'],meaning:'隐性地学会',note:'与 explicitly 对照。'};
@@ -30,6 +31,81 @@ test('merging the same passage from two devices preserves each device’s local 
  await a.saveSnippet(result,req,'device-a',provider);await b.saveSnippet(result,req,'device-b',provider);await a.mergeCloud([await envelope(b)]);await b.mergeCloud([await envelope(a)]);assert.ok(await a.cached('device-a'));assert.ok(await b.cached('device-b'));assert.equal((await a.snapshot()).snippets.length,1);assert.equal((await b.snapshot()).snippets.length,1);
 });
 async function exchange(a,b){await a.mergeCloud([await envelope(b)]);await b.mergeCloud([await envelope(a)]);}
+test('v1 identities remain byte-for-byte stable; only non-default pairs salt context and snippet IDs',async()=>{
+ const provider={mode:'api',model:'fast',service:'openai-sdk'},c={...request(),provider},url=c.source.url;
+ const parts=['tacitly',c.selected,c.sentence,c.context,c.before,c.after,url,provider],s={...c,text:c.selected},snippet=[s.text,s.context,s.sentence,url,provider,s.before,s.after];
+ for(const pair of [{},{targetLanguage:'en',nativeLanguage:'zh-CN'},{targetLanguage:'de',nativeLanguage:'zh-CN'},{targetLanguage:'en',nativeLanguage:'fr'}]){
+  const salt=pair.targetLanguage==='de'||pair.nativeLanguage==='fr'?[pair.targetLanguage,pair.nativeLanguage]:[];
+  assert.equal(await cloudContextKey('Tacitly',{...c,...pair}),await digest(JSON.stringify([...parts,...salt])));
+  assert.equal(await cloudSnippetKey({...s,...pair}),await digest(JSON.stringify([...snippet,...salt])));
+ }
+ const a=repository(),b=repository(),{entry}=await save(a);
+ const first=await envelope(a);checkV075(first);await b.mergeCloud([first]);
+ assert.equal(entryFields(first).paused.manual,undefined);assert.equal(entryFields(first).stage,undefined);
+ await a.setStage(entry.id,'dimmed');const upgraded=await envelope(a);
+ assert.equal(upgraded.version,2);assert.throws(()=>checkV075(upgraded));
+ await b.mergeCloud([upgraded]);assert.equal((await b.snapshot()).contexts.length,1);
+ assert.equal((await b.index())[0].stage,'dimmed');await b.setStage((await b.index())[0].id,'active');
+ const active=await envelope(b);checkV075(active);await a.mergeCloud([active]);
+ assert.equal((await a.index())[0].stage,'active');
+});
+test('manual lifecycle edits beat a skewed default, but later legacy pause/unpause stays reversible',async t=>{
+ const a=repository(),b=repository(),{entry}=await save(a);
+ await a.setStage(entry.id,'internalized');
+ const marked=entryFields(await envelope(a));assert.equal(marked.stage.manual,true);assert.equal(marked.paused.manual,true);
+ const time=marked.stage.stamp[0]+10000;t.mock.method(Date,'now',()=>time);await save(b);
+ const legacy=await envelope(b);assert.ok(entryFields(legacy).paused.stamp[0]>marked.stage.stamp[0]);
+ await exchange(a,b);
+ for(const db of [a,b])assert.equal((await db.index())[0].stage,'internalized');
+ for(const [i,value,stage] of [[1,false,'internalized'],[2,true,'paused'],[3,false,'active']]){
+  entryFields(legacy).paused={stamp:[time+i*100,'legacy'],value};await a.mergeCloud([legacy]);
+  const [current]=await a.index();assert.equal(current.stage,stage);assert.equal(current.paused,value);
+  const sent=await envelope(a);assert.equal(entryFields(sent).paused.value,value);
+  if(sent.version===2)assert.equal(entryFields(sent).stage.value,stage);
+ }
+});
+test('v2 accepts multilingual readings and examples, protects manual corrections across simultaneous saves and clears remote revisits',async t=>{
+ const a=repository(),b=repository(),req={...request(),targetLanguage:'ja',nativeLanguage:'en',selected:'手紙'};
+ const word={...expression,canonical:'手紙',surface:'手紙',reading:'てがみ',readingKind:'kana',romanization:'tegami',components:[{word:'手紙',reading:'てがみ',romanization:'tegami'}],register:'literary'};
+ const {entry}=await a.saveTerm(word,req,'ja',{});await b.mergeCloud([await envelope(a)]);
+ const remote=(await b.cached('ja')).entry;await b.recordRevisit(remote.id,{url:'https://another.example/read'});
+ await a.edit(entry.id,{reading:'',romanization:''});await a.learning(entry.id,{status:'ready',edited:true,usage:'human',registerContrast:'formal',examples:[{target:'手紙',native:'letter'}]});
+ const fields=entryFields(await envelope(a));assert.equal(fields.reading.manual,true);assert.equal(fields.romanization.manual,true);
+ const later=fields.learning.stamp[0]+1000;t.mock.method(Date,'now',()=>later);
+ await b.saveTerm({...word,reading:'べつ'},req,'second',{},remote.id,{replace:true});await b.learning(remote.id,{status:'ready',usage:'model'});
+ await exchange(a,b);
+ for(const db of [a,b]){
+  const [saved]=(await db.snapshot()).entries;assert.equal(saved.reading,'');assert.equal(saved.romanization,'');assert.equal(saved.manualReading,true);
+  assert.equal(saved.components[0].reading,'てがみ');assert.equal(saved.learning.usage,'human');assert.equal(saved.learning.registerContrast,'formal');
+  assert.deepEqual(saved.learning.examples,[{target:'手紙',native:'letter'}]);
+ }
+ await a.deleteEntry(entry.id);await b.mergeCloud([await envelope(a)]);assert.equal((await b.internal()).revisits[remote.id],undefined);
+});
+test('cloud and backup project only knowledge; v2 field errors abort the entire batch before writes',async()=>{
+ const a=repository(),b=repository();
+ await a.saveTerm({...expression,l2Gloss:'without saying so',register:'formal'},request(),'one',{});
+ const privateFields=['apiKey','apiKeyReferences','apiKeyOrigin','settings','tasks','taskBlocks','appearance','readingDisabledOrigins','readingIntensity','readingScaffold','uiLocale','revisits','oauthAttemptId','chatgptAccounts','chatgptSession','context-reader-auth','localSync'];
+ await a.transaction(d=>{
+  for(const k of privateFields){d[k]={value:'PRIVATE'};d.entries[0][k]='PRIVATE';d.contexts[0].provider[k]='PRIVATE';}
+ });
+ const good=await envelope(a);assert.equal(good.version,2);
+ for(const exported of [good,await a.snapshot()]){
+  const json=JSON.stringify(exported);assert.doesNotMatch(json,/PRIVATE/);
+  for(const key of privateFields)assert.ok(!json.includes(`\"${key}\"`),key);
+ }
+ await save(b,'existing');const before=await b.snapshot(),v1=await envelope(b);
+ for(const change of [
+  doc=>{doc.version=3;},doc=>{doc.version=1;},doc=>{doc.documents[0].key='lang:xx:invalid';},doc=>{doc.documents[0].key='n'.repeat(201);},
+  doc=>{entryFields(doc).stage.value='invalid';},doc=>{entryFields(doc).privateData=entryFields(doc).stage;},
+  doc=>{doc.documents.find(d=>d.group==='contexts').fields.register.value='invalid';},
+  doc=>{doc.documents.find(d=>d.group==='contexts').fields.l2Gloss.value='x'.repeat(161);},doc=>{doc.extensions={privateData:{}};}
+ ]){
+  const malformed=structuredClone(good);change(malformed);
+  await assert.rejects(b.mergeCloud([good,malformed]));assert.deepEqual(await b.snapshot(),before);
+ }
+ entryFields(v1).stage={value:'active',stamp:[1,'device']};assert.throws(()=>validateCloud(v1),/字段/);
+});
+
 test('two devices merge the same canonical word and distinct contexts without replacing local IDs',async()=>{
  const a=repository(),b=repository();const x=await save(a),y=await save(b,'two','She tacitly accepted it.');await exchange(a,b);const left=await a.snapshot(),right=await b.snapshot();assert.equal(left.entries.length,1);assert.equal(left.entries[0].id,x.entry.id);assert.equal(right.entries[0].id,y.entry.id);assert.equal(left.contexts.length,2);assert.equal(right.contexts.length,2);assert.equal(left.entries[0].ipaUS,expression.ipaUS);assert.equal(left.entries[0].contextCount,2);await exchange(a,b);assert.equal((await a.snapshot()).contexts.length,2);
 });

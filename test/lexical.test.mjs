@@ -11,6 +11,35 @@ function selection(context,selected,at=context.indexOf(selected)){
 }
 const repo=()=>{let state;return createRepository({read:async()=>structuredClone(state),write:async value=>{state=structuredClone(value);}});};
 
+test('elided articles are not word stems; mixed-script clipping and typographic wrappers preserve the selected atom',()=>{
+ for(const [lang,text,word] of [['fr',"l'arbre",'arbre'],['fr','d’accord','accord'],['fr',"qu'il",'il'],['it','dellʼarte','arte'],['it',"un'idea",'idea'],['en','学习context这个词','context']]){
+  const [match]=makeMatcher([{id:'1',canonical:word,targetLanguage:lang}])(text);
+  assert.equal(text.slice(match.start,match.end),word);
+  assert.equal(completeTermSelection(selection(text,word.slice(1)),lang).selected,word);
+ }
+ assert.deepEqual(makeMatcher([{id:1,canonical:'can',targetLanguage:'en'}])("can't"),[]);
+ assert.deepEqual(makeMatcher([{id:1,canonical:'arbre',targetLanguage:'fr'}])("mal'arbre"),[]);
+ for(const [lang,context,word] of [['es','¿niño español?','niño español'],['de','„Wort“','Wort'],['ja','「勉強」','勉強'],['zh','《语境》','语境']]){
+  assert.equal(completeTermSelection(selection(context,context),lang).selected,word);
+ }
+ assert.equal(completeTermSelection(selection('勉強している','強'),'ja').selected,'勉強');
+ for(const [lang,word] of [['fr','élégant'],['fr','café'],['es','niño'],['de','Straße']]){
+  const original=word.normalize('NFD'),text=`…。${original}!`;
+  const [match]=makeMatcher([{id:1,canonical:word,targetLanguage:lang}])(text);
+  assert.equal(text.slice(match.start,match.end),original);
+ }
+});
+test('non-English dictionary forms retain readings and only attested inflections are painted',async()=>{
+ for(const [lang,canonical,surface,reading] of [['ja','食べる','食べた','たべる'],['es','comer','comieron','/koˈmeɾ/'],['de','essen','gegessen','/ˈɛsn̩/'],['ru','книга','книгу','/knʲiɡə/']]){
+  const item={canonical,surface,reading,baseMeanings:['释义'],components:[{word:canonical,reading}]};
+  const saved=termIdentity(item,surface,{targetLanguage:lang});assert.equal(saved.canonical,canonical);assert.equal(saved.reading,reading);
+  assert.deepEqual(saved.components,item.components);assert.deepEqual(saved.baseMeanings,item.baseMeanings);
+  const db=repo();await db.saveTerm(saved,{...selection(surface,surface),targetLanguage:lang},lang,{});
+  const index=await db.index({targetLanguage:lang});assert.deepEqual(index[0].forms,[canonical,surface]);
+  if(lang==='ja')assert.deepEqual(makeMatcher(index)('食べた。食べている。').map(m=>m.start),[0]);
+ }
+});
+
 test('completes the actual clipped form at either edge; a complete compound component is intentional',()=>{
   for(const [context,selected,full] of [
     ["We're doomed, not just talking about doom.",'doom','doomed'],

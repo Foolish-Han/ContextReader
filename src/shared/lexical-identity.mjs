@@ -1,6 +1,7 @@
 import inflectors from 'en-inflectors';
 import {expressionKind} from './core.mjs';
 import {completeTermSelection,formKey,norm} from './text.mjs';
+import {entryTargetLang,matchesTargetScript,normalizeTargetLanguage} from './languages.mjs';
 
 const {Inflectors,infinitives}=inflectors;
 const parts=value=>formKey(value).split(/[ -]/u);
@@ -31,27 +32,36 @@ function inflection(base,surface,pos) {
 
 // The reader/model already saw this form. Inflection is a validation step,
 // never a source of speculative aliases to paint on pages.
-export function sameLexicalForm(canonical,surface,pos) {
+export function sameLexicalForm(canonical,surface,pos,lang='en') {
   const left=formKey(canonical),right=formKey(surface);
   if(!left||!right)return false;
   if(left===right)return true;
+  if(lang!=='en'){
+    if(lang==='zh'||!matchesTargetScript(left,lang)||!matchesTargetScript(right,lang))return false;
+    if(lang==='ja'){
+      if(left.length>right.length+4)return false;
+      return /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(left[0])&&left[0]===right[0]||
+        [...left].some(c=>/\p{Script=Han}/u.test(c)&&right.includes(c));
+    }
+    return parts(left).length===parts(right).length;
+  }
   const a=parts(left),b=parts(right);
   return a.length===b.length&&a.every((word,i)=>word&&b[i]&&(word===b[i]||inflection(word,b[i],a.length===1?pos:'')));
 }
 
-export function termIdentity(expression,selected) {
-  const canonical=norm(expression.canonical),surface=norm(selected);
-  if(sameLexicalForm(canonical,surface,expression.partOfSpeech)){
+export function termIdentity(expression,selected,{targetLanguage=expression.targetLanguage}={}) {
+  const canonical=norm(expression.canonical),surface=norm(selected),lang=normalizeTargetLanguage(targetLanguage);
+  if(sameLexicalForm(canonical,surface,expression.partOfSpeech,lang)){
     return {...expression,canonical,surface,kind:expressionKind({...expression,canonical})};
   }
   // The contextual answer concerns the original text. Lexical metadata about
   // the model's different headword (IPA/definition/components) does not.
   return {...expression,canonical:surface,surface,kind:expressionKind({canonical:surface}),
-    ipa:'',ipaUK:'',ipaUS:'',partOfSpeech:'',components:[],baseMeanings:[]};
+    ...(lang==='en'?{ipa:'',ipaUK:'',ipaUS:''}:{reading:'',readingKind:'',romanization:''}),partOfSpeech:'',components:[],baseMeanings:[]};
 }
 
 export function restoredTermOccurrence(entry,context) {
-  if(!sameLexicalForm(entry.canonical,context.selected))return null;
+  if(entryTargetLang(entry)!=='en'||!sameLexicalForm(entry.canonical,context.selected))return null;
   const request={...context,kind:'term'},full=completeTermSelection(request);
   return full!==request&&sameLexicalForm(entry.canonical,full.selected)?full:null;
 }
@@ -60,7 +70,7 @@ export function restoredTermOccurrence(entry,context) {
 // Repair a name only with a single coherent full expression and no evidence
 // that this entry was also used for the standalone word.
 export function collapsedPhrase(entry,contexts) {
-  if(entry.kind!=='phrase'||expressionKind(entry)!=='word')return null;
+  if(entryTargetLang(entry)!=='en'||entry.kind!=='phrase'||expressionKind(entry)!=='word')return null;
   const canonical=entry.canonical;
   if(contexts.some(c=>sameLexicalForm(canonical,c.selected)))return null;
   const expanded=[...new Map([...(entry.aliases||[]),...contexts.map(c=>c.selected)].map(form=>[formKey(form),norm(form)])).values()]
@@ -77,14 +87,16 @@ export function lexicalEntry(entry,contexts) {
 export function paintForms(raw,entry,contexts) {
   // A legacy single-word phrase without enough evidence to recover its scope
   // is still readable in history, but is not evidence to mark the bare word.
-  if(raw.kind==='phrase'&&expressionKind(raw)==='word'&&entry.canonical===raw.canonical&&
+  const lang=entryTargetLang(entry);
+  if(lang==='en'&&raw.kind==='phrase'&&expressionKind(raw)==='word'&&entry.canonical===raw.canonical&&
      !contexts.some(c=>sameLexicalForm(raw.canonical,c.selected)))return [];
   const known=new Map();
-  for(const form of [entry.canonical,...(entry.aliases||[])])if(!known.has(formKey(form))&&sameLexicalForm(entry.canonical,form,entry.partOfSpeech))known.set(formKey(form),form);
-  for(const context of contexts){
-    if(!sameLexicalForm(entry.canonical,context.selected,entry.partOfSpeech))continue;
-    const form=restoredTermOccurrence(entry,context)?.selected||context.selected,key=formKey(form);
-    if(!known.has(key))known.set(key,form);
+  function remember(form){
+    const key=formKey(form);
+    if(!known.has(key)&&sameLexicalForm(entry.canonical,form,entry.partOfSpeech,lang))known.set(key,form);
   }
+  remember(entry.canonical);
+  for(const alias of entry.aliases||[])remember(alias);
+  for(const context of contexts)remember(restoredTermOccurrence(entry,context)?.selected||context.selected);
   return [...known.values()];
 }
