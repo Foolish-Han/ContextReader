@@ -14,6 +14,7 @@ function base64Url(bytes){
 // under the same Google Cloud project.
 export function createZoteroGoogleIdentity({
   vault,
+  getUi,
   getConfig,
   fetcher=(...args)=>globalThis.fetch(...args),
   launchUrl=url=>Zotero.launchURL(url),
@@ -117,8 +118,7 @@ export function createZoteroGoogleIdentity({
       expectedPath:'/oauth/google',
       expectedState:state,
       timeoutMs:300000,
-      title:'语境 Google Drive 同步',
-      successMessage:'Google Drive 授权已完成，请关闭此标签页并返回 Zotero。',
+      provider:'google',getUi,
     });
     activeLoopback=loopback;
     try{

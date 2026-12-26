@@ -271,7 +271,7 @@ async function waitSaved(){
 try{
  // The extension card runs in a separate renderer. Emulating DPR on just
  // the tab gives it half the correct viewport on a 1x headless display.
- context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:1000},deviceScaleFactor:2,args:['--force-device-scale-factor=2','--load-extension='+extension,'--disable-extensions-except='+extension]});
+ context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:1000},deviceScaleFactor:2,args:['--accept-lang=zh-CN','--force-device-scale-factor=2','--load-extension='+extension,'--disable-extensions-except='+extension]});
  context.on('page',p=>p.on('pageerror',e=>report.errors.push(e.message)));
  await context.route('**/api.openai.com/**',route=>route.abort());
  if(!live)await context.route('https://weread.qq.com/**',route=>route.fulfill({status:200,contentType:'text/html;charset=utf-8',body:fixture}));

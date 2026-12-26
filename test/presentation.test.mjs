@@ -4,6 +4,62 @@ import {JSDOM} from 'jsdom';
 import {learningHtml,termHeading,componentsHtml,needsEnrichBackfill,historyHtml,contextUncertainty,quote} from '../src/ui/components.mjs';
 import {QUICK_SCHEMA,parseResult,SYSTEM,LEARNING_SYSTEM} from '../src/shared/model.mjs';
 import {markTypes,markPalette,markStyle} from '../src/shared/marks.mjs';
+import {initLocale} from '../src/ui/locale.mjs';
+import {englishError} from '../src/ui/errors.mjs';
+import {taskActions,taskLabel,taskSummary} from '../src/ui/tasks.mjs';
+
+test('English controls and Arabic content remain independent; Chinese still works after switching back',t=>{
+ const dom=new JSDOM('<!doctype html><body></body>'),doc=dom.window.document;
+ globalThis.document=doc;
+ t.after(()=>{initLocale('card',{uiLocale:'zh-CN'});delete globalThis.document;dom.window.close();});
+ const entry={canonical:'كتاب',targetLanguage:'ar',nativeLanguage:'es',reading:'kitaab',
+  learning:{status:'ready',usage:'Libro',examples:[{target:'هذا كتاب.',native:'Este es un libro.'}]}};
+ const task={id:'queued',state:'queued',kind:'quick'};
+ initLocale('card',{uiLocale:'en',targetLanguage:'ar'});
+ doc.body.innerHTML=termHeading(entry)+learningHtml(entry)+quote('هذا كتاب.','كتاب',entry)+taskActions(task);
+ assert.equal(doc.documentElement.lang,'en');
+ assert.equal(doc.title,'Reading card — Context Reader');
+ assert.equal(doc.querySelector('.term-title[dir=rtl] bdi[lang=ar]').textContent,entry.canonical);
+ assert.equal(doc.querySelector('.example bdi[lang=ar][dir=rtl]').textContent,'هذا كتاب.');
+ assert.equal(doc.querySelector('.example-translation bdi[lang=es][dir=ltr]').textContent,'Este es un libro.');
+ assert.equal(doc.querySelector('.source-quote[dir=rtl] bdi mark').textContent,entry.canonical);
+ assert.equal(doc.querySelector('[data-task-cancel]').textContent,'Cancel task');
+ assert.equal(taskLabel(task),'Queued');
+ assert.equal(taskSummary([task]).text,'1 explanation pending');
+ assert.equal(doc.querySelector('[data-speak]').dataset.lang,'ar-SA');
+ assert.doesNotMatch(doc.body.innerHTML,/\p{Script=Han}/u);
+ initLocale('card',{uiLocale:'zh-CN',targetLanguage:'ar'});
+ assert.equal(doc.documentElement.lang,'zh-CN');
+ assert.equal(doc.title,'语境解释');
+ assert.equal(taskLabel(task),'已排队');
+ assert.match(taskActions(task),/取消任务/u);
+ assert.match(learningHtml(entry),/怎么用/u);
+});
+
+test('shared error translations preserve status codes, redaction and unknown provider details',()=>{
+ for(const [message,expected] of [
+  ['云端语境身份校验失败。',/context ID/],
+  ['OpenRouter 登录未完成。',/OpenRouter sign-in/],
+  ['无法读取或保存本机登录凭据。现有数据已保留，请重试。',/Existing data is unchanged/],
+  ['此操作只允许从扩展界面发起。',/extension/],
+  ['本地保存中断，资料尚未写入。',/haven’t been saved/],
+  ['读音或语境字段格式不正确。',/pronunciation or context/],
+  ['例句格式不正确。',/invalid examples/],
+  ['模型未能确认所选原文的语言。',/identify the language/],
+  ['收录前需要确定表达的语言。',/reading language/],
+  ['本地保存失败，请检查 Zotero 数据目录权限与磁盘空间。',/Zotero data directory/],
+  ['模型服务请求失败（HTTP 502），请检查服务地址和协议。',/HTTP 502/],
+  ['Google Drive 请求失败（HTTP 409），本机资料保持不变。',/HTTP 409/],
+  ['本机 Zotero 同步失败（HTTP 503），稍后自动重试。',/HTTP 503/],
+ ]){
+  const text=englishError(message);
+  assert.match(text,expected);
+  assert.doesNotMatch(text,/\p{Script=Han}/u);
+ }
+ assert.equal(englishError('Google 登录或授权未完成。Google 返回：用户取消了本次授权'),'Google sign-in or authorization didn’t finish. Google reported: Authorization canceled.');
+ assert.equal(englishError('Google 登录或授权未完成。Google 返回：detail [已隐藏]'),'Google sign-in or authorization didn’t finish. Google reported: detail [redacted]');
+ assert.equal(englishError('Provider: 例句格式不正确。'),'Provider: 例句格式不正确。');
+});
 
 function relativeLuminance(hex){
  const [r,g,b]=hex.slice(1).match(/../g).map(value=>{

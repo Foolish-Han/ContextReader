@@ -1,6 +1,6 @@
 // Opens reusable Zotero main-window tabs for the shared Context Reader Library
 // and Settings HTML surfaces served from least-privilege resource://context-reader/.
-export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
+export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri,getUi}){
   const windows=new Map();
   let stopped=false;
 
@@ -14,7 +14,14 @@ export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
     }
   }
 
-  async function openTab(kind,{title,url}){
+  const tabTitle=kind=>getUi().t(kind==='library'?'title.library':'title.options');
+
+  function labelFrame(frame,title){
+    frame.setAttribute('title',title);
+    frame.setAttribute('lang',getUi().locale);
+  }
+
+  async function openTab(kind,url){
     const win=getMainWindow();
     if(!win)return false;
     await Zotero.uiReadyPromise;
@@ -32,6 +39,7 @@ export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
 
     existing?.frameBridge.detach();
     const tabId='cr-tab-'+kind;
+    const title=tabTitle(kind);
     let frameBridge=null;
     const added=win.Zotero_Tabs.add({
       id:tabId,
@@ -48,6 +56,7 @@ export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
     const frame=win.document.createXULElement('iframe');
     frame.setAttribute('type','content');
     frame.setAttribute('flex','1');
+    labelFrame(frame,title);
     frame.style.cssText='width:100%;height:100%;border:0;display:block;flex:1;';
     frameBridge=uiBridgeHub.attachFrame(frame);
     added.container.replaceChildren(frame);
@@ -61,11 +70,21 @@ export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
       const query=payload.view==='tasks'
         ?'?view=tasks'+(payload.taskId?'&task='+encodeURIComponent(payload.taskId):'')
         :(payload.id?'?entry='+encodeURIComponent(payload.id):'');
-      return openTab('library',{title:'语境知识库',url:`${baseUiUri}library.html${query}`});
+      return openTab('library',`${baseUiUri}library.html${query}`);
     },
     openSettings:(payload={})=>{
       const hash=payload?.hash?'#'+payload.hash:'';
-      return openTab('settings',{title:'语境设置',url:`${baseUiUri}options.html${hash}`});
+      return openTab('settings',`${baseUiUri}options.html${hash}`);
+    },
+    updateLocale(){
+      for(const [win,tabs] of windows){
+        if(win.closed)continue;
+        for(const [kind,{id,frame}] of tabs){
+          const title=tabTitle(kind);
+          labelFrame(frame,title);
+          void win.Zotero_Tabs.rename(id,title);
+        }
+      }
     },
     unloadWindow,
     closeAll(){

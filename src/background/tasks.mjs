@@ -66,7 +66,8 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    if(v.id===t.id)earlier=false;
    else if(v.state==='queued'&&(t.kind==='learn'||v.kind==='quick')&&(v.createdAt<t.createdAt||v.createdAt===t.createdAt&&earlier))ahead++;
   }
-  return {id:t.id,kind:t.kind,state:t.state,attempt:t.attempt,selected:t.request?.selected||t.canonical||'',original:t.request?.context||'',source:t.request?.source||t.source||{},createdAt:t.createdAt,updatedAt:t.updatedAt,model:effectiveModel(t.config,t.kind),mode:t.config.mode,entryId:t.entryId||'',error:t.error||'',code:t.code||'',ahead,volatile:!!volatile,anchorStatus:t.anchorStatus||'',learning:learn?{id:learn.id,state:unsaved.has(learn.id)?'save_failed':learn.state,error:learn.error||''}:null};
+  return {id:t.id,kind:t.kind,state:t.state,attempt:t.attempt,targetLanguage:entryTargetLang(t.config),
+   selected:t.request?.selected||t.canonical||'',original:t.request?.context||'',source:t.request?.source||t.source||{},createdAt:t.createdAt,updatedAt:t.updatedAt,model:effectiveModel(t.config,t.kind),mode:t.config.mode,entryId:t.entryId||'',error:t.error||'',code:t.code||'',ahead,volatile:!!volatile,anchorStatus:t.anchorStatus||'',learning:learn?{id:learn.id,state:unsaved.has(learn.id)?'save_failed':learn.state,error:learn.error||''}:null};
  }
  async function taskDetail(t,d){
   const item=structuredClone({...publicTask(t,d),request:t.request});
@@ -131,7 +132,12 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   if(exact||nearby)return {task:await taskDetail(exact||nearby,d)};
   const cached=pendingOnly?null:await repository.cached(hash,request.entryId);return cached?{data:cached}:null;
  }
- async function list(){await initialized().catch(()=>{});const d=await repository.internalPeek();return structuredClone(listOf(d).filter(t=>t.kind==='quick'||t.standalone).map(t=>publicTask(t,d)).sort((a,b)=>b.createdAt-a.createdAt));}
+ async function list(){
+  await initialized().catch(()=>{});
+  const d=await repository.internalPeek();
+  return structuredClone(listOf(d).filter(t=>t.kind==='quick'||t.standalone)
+   .map(t=>({...publicTask(t,d),nativeLanguage:entryNativeLang(t.config)})).sort((a,b)=>b.createdAt-a.createdAt));
+ }
  function anchoredTasks(d,url,extraUrls){
   const urls=new Set([url,...extraUrls].map(canonicalizeSourceUrl).filter(Boolean));
   const page=listOf(d).filter(t=>t.kind==='quick'&&urls.has(canonicalizeSourceUrl(t.request.source.url))).sort((a,b)=>accepted(a)-accepted(b)),latest=new Map();

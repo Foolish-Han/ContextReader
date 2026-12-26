@@ -1,122 +1,181 @@
 import {rpc,$,brand,flash,copyText,wireAppNavigation} from './client.mjs';
 import {escapeHtml as e,isLoopbackEndpoint} from '../shared/core.mjs';
-import {NATIVE_LANGUAGES,TARGET_LANGUAGES,UI_LOCALES} from '../shared/languages.mjs';
+import {NATIVE_LANGUAGES,TARGET_LANGUAGE_OPTIONS,UI_LOCALES} from '../shared/languages.mjs';
 import {PRESETS,PROTOCOLS,OPENROUTER,modelEndpoint} from '../shared/providers.mjs';
 import {markTypes,markStyle} from '../shared/marks.mjs';
 import {mountCloudStatus} from './cloud-ui.mjs';
 import {icon} from './icons.mjs';
 import {themeButton,appearanceChoices,appearanceReady} from './appearance.mjs';
 import {requestOriginPermission,isZoteroUi,runtimeDiagnostics} from './platform.mjs';
+import {ui,initLocale,localizeError} from './locale.mjs';
+import {t} from './options-messages.mjs';
 
 let [settings,reading]=await Promise.all([rpc('CR_GET_SETTINGS'),rpc('CR_READING_LOCALE'),appearanceReady]);
+initLocale('options',reading,changeLocale);
 const zotero=isZoteroUi(),runtime=runtimeDiagnostics();
-const routes=[['oauth','ChatGPT 订阅','使用已订阅的账号','sparkles'],['router','OpenRouter','登录获取密钥','plug'],['api','API Key','选择厂商或自定义服务','sliders'],['local','本地模型','Ollama / LM Studio 免密钥','system']];
+const routes=[['oauth','sparkles'],['router','plug'],['api','sliders'],['local','system']];
 const localIds=['ollama','lm-studio'];
 const initialRoute=settings.mode==='oauth'?'oauth':localIds.includes(settings.preset)?'local':settings.baseUrl===OPENROUTER.baseUrl&&settings.hasApiKey?'router':'api';
-const languageNames=new Intl.DisplayNames(['zh-CN'],{type:'language'});
-const languageLabel=(id,field)=>{
-  if(id==='auto')return '跟随系统';
-  if(id==='zh-CN')return '简体中文';
-  if(id==='zh-TW')return '繁體中文';
-  return field==='uiLocale'&&id==='en'?'English':languageNames.of(id);
-};
-const choices=(items,selected,label)=>items.map(id=>`<option value="${id}" ${id===selected?'selected':''}>${label(id)}</option>`).join('');
-const nav=(target,label,glyph)=>`<a href="#${target}">${icon(glyph)}${label}</a>`;
-const shortcuts=[...zotero?[]:[['解释网页选区','Alt','Shift','E'],['下一处 / 上一处复现','Alt','J / K']],
-  ['确认选区操作','Enter'],['切换重叠标记','←','→'],['首个或末个标记','Home','End'],
-  ['内化 / 恢复关注','M'],['发音 / 英式发音','S','Shift + S'],['用法 / 历史','U / H'],['揭晓母语释义','空格'],
-  ['关闭阅读卡','Esc'],['搜索知识库','/'],['切换知识库条目','↑','↓']];
-const guide=(title,body,cls='')=>`<details class="connection-guide ${cls}"><summary>${title}${icon('chevron')}</summary>${body}</details>`;
-$('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.html" class="inline-meta">${icon('back')}知识库</a>${themeButton()}</nav></header>
-<div class="settings-layout"><aside><h1>设置</h1><nav class="settings-nav" aria-label="设置分节">
-  <span>连接与模型</span>${nav('settings-form','模型连接','plug')}${nav('shortcuts','快捷键','sliders')}
-  <span>阅读体验</span>${nav('reading','阅读与标记','book')}${zotero?nav('zotero-reading','论文阅读','passage'):nav('sites','站点管理','layers')}${nav('appearance','外观','palette')}
-  <span>数据与同步</span>${nav('cloud','云端与本机联动','cloud')}${nav('data','数据','shield')}
+const englishProviders={siliconflow:'SiliconFlow',qwen:'Alibaba Cloud Qwen',glm:'Zhipu GLM'};
+const languages={nativeLanguage:NATIVE_LANGUAGES,targetLanguage:TARGET_LANGUAGE_OPTIONS,uiLocale:UI_LOCALES};
+const choices=(items,selected,label)=>items.map(id=>`<option value="${id}" ${id===selected?'selected':''}>${e(label(id))}</option>`).join('');
+const caption=key=>`<span data-opt="${key}"></span>`;
+const nav=(target,key,glyph)=>`<a href="#${target}">${icon(glyph)}${caption(key)}</a>`;
+const shortcuts=[...zotero?[]:[['explainSelection','Alt','Shift','E'],['nextMatch','Alt','J / K']],
+  ['confirmSelection','Enter'],['switchHighlight','←','→'],['boundaryHighlight','Home','End'],
+  ['toggleMastery','M'],['pronunciation','S','Shift + S'],['usageHistory','U / H'],['reveal','space'],
+  ['closeCard','Esc'],['searchLibrary','/'],['switchEntry','↑','↓']];
+const guide=(title,body,cls='')=>`<details class="connection-guide ${cls}"><summary>${caption(title)}${icon('chevron')}</summary><p data-opt="${body}"></p></details>`;
+$('#app').innerHTML=`<header class="app-header">${brand()}<nav><a href="library.html" class="inline-meta">${icon('back')}${caption('library')}</a>${themeButton()}</nav></header>
+<div class="settings-layout"><aside><h1 data-opt="settings"></h1><nav class="settings-nav" data-opt-label="sections">
+  ${caption('connections')}${nav('settings-form','connection','plug')}${nav('shortcuts','shortcuts','sliders')}
+  ${caption('reading')}${nav('reading','highlights','book')}${zotero?nav('zotero-reading','papers','passage'):nav('sites','sites','layers')}${nav('appearance','appearance','palette')}
+  ${caption('dataSync')}${nav('cloud','sync','cloud')}${nav('data','data','shield')}
 </nav><p class="micro-copy">${zotero?'Zotero':'Chrome'}  v${e(runtime.version)}</p></aside>
 <div class="settings-main">
 <form id="settings-form" novalidate>
-  <h2>模型连接</h2><p class="section-note">解释词句和补充学习资料时调用。高亮、悬停和回看历史不调用模型。</p>
-  <fieldset class="connection-choice"><legend class="sr-only">连接方式</legend>${routes.map(([value,name,hint,glyph])=>`<label><input type="radio" name="mode" value="${value}" aria-label="${name}" ${initialRoute===value?'checked':''}>${icon(glyph)}<span><strong>${name}</strong><small>${hint}</small></span>${icon('check')}</label>`).join('')}</fieldset>
+  <h2 data-opt="connection"></h2><p class="section-note" data-opt="modelUses"></p>
+  <fieldset class="connection-choice"><legend class="sr-only" data-opt="method"></legend>${routes.map(([value,glyph])=>`<label><input type="radio" name="mode" value="${value}" data-opt-label="${value}" ${initialRoute===value?'checked':''}>${icon(glyph)}<span><strong data-opt="${value}"></strong><small data-opt="${value}Hint"></small></span>${icon('check')}</label>`).join('')}</fieldset>
   <section id="oauth-fields">
     <div id="auth-card"></div>
-    <div class="field-grid"><label class="field">划词与句段解释<select name="oauthModel" id="oauth-model" disabled></select></label>
-    <label class="field">学习资料<select name="oauthLearnModel" disabled></select></label></div>
-    ${guide('登录与凭据','<p>在 OpenAI 页面登录并允许使用订阅额度。凭据加密保存在本机，不进入网页、知识库或同步。退出后清除本机登录。</p>','oauth-guide')}
+    <div class="field-grid"><label class="field">${caption('explanations')}<select name="oauthModel" id="oauth-model" disabled></select></label>
+    <label class="field">${caption('notes')}<select name="oauthLearnModel" disabled></select></label></div>
+    ${guide('credentials','credentialDetails','oauth-guide')}
   </section>
   <section id="api-fields" hidden>
-    <div id="router-auth" class="inline-meta" hidden><button class="button primary" type="button" id="router-start">Sign in with OpenRouter</button><button type="button" class="text-button" id="router-cancel" hidden>取消授权</button><a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">管理用量与密钥 ${icon('external')}</a></div>
-    <div id="presets" role="group" aria-label="服务预设">${PRESETS.map(p=>`<button type="button" data-preset="${p.id}">${p.name}</button>`).join('')}</div>
-    <div class="field-grid endpoint-fields"><label class="field">服务地址<input name="baseUrl" type="url" spellcheck="false" value="${e(settings.baseUrl)}" placeholder="https://api.openai.com/v1"></label>
-      <label class="field">请求协议<select name="protocol">${choices(Object.keys(PROTOCOLS),settings.protocol,id=>PROTOCOLS[id])}</select></label></div>
-    <div id="key-field"><div class="field-caption"><label for="api-key">API Key</label><a id="key-link" target="_blank" rel="noopener noreferrer">申请密钥 ${icon('external')}</a></div>
-      <div class="field secret-field"><input id="api-key" name="apiKey" type="password" autocomplete="off" spellcheck="false"><button type="button" class="icon-button" aria-label="显示输入的密钥" id="show-key">${icon('eye')}</button></div></div>
-    <div class="inline-meta key-options"><label class="check-field"><input type="checkbox" name="rememberKey" ${settings.rememberKey?'checked':''}>保存在此设备</label><button type="button" class="text-button" id="forget" hidden>移除已保存的 API Key</button></div>
+    <div id="router-auth" class="inline-meta" hidden><button class="button primary" type="button" id="router-start"></button><button type="button" class="text-button" id="router-cancel" hidden data-opt="cancelAuth"></button><a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">${caption('manageKeys')} ${icon('external')}</a></div>
+    <div id="presets" role="group" data-opt-label="presets">${PRESETS.map(p=>`<button type="button" data-preset="${p.id}"></button>`).join('')}</div>
+    <div class="field-grid endpoint-fields"><label class="field">${caption('endpoint')}<input name="baseUrl" type="url" spellcheck="false" value="${e(settings.baseUrl)}" placeholder="https://api.openai.com/v1"></label>
+      <label class="field">${caption('protocol')}<select name="protocol">${choices(Object.keys(PROTOCOLS),settings.protocol,id=>PROTOCOLS[id])}</select></label></div>
+    <div id="key-field"><div class="field-caption"><label for="api-key">API Key</label><a id="key-link" target="_blank" rel="noopener noreferrer">${caption('getKey')} ${icon('external')}</a></div>
+      <div class="field secret-field"><input id="api-key" name="apiKey" type="password" autocomplete="off" spellcheck="false"><button type="button" class="icon-button" id="show-key">${icon('eye')}</button></div></div>
+    <div class="inline-meta key-options"><label class="check-field"><input type="checkbox" name="rememberKey" ${settings.rememberKey?'checked':''}>${caption('rememberKey')}</label><button type="button" class="text-button" id="forget" hidden data-opt="forgetKey"></button></div>
     <p class="section-note" id="key-note"></p>
-    <div class="command-bar" id="cors" hidden><code></code><button type="button" class="small-button">${icon('copy')}复制</button></div>
-    <div class="field-grid" id="api-models"><label class="field">划词与句段解释<input name="model" list="models" spellcheck="false" value="${e(settings.model)}"></label>
-      <label class="field">学习资料<input name="learnModel" list="models" spellcheck="false" value="${e(settings.learnModel)}" placeholder="跟随主模型"></label></div><datalist id="models"></datalist>
+    <div class="command-bar" id="cors" hidden><code></code><button type="button" class="small-button">${icon('copy')}${caption('copy')}</button></div>
+    <div class="field-grid" id="api-models"><label class="field">${caption('explanations')}<input name="model" list="models" spellcheck="false" value="${e(settings.model)}"></label>
+      <label class="field">${caption('notes')}<input name="learnModel" list="models" spellcheck="false" value="${e(settings.learnModel)}" data-opt-placeholder="sameModel"></label></div><datalist id="models"></datalist>
   </section>
-  <p class="section-note" id="model-note">划词解释优先速度。后台补充用法与例句时，可另选更经济的模型。</p>
-  <div class="settings-actions"><span id="health" role="status"></span><button type="button" class="button secondary" id="check">检查连接</button><button type="submit" class="button primary" id="save">保存连接</button></div>
+  <p class="section-note" id="model-note" data-opt="modelHint"></p>
+  <div class="settings-actions"><span id="health" role="status"><span class="status-dot"></span><span></span></span><button type="button" class="button secondary" id="check"></button><button type="submit" class="button primary" id="save" data-opt="saveConnection"></button></div>
   <p id="status" class="status" aria-live="polite"></p><p class="section-note" id="direct"></p>
 </form>
-<section id="shortcuts"><h2>快捷键</h2><dl class="shortcut-list">${shortcuts.map(([text,...keys])=>`<div><dt>${text}</dt><dd>${keys.map(k=>`<kbd>${k}</kbd>`).join('')}</dd></div>`).join('')}</dl>
-${zotero?'':'<button type="button" class="text-button" id="edit-shortcuts">前往浏览器快捷键设置 '+icon('external')+'</button>'}</section>
-<section id="reading"><h2>阅读与标记</h2>
-  <div class="field-grid languages">${[['nativeLanguage','解释语言',NATIVE_LANGUAGES],['targetLanguage','阅读语言',TARGET_LANGUAGES],['uiLocale','界面语言',UI_LOCALES]].map(([name,label,items])=>`<label class="field">${label}<select name="${name}">${choices(items,settings[name],id=>languageLabel(id,name))}</select></label>`).join('')}</div>
+<section id="shortcuts"><h2 data-opt="shortcuts"></h2><dl class="shortcut-list">${shortcuts.map(([key,...keys])=>`<div><dt data-opt="${key}"></dt><dd>${keys.map(k=>k==='space'?'<kbd data-opt="space"></kbd>':`<kbd>${k}</kbd>`).join('')}</dd></div>`).join('')}</dl>
+${zotero?'':`<button type="button" class="text-button" id="edit-shortcuts">${caption('editShortcuts')} ${icon('external')}</button>`}</section>
+<section id="reading"><h2 data-opt="highlights"></h2>
+  <div class="field-grid languages">${Object.entries(languages).map(([name,items])=>`<label class="field">${caption(name)}<select name="${name}">${choices(items,settings[name],id=>languageLabel(name,id))}</select></label>`).join('')}</div>
   <form id="reading-preferences">
-    <label class="setting-row">阅读方式<select name="readingScaffold">${choices(['l1-first','l2-first'],reading.readingScaffold,id=>id==='l2-first'?'直读进阶':'理解优先')}</select></label>
-    <label class="setting-row">标记强度<select name="readingIntensity">${choices(['minimal','standard','distinct'],reading.readingIntensity,id=>({minimal:'克制',standard:'纸面',distinct:'醒目'})[id])}</select></label>
-    <label class="setting-row">淡化同页重复表达<input name="dimRepeats" role="switch" type="checkbox" ${reading.dimRepeats?'checked':''}></label>
+    <label class="setting-row">${caption('readingMode')}<select name="readingScaffold">${choices(['l1-first','l2-first'],reading.readingScaffold,t)}</select></label>
+    <label class="setting-row">${caption('intensity')}<select name="readingIntensity">${choices(['minimal','standard','distinct'],reading.readingIntensity,t)}</select></label>
+    <label class="setting-row">${caption('dimRepeats')}<input name="dimRepeats" role="switch" type="checkbox" ${reading.dimRepeats?'checked':''}></label>
   </form>
-  <div class="field-caption"><h3>纸面预览</h3><div class="paper-choices" role="group" aria-label="预览底色"><button type="button" data-paper="light">浅纸</button><button type="button" data-paper="dark">深纸</button></div></div>
-  <div id="paper"></div><div id="legend"></div><p id="language-status" role="status" class="status"></p>
+  <div class="field-caption"><h3 data-opt="preview"></h3><div class="paper-choices" role="group" data-opt-label="background"><button type="button" data-paper="light" data-opt="lightPaper"></button><button type="button" data-paper="dark" data-opt="darkPaper"></button></div></div>
+  <div id="paper" lang="en"></div><div id="legend"></div><p id="language-status" role="status" class="status"></p>
 </section>
-${zotero?`<section id="zotero-reading"><h2>论文阅读</h2>
-  <label class="setting-row">自动高亮已收录表达<input type="checkbox" id="zotero-marks-enabled" role="switch"></label>
-  <label class="setting-row">忽略论文参考文献区<input type="checkbox" id="zotero-skip-refs" role="switch"></label>
-  <div class="setting-row"><span id="reader-count"></span><button type="button" class="small-button" id="rescan">刷新高亮索引</button></div></section>`:
-  `<section id="sites"><h2>站点管理</h2><p class="section-note">普通网页默认启用，仅以下地址已停用。代码区、输入框与编辑区自动跳过。</p><div id="disabled-list"></div>
-   <form id="site-form"><label class="field">添加停用网站<input name="site" required placeholder="example.com 或完整网址" spellcheck="false"></label><button class="button secondary">停用网站</button></form><p class="status" role="status" id="site-status"></p></section>`}
-<section id="appearance"><h2>外观</h2>${appearanceChoices()}</section>
-<section id="cloud" class="cloud-settings" aria-label="Google 云端同步"></section>
-<section id="data"><h2>数据与隐私</h2><div class="action-row"><a class="text-button" href="library.html">${icon('download')}前往知识库导出备份</a><button type="button" class="text-button" id="remove-key" hidden>移除已保存的 API Key</button></div>
+${zotero?`<section id="zotero-reading"><h2 data-opt="papers"></h2>
+  <label class="setting-row">${caption('autoHighlight')}<input type="checkbox" id="zotero-marks-enabled" role="switch"></label>
+  <label class="setting-row">${caption('skipReferences')}<input type="checkbox" id="zotero-skip-refs" role="switch"></label>
+  <div class="setting-row"><span id="reader-count"></span><button type="button" class="small-button" id="rescan" data-opt="rescan"></button></div></section>`:
+  `<section id="sites"><h2 data-opt="sites"></h2><p class="section-note" data-opt="sitesHint"></p><div id="disabled-list"></div>
+   <form id="site-form"><label class="field">${caption('addSite')}<input name="site" required data-opt-placeholder="siteExample" spellcheck="false"></label><button class="button secondary" data-opt="disable"></button></form><p class="status" role="status" id="site-status"></p></section>`}
+<section id="appearance"><h2 data-opt="appearance"></h2>${appearanceChoices()}</section>
+<section id="cloud" class="cloud-settings" data-opt-label="cloudSync"></section>
+<section id="data"><h2 data-opt="privacy"></h2><div class="action-row"><a class="text-button" href="library.html">${icon('download')}${caption('export')}</a><button type="button" class="text-button" id="remove-key" hidden data-opt="forgetKey"></button></div>
   <p class="status" role="status" id="data-status"></p>
-${guide('原文与凭据','<p>解释时仅发送选区和有限的附近原文。同步和备份不包含密钥、登录凭据、站点偏好与生成队列。卸载前请先导出本机知识库。</p>')}</section>
+${guide('source','sourceDetails')}</section>
 </div></div>`;
 
 const form=$('#settings-form'),f=form.elements,route=()=>f.mode.value;
 let preset=settings.preset,checkId='',authVersion=0,attemptId='',pollTimer,routerBusy=false;
 const drafts=new Map();
+const notices=new Map();
+let displayedLocale=ui.locale;
+function languageLabel(name,id){
+  if(name!=='uiLocale')return ui.languageName(id);
+  return id==='auto'?t('autoUi'):id==='zh-CN'?'简体中文':'English';
+}
+function translateText(root){
+  for(const node of root.querySelectorAll('[data-opt]'))node.textContent=t(node.dataset.opt);
+  for(const node of root.querySelectorAll('[data-login-name]'))node.textContent=t('needsLogin',{name:node.dataset.loginName});
+}
+function translatePage(){
+  translateText(document);
+  for(const node of document.querySelectorAll('[data-opt-label]'))node.setAttribute('aria-label',t(node.dataset.optLabel));
+  for(const node of document.querySelectorAll('[data-opt-placeholder]'))node.placeholder=t(node.dataset.optPlaceholder);
+  for(const {id,name} of PRESETS){
+    $(`[data-preset="${id}"]`).textContent=id==='custom'?t('custom'):(ui.locale==='en'&&englishProviders[id])||name;
+  }
+}
+// Translate in place: no mode changes, credential resets, login restarts or lost drafts.
+function changeLocale(){
+  if(displayedLocale===ui.locale)return;
+  displayedLocale=ui.locale;
+  translatePage();
+  for(const option of document.querySelectorAll('.languages option'))option.textContent=languageLabel(option.parentElement.name,option.value);
+  for(const option of document.querySelectorAll('#reading-preferences option'))option.textContent=t(option.value);
+  keyLabel();
+  keyCopy();
+  modelHint();
+  checkLabel();
+  for(const render of notices.values())render();
+}
+function status(node,key,vars,error=key==='error'){
+  if(!key){
+    notices.delete(node);
+    if(node.id==='status')flash('');else node.textContent='';
+    return;
+  }
+  const render=()=>{
+    const text=key==='error'?localizeError(vars):t(key,vars);
+    if(node.id==='status')flash(text,error);else node.textContent=text;
+  };
+  notices.set(node,render);render();
+}
+const notify=(key,vars,error)=>status($('#status'),key,vars,error);
+translatePage();
 const origin=()=>{try{return new URL(modelEndpoint(f.baseUrl.value)).origin;}catch{return '';}};
 const optionsFor=models=>models.map(m=>`<option value="${e(m.slug)}">${e(m.displayName)}</option>`).join('');
-function health(state,label){
-  $('#health').dataset.state=state;
-  $('#health').innerHTML=`<span class="status-dot ${state==='connected'?'is-connected':state==='testing'?'is-pending':''}"></span>${e(label)}`;
+function health(state,key,vars){
+  const node=$('#health');
+  node.dataset.state=state;
+  node.firstElementChild.className=`status-dot ${state==='connected'?'is-connected':state==='testing'?'is-pending':''}`;
+  status(node.lastElementChild,key,vars);
 }
 function invalidate(){
   if(checkId)void rpc('CR_CANCEL_CHECK',{checkId}).catch(()=>{});
   checkId='';$('#check').disabled=false;$('#models').replaceChildren();
-  health('idle','未检查');flash('');
+  health('idle','unchecked');notify('');
 }
 function keyVisibility(show){
   f.apiKey.type=show?'text':'password';
   $('#show-key').innerHTML=icon(show?'eye-off':'eye');
-  $('#show-key').setAttribute('aria-label',show?'隐藏输入的密钥':'显示输入的密钥');
+  keyLabel();
+}
+function keyLabel(){
+  $('#show-key').setAttribute('aria-label',t(f.apiKey.type==='text'?'hideKey':'showKey'));
+}
+function keyCopy(current=origin(),local=current&&isLoopbackEndpoint(current)){
+  const bound=current&&settings.apiKeyOrigin===current&&settings.hasApiKey;
+  f.apiKey.placeholder=t(bound?'keepKey':'enterKey');
+  const note=f.baseUrl.value.includes('models.github.ai')?'githubRetired':
+    settings.hasApiKey&&!bound?settings.apiKeyOrigin?'boundKey':'unboundKey':
+    local?'localKey':route()==='router'?'routerKey':'temporaryKey';
+  $('#key-note').textContent=t(note,{origin:settings.apiKeyOrigin});
+  $('#router-start').textContent=t(bound?'routerReconnect':'routerLogin');
+  const host=route()==='oauth'?'api.openai.com':current&&new URL(current).host;
+  $('#direct').textContent=host?t('direct',{host}):t('noEndpoint');
 }
 function updateKey(){
-  const current=origin(),bound=current&&settings.apiKeyOrigin===current&&settings.hasApiKey;
-  const local=current&&isLoopbackEndpoint(current),router=route()==='router';
+  const current=origin();
   keyVisibility(false);
   f.apiKey.value=drafts.get(current)||'';
-  f.apiKey.placeholder=bound?'已保存，留空保持不变':'填写 API Key';
   $('#forget').hidden=$('#remove-key').hidden=!settings.hasApiKey;
-  $('#key-note').textContent=settings.hasApiKey&&!bound?`已保存的密钥${settings.apiKeyOrigin?'仅用于 '+settings.apiKeyOrigin:'尚未绑定服务地址，请重新填写'}。`:local?'本机服务可留空密钥。若连接被拒绝，请检查跨域设置。':router?'授权后获得此设备的 API Key，不使用 ChatGPT 订阅。':'未勾选时，密钥仅保留到退出应用。';
-  if(f.baseUrl.value.includes('models.github.ai'))$('#key-note').textContent='GitHub Models 已于 2026-07-30 下线，请迁往 OpenRouter 或其他服务。';
   const command=preset==='ollama'?zotero?'ollama serve':`OLLAMA_ORIGINS="chrome-extension://${runtime.id}" ollama serve`:preset==='lm-studio'?'lms server start --cors=true':'';
-  $('#cors').hidden=!local||!command;$('#cors code').textContent=command;
-  $('#router-start').textContent=bound?'重新登录 OpenRouter':'Sign in with OpenRouter';
-  $('#direct').textContent=(route()==='oauth'?'直连 api.openai.com':current?'直连 '+new URL(current).host:'请填写服务地址')+'。检查只读模型列表，不消耗额度。';
+  const local=current&&isLoopbackEndpoint(current);
+  $('#cors').hidden=!command||!local;$('#cors code').textContent=command;
+  keyCopy(current,local);
+}
+function modelHint(selected=PRESETS.find(p=>p.id===preset)){
+  f.model.placeholder=preset==='custom'?t('customHint'):preset==='lm-studio'?t('studioHint'):selected.hint;
 }
 function updatePreset(){
   const selected=PRESETS.find(p=>p.id===preset);
@@ -124,7 +183,7 @@ function updatePreset(){
     button.hidden=route()==='local'&&!localIds.includes(button.dataset.preset);
     button.setAttribute('aria-pressed',String(button.dataset.preset===preset));
   }
-  f.model.placeholder=selected.hint;
+  modelHint(selected);
   $('#key-link').hidden=!selected.keyUrl;
   if(selected.keyUrl)$('#key-link').href=selected.keyUrl;
   updateKey();
@@ -146,9 +205,12 @@ function syncMode(){
   if(oauth)void refreshAuth();
   adjustActions();
 }
+function checkLabel(){
+  $('#check').textContent=t(route()!=='oauth'&&!f.model.value.trim()?'check':'saveCheck');
+}
 function adjustActions(){
   const oauth=route()==='oauth';
-  $('#check').textContent=!oauth&&!f.model.value.trim()?'检查连接':'保存并检查连接';
+  checkLabel();
   const needsRouterKey=route()==='router'&&(!settings.hasApiKey||origin()!==settings.apiKeyOrigin);
   $('#api-models').hidden=needsRouterKey;
   $('.settings-actions').hidden=$('#model-note').hidden=needsRouterKey||(oauth&&f.oauthModel.disabled);
@@ -158,22 +220,23 @@ function showModels(result){
     const options=optionsFor(result.models);
     for(const name of ['oauthModel','oauthLearnModel']){
       const input=f[name],has=result.models.some(m=>m.slug===settings[name]);
-      input.innerHTML=(name==='oauthLearnModel'?'<option value="">跟随主模型</option>':has?'':'<option value="">请选择可用模型</option>')+options;
+      const prompt=name==='oauthLearnModel'?'sameModel':has?'':'chooseModel';
+      input.innerHTML=(prompt?`<option value="" data-opt="${prompt}">${e(t(prompt))}</option>`:'')+options;
       input.value=has?settings[name]:'';input.disabled=!result.models.length;
     }
     adjustActions();
   }else $('#models').innerHTML=optionsFor(result.models);
-  if(result.latencyMs!=null)health('connected',`已连接 ${result.latencyMs} ms  /  ${result.models.length} 个模型`);
+  if(result.latencyMs!=null)health('connected','connected',{latency:result.latencyMs,count:result.models.length});
 }
 async function check(payload,quiet=false){
   const id=checkId=crypto.randomUUID();
-  $('#check').disabled=true;health('testing','正在检查…');
+  $('#check').disabled=true;health('testing','checking');
   try{
     const result=await rpc('CR_CHECK_CONNECTION',{...payload,checkId:id});
     if(checkId!==id)return;
     showModels(result);
-    if(!quiet)flash(result.provider==='openai-sdk-oauth'?'已读取账号可用模型。':'API 服务可连接，请选择或填写模型名称。');
-  }catch(error){if(checkId===id){health('error','连接未完成');flash(error.message,true);}}
+    if(!quiet)notify(result.provider==='openai-sdk-oauth'?'modelsLoaded':'apiConnected');
+  }catch(error){if(checkId===id){health('error','checkFailed');notify('error',error.message);}}
   finally{if(checkId===id){checkId='';$('#check').disabled=false;}}
 }
 async function save(probe=false){
@@ -183,8 +246,9 @@ async function save(probe=false){
   try{
     if(!oauth){
       payload.baseUrl=modelEndpoint(payload.baseUrl);
-      if(!await requestOriginPermission(new URL(payload.baseUrl).origin+'/*'))throw new Error('未授予服务访问权限。请在扩展管理页允许访问此网站后重试。');
+      const granted=await requestOriginPermission(new URL(payload.baseUrl).origin+'/*');
       if(version!==authVersion)return;
+      if(!granted)return notify('allowAccess',null,true);
       if(probe&&!payload.model)return check(payload);
     }
     $('#save').disabled=$('#check').disabled=true;
@@ -192,25 +256,30 @@ async function save(probe=false){
     settings=await rpc('CR_GET_SETTINGS');
     if(version!==authVersion)return;
     if(!oauth){drafts.clear();updateKey();}
-    flash('连接已保存。');
+    notify('saved');
     if(probe)await check({mode:payload.mode});
-  }catch(error){if(version===authVersion)flash(error.message,true);}
+  }catch(error){if(version===authVersion)notify('error',error.message);}
   finally{$('#save').disabled=false;if(!checkId)$('#check').disabled=false;}
 }
 
 // The account card owns login state; connection health belongs only to the probe.
 function renderAuth({session:s,profiles}){
   const connected=s.status==='connected';
-  const button=(id,label)=>`<button type="button" class="text-button" id="${id}">${label}</button>`;
+  const button=(id,key)=>`<button type="button" class="text-button" id="${id}" data-opt="${key}"></button>`;
   const account=profiles.find(p=>p.id===s.profileId);
-  $('#auth-card').innerHTML=attemptId?`<h3><span class="status-dot is-pending"></span>正在等待 OpenAI 授权</h3>${button('cancel-auth','取消本次登录')}`:
-    `<div class="account-row">${connected?`<div class="account-heading"><img src="icons/chatgpt.svg" alt="" width="21" height="21"><h2>ChatGPT 已登录</h2>${profiles.length===1?`<span class="account-identity">${e(s.identity?.email||s.identity?.name||account?.label)}</span>`:''}</div>${s.sharing?'<a id="plan-state" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理订阅用量</a>':'<button class="button primary" type="button" id="enable-plan">授权订阅调用</button>'}`:
+  const profileOption=p=>{
+    const name=e(p.identity?.email||p.label),login=p.status!=='connected';
+    return `<option value="${e(p.id)}" ${p.id===s.profileId?'selected':''} ${login?`data-login-name="${name}"`:''}>${login?'':name}</option>`;
+  };
+  $('#auth-card').innerHTML=attemptId?`<h3><span class="status-dot is-pending"></span>${caption('waiting')}</h3>${button('cancel-auth','cancelLogin')}`:
+    `<div class="account-row">${connected?`<div class="account-heading"><img src="icons/chatgpt.svg" alt="" width="21" height="21"><h2 data-opt="signedIn"></h2>${profiles.length===1?`<span class="account-identity">${e(s.identity?.email||s.identity?.name||account?.label)}</span>`:''}</div>${s.sharing?'<a id="plan-state" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" data-opt="usagePlan"></a>':'<button class="button primary" type="button" id="enable-plan" data-opt="enablePlan"></button>'}`:
     '<button type="button" class="button primary chatgpt-signin" id="sign-in"><img src="icons/chatgpt.svg" alt="" width="21" height="21">Continue with ChatGPT</button>'}</div>
-    ${profiles.length>1||(!connected&&profiles.length)?`<label class="field">已保存账号<select id="profile-picker">${profiles.map(p=>`<option value="${e(p.id)}" ${p.id===s.profileId?'selected':''}>${e(p.identity?.email||p.label)}${p.status==='connected'?'':'（需登录）'}</option>`).join('')}</select></label>`:''}
-    <div class="oauth-tools">${connected?button('reconnect','重新登录')+button('logout','退出此账号'):''}${profiles.length?button('add-account','添加账号'):''}${s.sharing?button('models-refresh','刷新模型'):''}</div>`;
+    ${profiles.length>1||(!connected&&profiles.length)?`<label class="field">${caption('accounts')}<select id="profile-picker">${profiles.map(profileOption).join('')}</select></label>`:''}
+    <div class="oauth-tools">${connected?button('reconnect','reconnect')+button('logout','signOut'):''}${profiles.length?button('add-account','addAccount'):''}${s.sharing?button('models-refresh','refreshModels'):''}</div>`;
+  translateText($('#auth-card'));
   $('#oauth-fields .field-grid').hidden=!s.sharing||!!attemptId;
   if(!s.sharing||attemptId){f.oauthModel.disabled=f.oauthLearnModel.disabled=true;adjustActions();}
-  else health('connected','已授权订阅调用');
+  else health('connected','authorized');
   $('#auth-card').onclick=async event=>{
     const id=event.target.closest('button')?.id;
     if(['sign-in','enable-plan','add-account','reconnect'].includes(id)){
@@ -219,11 +288,11 @@ function renderAuth({session:s,profiles}){
         event.target.closest('button').disabled=true;invalidate();
         const result=await rpc('CR_OAUTH_START',{profileId,reconsent:id==='enable-plan'});
         attemptId=result.attemptId;renderAuth({session:s,profiles});void poll(attemptId);
-      }catch(error){renderAuth({session:s,profiles});flash(error.message,true);}
+      }catch(error){renderAuth({session:s,profiles});notify('error',error.message);}
     }else if(id==='cancel-auth'||id==='logout'){
       clearTimeout(pollTimer);invalidate();authVersion++;
-      try{await rpc(id==='logout'?'CR_OAUTH_LOGOUT':'CR_OAUTH_CANCEL',{attemptId});flash(id==='logout'?'已退出此账号。':'本次登录已取消。');}
-      catch(error){flash(error.message,true);}
+      try{await rpc(id==='logout'?'CR_OAUTH_LOGOUT':'CR_OAUTH_CANCEL',{attemptId});notify(id==='logout'?'signedOut':'cancelled');}
+      catch(error){notify('error',error.message);}
       attemptId='';await refreshAuth();
     }else if(id==='models-refresh')await check({mode:'oauth'});
   };
@@ -241,12 +310,12 @@ async function refreshAuth(profileId){
       if(version!==authVersion)return;
       settings={...settings,...state.settings};
       renderAuth(state);showModels(state);
-      if(state.catalogError)flash(state.catalogError,true);
+      if(state.catalogError)notify('error',state.catalogError);
     }else{
       renderAuth(state);
       if(state.session.sharing)await check({mode:'oauth'},true);
     }
-  }catch(error){if(version===authVersion)flash(error.message,true);}
+  }catch(error){if(version===authVersion)notify('error',error.message);}
 }
 async function poll(id){
   clearTimeout(pollTimer);
@@ -260,34 +329,38 @@ async function poll(id){
       const state=await rpc('CR_OAUTH_STATE');
       if(route()!=='oauth')return;
       renderAuth(state);showModels(result);
-      if(result.catalogError)flash(result.catalogError,true);
-    }else{await refreshAuth();flash(result.error?.message||'本次登录已取消。',result.status!=='cancelled');}
-  }catch(error){if(id===attemptId)flash(error.message,true);}
+      if(result.catalogError)notify('error',result.catalogError);
+    }else{
+      await refreshAuth();
+      if(result.error?.message)notify('error',result.error.message,result.status!=='cancelled');
+      else notify('cancelled',null,result.status!=='cancelled');
+    }
+  }catch(error){if(id===attemptId)notify('error',error.message);}
 }
 $('#router-start').onclick=async()=>{
   if(routerBusy)return;
   try{
-    if(!await requestOriginPermission(new URL(OPENROUTER.baseUrl).origin+'/*'))throw new Error('请允许访问 OpenRouter 后重试。');
+    if(!await requestOriginPermission(new URL(OPENROUTER.baseUrl).origin+'/*'))return notify('routerPermission',null,true);
     invalidate();routerBusy=true;$('#router-start').disabled=true;$('#router-cancel').hidden=false;
-    flash('正在等待 OpenRouter 授权…');
+    notify('routerWaiting');
     const result=await rpc('CR_OPENROUTER_START',{rememberKey:f.rememberKey.checked});
     if(route()!=='router')return;
-    if(result.status!=='complete'){flash(result.errorMessage,result.status!=='cancelled');return;}
+    if(result.status!=='complete'){notify('error',result.errorMessage,result.status!=='cancelled');return;}
     settings=await rpc('CR_GET_SETTINGS');drafts.clear();
     f.model.value=settings.model;f.learnModel.value=settings.learnModel;updateKey();adjustActions();
     await check({mode:'api'});
-  }catch(error){flash(error.message,true);}
+  }catch(error){notify('error',error.message);}
   finally{routerBusy=false;$('#router-start').disabled=false;$('#router-cancel').hidden=true;}
 };
 $('#router-cancel').onclick=()=>rpc('CR_OPENROUTER_CANCEL');
 $('#remove-key').onclick=$('#forget').onclick=async event=>{
-  const status=event.currentTarget.id==='remove-key'?$('#data-status'):$('#status');
+  const node=event.currentTarget.id==='remove-key'?$('#data-status'):$('#status');
   try{
     await rpc('CR_FORGET_KEY');settings=await rpc('CR_GET_SETTINGS');drafts.clear();
     if(route()!=='oauth')invalidate();
     f.rememberKey.checked=false;updateKey();adjustActions();
-    status.classList.remove('error');status.textContent='已移除 API Key。';
-  }catch(error){status.classList.add('error');status.textContent=error.message;}
+    node.classList.remove('error');status(node,'keyRemoved');
+  }catch(error){node.classList.add('error');status(node,'error',error.message);}
 };
 $('#show-key').onclick=()=>keyVisibility(f.apiKey.type==='password');
 $('#cors button').onclick=event=>copyText($('#cors code').textContent,event.currentTarget);
@@ -300,7 +373,7 @@ for(const input of f.mode)input.onchange=()=>{
 form.oninput=event=>{
   const name=event.target.name;
   if(name==='mode')return;
-  authVersion++;flash('');
+  authVersion++;notify('');
   if(['baseUrl','protocol','apiKey'].includes(name))invalidate();
   if(name==='baseUrl'){
     const current=origin();
@@ -308,7 +381,7 @@ form.oninput=event=>{
     updatePreset();
   }
   if(name==='apiKey')drafts.set(origin(),f.apiKey.value);
-  if(name==='apiKey'||name==='rememberKey')$('#data-status').textContent='';
+  if(name==='apiKey'||name==='rememberKey')status($('#data-status'),'');
   adjustActions();
 };
 form.onsubmit=event=>{event.preventDefault();void save();};
@@ -320,7 +393,8 @@ function paper(dark){
   const mark=(kind,text)=>`<span data-mark-kind="${kind}" style="${markStyle(kind,dark,reading.readingIntensity)}">${text}</span>`;
   $('#paper').className=dark?'dark':'light';
   $('#paper').innerHTML=`<p>As teams ${mark('phrase','roll out')} updates, engineers learn ${mark('known','tacitly')} from one another. ${mark('passage','A saved sentence remains legible')} even where ${mark('overlap','two expressions')} overlap.</p><p>The editor is ${mark('pending','generating')} a note. Compare the ${mark('suggestion','full expression')} with the ${mark('confirm','selected words')} to see what ${mark('attention','needs attention')}.</p>`;
-  $('#legend').innerHTML=Object.entries(markTypes).map(([kind,m])=>`<span>${mark(kind,'Aa')} ${m.label}</span>`).join('');
+  $('#legend').innerHTML=Object.keys(markTypes).map(kind=>`<span>${mark(kind,'Aa')} ${caption('mark.'+kind)}</span>`).join('');
+  translateText($('#legend'));
 }
 for(const button of document.querySelectorAll('[data-paper]'))button.onclick=()=>paper(button.dataset.paper==='dark');
 document.addEventListener('cr-appearance',event=>paper(event.detail==='dark'));
@@ -332,16 +406,16 @@ $('#reading-preferences').onchange=async event=>{
   try{
     reading=await rpc('CR_SET_READING_PREFERENCES',next);
     paper($('#paper').classList.contains('dark'));
-    $('#language-status').textContent='阅读偏好已保存。';
+    status($('#language-status'),'readingSaved');
   }catch(error){
     if(input.type==='checkbox')input.checked=reading.dimRepeats;else input.value=reading[input.name];
-    $('#language-status').textContent=error.message;
+    status($('#language-status'),'error',error.message);
   }finally{input.disabled=false;}
 };
 $('.languages').onchange=async()=>{
   const fields=Object.fromEntries([...document.querySelectorAll('.languages select')].map(input=>[input.name,input.value]));
-  try{await rpc('CR_SAVE_LANGUAGES',fields);$('#language-status').textContent='语言偏好已保存。';}
-  catch(error){$('#language-status').textContent=error.message;}
+  try{await rpc('CR_SAVE_LANGUAGES',fields);status($('#language-status'),'languageSaved');}
+  catch(error){status($('#language-status'),'error',error.message);}
 };
 if(zotero){
   const info=$('#reader-count');
@@ -349,12 +423,12 @@ if(zotero){
     try{
       if(scan)await rpc('CR_ZOTERO_RESCAN');
       const state=await rpc('CR_ZOTERO_STATE');
-      info.textContent=`已挂载 ${state.readerStats.attachedViews} 个阅读视图`;
+      status(info,'views',{count:state.readerStats.attachedViews});
       for(const [id,key] of [['#zotero-marks-enabled','marksEnabled'],['#zotero-skip-refs','skipReferences']]){
         const input=$(id);input.checked=state[key];
-        input.onchange=async()=>{try{await rpc('CR_ZOTERO_CONFIG',{[key]:input.checked});}catch(error){input.checked=!input.checked;info.textContent=error.message;}};
+        input.onchange=async()=>{try{await rpc('CR_ZOTERO_CONFIG',{[key]:input.checked});}catch(error){input.checked=!input.checked;status(info,'error',error.message);}};
       }
-    }catch(error){info.textContent=error.message;}
+    }catch(error){status(info,'error',error.message);}
   }
   $('#rescan').onclick=()=>refreshReaders(true);void refreshReaders();
 }else{
@@ -362,7 +436,8 @@ if(zotero){
   const list=$('#disabled-list'),site=$('[name=site]');
   async function refreshSites(){
     const sites=await rpc('CR_DISABLED_ORIGINS');
-    list.innerHTML=sites.length?sites.map(value=>`<div class="setting-row"><span>${e(value)}</span><button type="button" class="text-button" data-origin="${e(value)}">恢复启用</button></div>`).join(''):'<p class="micro-copy">目前没有停用任何网站。</p>';
+    list.innerHTML=sites.length?sites.map(value=>`<div class="setting-row"><span>${e(value)}</span><button type="button" class="text-button" data-origin="${e(value)}" data-opt="enable"></button></div>`).join(''):'<p class="micro-copy" data-opt="emptySites"></p>';
+    translateText(list);
   }
   async function setSite(value,enabled){
     try{
@@ -370,8 +445,8 @@ if(zotero){
       if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error();
       await rpc('CR_SET_SITE_ENABLED_BY_ORIGIN',{origin:url.origin,enabled});
       if(!enabled)site.value='';
-      $('#site-status').textContent='';await refreshSites();
-    }catch{$('#site-status').textContent='无法更新站点，请检查域名或 HTTP / HTTPS 地址。';}
+      status($('#site-status'),'');await refreshSites();
+    }catch{status($('#site-status'),'invalidSite');}
   }
   $('#site-form').onsubmit=event=>{event.preventDefault();void setSite(site.value.trim(),false);};
   list.onclick=event=>{if(event.target.dataset.origin)void setSite(event.target.dataset.origin,true);};

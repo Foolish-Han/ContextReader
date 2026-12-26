@@ -2,7 +2,12 @@ import {icon} from './icons.mjs';
 import {announce} from './client.mjs';
 import {getStoredAppearance,setStoredAppearance,onAppearanceStorageChange} from './platform.mjs';
 
-const modes=['system','light','dark'],names={system:'跟随系统',light:'浅色',dark:'深色'};
+import {translator} from './locale.mjs';
+const modes=['system','light','dark'];
+const t=translator({
+ system:['跟随系统','System'],light:['浅色','Light'],dark:['深色','Dark'],appearance:['界面外观','Appearance'],
+ toLight:['切换浅色','Switch to light mode'],toDark:['切换深色','Switch to dark mode'],failed:['外观未保存，请重试。','Couldn’t save appearance. Try again.'],
+});
 const media=matchMedia('(prefers-color-scheme: dark)'),root=document.documentElement;
 const embeddedTheme=new URLSearchParams(location.search).get('theme');
 const valid=value=>modes.includes(value)?value:'system';
@@ -21,7 +26,7 @@ function apply(){
  }
  refreshControls();
 }
-const toggleLabel=()=>root.dataset.theme==='dark'?'切换浅色':'切换深色';
+const toggleLabel=()=>t(root.dataset.theme==='dark'?'toLight':'toDark');
 const toggleIcon=()=>icon(root.dataset.theme==='dark'?'sun':'moon');
 function refreshControls(){
  document.querySelectorAll('[data-theme-choice]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.themeChoice===preference)));
@@ -38,10 +43,15 @@ export function themeButton(){
  return `<button type="button" class="icon-button theme-toggle" data-theme-toggle aria-label="${toggleLabel()}" title="${toggleLabel()}">${toggleIcon()}</button>`;
 }
 export function appearanceChoices(){
- return `<div class="appearance-choices" role="group" aria-label="界面外观">${modes.map(mode=>`<button type="button" data-theme-choice="${mode}" aria-pressed="${preference===mode}">${icon(mode==='light'?'sun':mode==='dark'?'moon':'system')}<span>${names[mode]}</span></button>`).join('')}</div>`;
+ return `<div class="appearance-choices" role="group" aria-label="${t('appearance')}">${modes.map(mode=>`<button type="button" data-theme-choice="${mode}" aria-pressed="${preference===mode}">${icon(mode==='light'?'sun':mode==='dark'?'moon':'system')}<span>${t(mode)}</span></button>`).join('')}</div>`;
 }
 
 apply();
+document.addEventListener('cr-locale',()=>{
+ document.querySelector('.appearance-choices')?.setAttribute('aria-label',t('appearance'));
+ for(const button of document.querySelectorAll('[data-theme-choice]'))button.lastElementChild.textContent=t(button.dataset.themeChoice);
+ refreshControls();
+});
 onAppearanceStorageChange(next=>{
  revision++;preference=valid(next);apply();
 });
@@ -56,5 +66,5 @@ media.addEventListener('change',()=>{if(preference==='system')apply();});
 document.addEventListener('click',async event=>{
  const button=event.target.closest('[data-theme-choice],[data-theme-toggle]');if(!button)return;
  try{await setAppearance(button.dataset.themeChoice||(root.dataset.theme==='dark'?'light':'dark'));}
- catch{announce('外观未保存，请重试。');}
+ catch{announce(t('failed'));}
 });

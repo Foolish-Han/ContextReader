@@ -5,12 +5,39 @@ import {onPlatformMessage,postToCardHost,onCardHostMessage} from './platform.mjs
 import {escapeHtml as e,norm,expandSelection,passageCandidateRequest,entryStage,entryTargetLang,entryNativeLang} from '../shared/core.mjs';
 import {formKey} from '../shared/text.mjs';
 import {
-  closeIcon,bookIcon,quote,historyHtml,learningHtml,termHeading,baseMeaning,
+  closeIcon,bookIcon,quote,historyHtml,learningHtml,termHeading,baseMeaning,langAttrs,
   componentsHtml,backfillStrip,contextUncertainty,copyButton,candidatesHtml,contextCues,sourceLink,stageControl,
 } from './components.mjs';
 import {taskLabel,taskActions,liveStates} from './tasks.mjs';
 import {icon} from './icons.mjs';
 import './appearance.mjs';
+import {initLocale,translator,localizeError} from './locale.mjs';
+
+const t=translator({
+  layers:['同处命中表达','Overlapping highlights'],generating:['生成中','In progress'],attention:['需处理','Needs attention'],confirm:['待确认','To confirm'],
+  annotation:['阅读注释','Reading note'],passageSelection:['句段选区','Selected passage'],termSelection:['词条选区','Selected expression'],
+  completed:['已补全选区里截断的词。','Selection expanded to whole words.'],known:['已收录，可补充此处的语境含义。','Already saved. Add this use to your history.'],
+  explainPassage:['解析所选句段','Explain passage'],explainHere:['解释此处','Explain here'],collect:['查词并收录','Look up & save'],
+  extend:['扩至所在整句','Use full sentence'],sentence:['解析所在整句','Explain sentence'],
+  reread:['重新读取','Reload'],across:['跨 {count} 处来源','Seen in {count} sources'],again:['又见面了','Seen before'],lastSeen:['上次在','Last seen in'],previous:['上次用法','Previous use'],
+  meaning:['此处含义','In this context'],newSense:['新义项','New sense'],checking:['正在查找本处的已存语境…','Checking saved contexts…'],
+  unexplained:['这处用法尚未解释。','No explanation for this use yet.'],
+  historical:['这处用法尚未解释，已积累 {count} 条历史语境。',{one:'Not explained here yet. {count} other context saved.',other:'Not explained here yet. {count} other contexts saved.'}],
+  details:['表达详情','Expression details'],collapse:['收起','Collapse'],original:['本处原句','Original sentence'],regenerate:['重新生成','Regenerate'],
+  resume:['恢复标记','Resume highlights'],pause:['暂停标记','Pause highlights'],edit:['在知识库修订','Edit in library'],expand:['用法与历史','Usage & history'],
+  reveal:['查看母语释义','Show translation'],space:['空格','Space'],form:['原文词形：','In the text: '],
+  retired:['已内化，原文不再标记。可切回关注中。','Marked as learned. Choose Learning to see highlights again.'],hidden:['已从原文隐去','Highlights removed'],
+  passageNote:['句段解析','Passage'],summary:['这段在说什么','What it means'],copyMeaning:['复制句段释义','Copy explanation'],compare:['对照原文','Original text'],
+  savedPassage:['句段已保存，只收录你选择的表达。','Passage saved. Choose which expressions to keep.'],
+  ahead:['前面还有 {count} 项，',{one:'{count} task ahead. ',other:'{count} tasks ahead. '}],task:['生成任务','Task'],
+  background:['关闭浮层仍会继续，完成后自动收录。','You can close this card. The result will be saved automatically.'],retained:['已有的解释会保留。','Your previous explanation is still saved.'],
+  viewTasks:['查看任务','View tasks'],confirmExpression:['确认表达','Confirm selection'],selected:['所选','Selected:'],
+  boundary:['橙色双线是原选区，虚线是建议补全的范围。请选择要收录的边界。','The double underline shows your selection. The dashed line suggests a longer expression. Which would you like to save?'],
+  full:['收录完整表达','Save full expression'],originalOnly:['保留原选区','Keep selection'],
+  submitting:['正在提交生成…','Submitting…'],looking:['正在查找已存解释…','Checking saved explanations…'],failed:['解释没有完成','Couldn’t explain this selection'],
+  connection:['连接设置','Connection settings'],missingPassage:['这条句段解释已不存在。','This passage is no longer saved.'],missingEntry:['这个表达已不在知识库。','This expression is no longer in your library.'],
+  local:['已读取本地解释。','Showing saved explanation.'],submitted:['任务已提交，可以继续读。','Submitted. You can keep reading.'],notSent:['未提交成功。','Couldn’t submit. '],
+});
 
 const root=document.querySelector('#card-root'),nonce=location.hash.slice(1);
 const narrowCard=matchMedia('(max-width: 335px)');
@@ -187,6 +214,10 @@ onCardHostMessage(nonce,message=>{
   }
   if(message.type!=='cr-init'||init)return;
   init=message.payload;viewport(init.maxHeight);
+  initLocale('card',init,locale=>{
+    Object.assign(init,locale);
+    render({preserveScroll:true});
+  });
   if(init.mode==='notice'){state.checking=false;render();return;}
   if(init.autoSubmit&&init.mode==='selection'&&init.request){
     state.checking=false;
@@ -196,15 +227,17 @@ onCardHostMessage(nonce,message=>{
   loadLayer(init.prefetched);
 });
 parentMessage('cr-ready');
+if(!nonce)void rpc('CR_READING_LOCALE').then(reading=>initLocale('card',reading));
+const targetAttrs=lang=>langAttrs(lang||init.targetLanguage||'auto');
 
 function layerSwitcher(){
   if(!(init?.layers?.length>1))return '';
-  return `<nav class="layer-switcher" aria-label="同处命中表达">${init.layers.map(({kind,badge,label},i)=>
-    `<button type="button" class="layer-pill" id="layer-pill-${i}" data-layer="${i}" aria-pressed="${i===init.activeLayer}"><span class="layer-kind is-${e(kind)}">${e(badge)}</span><span class="layer-label" lang="en">${e(label)}</span></button>`).join('')}</nav>`;
+  return `<nav class="layer-switcher" aria-label="${t('layers')}">${init.layers.map(({kind,badge,label,targetLanguage},i)=>
+    `<button type="button" class="layer-pill" id="layer-pill-${i}" data-layer="${i}" aria-pressed="${i===init.activeLayer}"><span class="layer-kind is-${e(kind)}">${e(t(badge))}</span><bdi class="layer-label" ${targetAttrs(targetLanguage)}>${e(label)}</bdi></button>`).join('')}</nav>`;
 }
-const header=(label='阅读注释')=>`<header class="card-header"><span class="card-brand"><span class="card-logo">${bookIcon}</span><span>语境</span><span class="card-label">${e(label)}</span></span><button type="button" class="icon-button" id="close" aria-label="关闭">${closeIcon}</button></header>`+layerSwitcher();
-const preview=text=>`<div class="selection-preview" lang="en">${e(text)}</div>`;
-const selectionLabel=r=>r.kind==='passage'?'句段选区':'词条选区';
+const header=(label=t('annotation'))=>`<header class="card-header"><span class="card-brand"><span class="card-logo">${bookIcon}</span><span>${t('brand')}</span><span class="card-label">${e(label)}</span></span><button type="button" class="icon-button" id="close" aria-label="${t('close')}">${closeIcon}</button></header>`+layerSwitcher();
+const preview=(text,lang)=>`<div class="selection-preview" ${targetAttrs(lang)}><bdi ${targetAttrs(lang)}>${e(text)}</bdi></div>`;
+const selectionLabel=r=>t(r.kind==='passage'?'passageSelection':'termSelection');
 function sentenceChoice(r){
   const sentence=norm(r.sentence||'');
   if(sentence.length<=r.selected.length||sentence.length>1600)return null;
@@ -213,11 +246,11 @@ function sentenceChoice(r){
 }
 function selectionCard(r,known=false){
   const passage=r.kind==='passage',canExpand=!!sentenceChoice(r);
-  const note=init.completedWord?'已补全选区里截断的词。':known?'已收录，可补充此处的语境含义。':'';
-  return `<div class="selection-bar-head"><span class="card-logo" aria-hidden="true">${bookIcon}</span><span class="card-label sr-only">${e(selectionLabel(r))}</span><div class="card-content selection-content">${preview(r.selected)}</div><button type="button" class="icon-button selection-close" id="close" aria-label="关闭">${closeIcon}</button></div>
+  const note=init.completedWord?t('completed'):known?t('known'):'';
+  return `<div class="selection-bar-head"><span class="card-logo" aria-hidden="true">${bookIcon}</span><span class="card-label sr-only">${e(selectionLabel(r))}</span><div class="card-content selection-content">${preview(r.selected,r.targetLanguage)}</div><button type="button" class="icon-button selection-close" id="close" aria-label="${t('close')}">${closeIcon}</button></div>
   <footer class="selection-footer">
-    <div class="action-row"><button type="button" class="button primary" id="run">${passage?'解析所选句段':known?'解释此处':'查词并收录'}</button>
-    ${canExpand?`<button type="button" class="button secondary" id="sentence">${icon('corner-down-right')}${passage?'扩至所在整句':'解析所在整句'}</button>`:''}</div>
+    <div class="action-row"><button type="button" class="button primary" id="run">${t(passage?'explainPassage':known?'explainHere':'collect')}</button>
+    ${canExpand?`<button type="button" class="button secondary" id="sentence">${icon('corner-down-right')}${t(passage?'extend':'sentence')}</button>`:''}</div>
     ${note?`<p class="selection-hint">${note}</p>`:''}
   </footer>`;
 }
@@ -260,8 +293,8 @@ function bind(){
     state.actionError='';void candidates.save(state.data.snippet,Number(b.dataset.candidate));
   }));
 }
-const readRetry=()=>`<p class="status error" role="alert">${e(state.readError)}</p><button type="button" class="small-button" id="retry-read">重新读取</button>`;
-const actionError=()=>state.actionError?`<p class="status error card-action-error" role="alert">${e(state.actionError)}</p>`:'';
+const readRetry=()=>`<p class="status error" role="alert">${e(localizeError(state.readError))}</p><button type="button" class="small-button" id="retry-read">${t('reread')}</button>`;
+const actionError=()=>state.actionError?`<p class="status error card-action-error" role="alert">${e(localizeError(state.actionError))}</p>`:'';
 function knownCard(entry,current,contexts){
   const uncertainty=contextUncertainty(current,entry),lang=entryTargetLang(entry);
   const echo=encounter?.echo;
@@ -269,56 +302,59 @@ function knownCard(entry,current,contexts){
   const clue=current||previous||contexts[0];
   const direct=init.mode==='known'&&init.readingScaffold==='l2-first';
   const concealed=direct&&!state.revealed&&!state.expanded;
+  const origins=echo?.distinctOrigins||entry.distinctOrigins;
+  const native=langAttrs(entryNativeLang(current?.nativeLanguage?current:entry));
   const memory=init.mode==='known'&&(echo?.source||previous)?`<aside class="memory-echo">
-    <div>${icon('quote')}<span>${(echo?.distinctOrigins||entry.distinctOrigins)>1?`跨 ${echo?.distinctOrigins||entry.distinctOrigins} 处来源`:'又见面了'}</span>
-      <span>上次在</span>${sourceLink(echo?.source||previous.source)}</div>
-    ${!concealed&&previous?.meaning?`<p dir="auto">${e(previous.meaning)}</p>`:''}
+    <div>${icon('quote')}<span>${origins>1?t('across',{count:origins}):t('again')}</span>
+      <span>${t('lastSeen')}</span>${sourceLink(echo?.source||previous.source)}</div>
+    ${!concealed&&previous?.meaning?`<p ${langAttrs(entryNativeLang(previous))}>${e(previous.meaning)}</p>`:''}
   </aside>`:'';
   const hints=direct&&clue?`<section class="direct-reading">
-    ${clue.l2Gloss?`<p lang="${lang}" dir="auto">${!current?'<span>上次用法</span> ':''}${e(clue.l2Gloss)}</p>`:''}
+    ${clue.l2Gloss?`<p>${!current?`<span>${t('previous')}</span> `:''}<bdi ${langAttrs(lang)}>${e(clue.l2Gloss)}</bdi></p>`:''}
     ${concealed&&clue.sentence?quote(clue.sentence,clue.selected||clue.surface,clue):''}
   </section>`:'';
-  const currentHtml=current?`<section class="current-context"><h2>此处含义${current.senseRelation==='new-sense'?'<span class="sense-change">新义项</span>':''}</h2>
-    <p class="context-meaning" lang="${entryNativeLang(entry)}" dir="auto">${e(current.meaning)}</p>${contextCues(current,entry)}
-    ${current.explanation?`<p class="explanation">${e(current.explanation)}</p>`:''}
-    ${uncertainty?`<p class="uncertainty" role="note">${e(uncertainty)}</p>`:''}</section>`
-    :state.checking?'<section class="current-context"><h2>此处含义</h2><p class="context-status" role="status">正在查找本处的已存语境…</p></section>'
+  const currentHtml=current?`<section class="current-context"><h2>${t('meaning')}${current.senseRelation==='new-sense'?`<span class="sense-change">${t('newSense')}</span>`:''}</h2>
+    <p class="context-meaning" ${native}>${e(current.meaning)}</p>${contextCues(current,entry)}
+    ${current.explanation?`<p class="explanation" ${native}>${e(current.explanation)}</p>`:''}
+    ${uncertainty?`<p class="uncertainty" role="note" ${native}>${e(uncertainty)}</p>`:''}</section>`
+    :state.checking?`<section class="current-context"><h2>${t('meaning')}</h2><p class="context-status" role="status">${t('checking')}</p></section>`
     :state.readError?readRetry()
-    :`<p class="context-status">这处用法尚未解释${entry.contextCount?`，已积累 ${entry.contextCount} 条历史语境。`:'。'}</p>`;
+    :`<p class="context-status">${entry.contextCount?t('historical',{count:entry.contextCount}):t('unexplained')}</p>`;
   const backfill=backfillStrip(entry,!!current||contexts.length>0);
-  const expandedHtml=state.expanded?`<div class="detail-navigation"><div class="entry-tabs" role="tablist" aria-label="表达详情">
-    <button type="button" role="tab" data-tab="usage" aria-selected="${state.tab==='usage'}">用法</button>
-    <button type="button" role="tab" data-tab="history" aria-selected="${state.tab==='history'}">历史 <span class="tab-count">${contexts.length}</span></button>
-    </div><button type="button" class="text-button" id="collapse">收起</button></div>
+  const expandedHtml=state.expanded?`<div class="detail-navigation"><div class="entry-tabs" role="tablist" aria-label="${t('details')}">
+    <button type="button" role="tab" data-tab="usage" aria-selected="${state.tab==='usage'}">${t('usage')}</button>
+    <button type="button" role="tab" data-tab="history" aria-selected="${state.tab==='history'}">${t('history')} <span class="tab-count">${contexts.length}</span></button>
+    </div><button type="button" class="text-button" id="collapse">${t('collapse')}</button></div>
     <section class="entry-detail" id="entry-panel" role="tabpanel" aria-labelledby="entry-tab-${state.tab}">
       ${state.tab==='history'?historyHtml(contexts,{entry}):componentsHtml(entry)+learningHtml(entry)}
     </section>
-    ${current&&state.tab==='usage'?`<details class="original-toggle" data-disclosure="current-source" open><summary>本处原句${icon('chevron')}</summary>${quote(current.sentence,current.selected||current.surface,current)}</details>`:''}
-    <div class="entry-tools"><button type="button" class="text-button" id="regenerate">重新生成</button><button type="button" class="text-button" id="pause">${entry.paused?'恢复标记':'暂停标记'}</button><button type="button" class="text-button" id="library">在知识库修订</button></div>`:'';
+    ${current&&state.tab==='usage'?`<details class="original-toggle" data-disclosure="current-source" open><summary>${t('original')}${icon('chevron')}</summary>${quote(current.sentence,current.selected||current.surface,current)}</details>`:''}
+    <div class="entry-tools"><button type="button" class="text-button" id="regenerate">${t('regenerate')}</button><button type="button" class="text-button" id="pause">${t(entry.paused?'resume':'pause')}</button><button type="button" class="text-button" id="library">${t('edit')}</button></div>`:'';
   const sentenceAction=init.mode==='selection'&&sentenceChoice(init.request)?
-    `<button type="button" class="text-button" id="sentence">${icon('corner-down-right')}解析所在整句</button>`:'';
-  const actions=`<div class="action-row reading-actions">${!current?'<button type="button" class="button primary" id="run">解释此处</button>':''}<button type="button" class="button secondary" id="expand">用法与历史<span class="expand-glyph" aria-hidden="true">${icon('expand')}</span></button>${current?`<button type="button" class="text-button regenerate-link" id="regenerate">${icon('refresh')}重新生成</button>`:''}${sentenceAction}</div>`;
+    `<button type="button" class="text-button" id="sentence">${icon('corner-down-right')}${t('sentence')}</button>`:'';
+  const actions=`<div class="action-row reading-actions">${!current?`<button type="button" class="button primary" id="run">${t('explainHere')}</button>`:''}<button type="button" class="button secondary" id="expand">${t('expand')}<span class="expand-glyph" aria-hidden="true">${icon('expand')}</span></button>${current?`<button type="button" class="text-button regenerate-link" id="regenerate">${icon('refresh')}${t('regenerate')}</button>`:''}${sentenceAction}</div>`;
   const common=baseMeaning(entry);
-  const meanings=concealed&&!state.readError?state.checking?'':'<button type="button" id="reveal" aria-keyshortcuts="Space">查看母语释义 <kbd>空格</kbd></button>':
+  const meanings=concealed&&!state.readError?state.checking?'':`<button type="button" id="reveal" aria-keyshortcuts="Space">${t('reveal')} <kbd>${t('space')}</kbd></button>`:
     narrowCard.matches?currentHtml+common:common+currentHtml;
   const surface=init.mode==='known'?init.request.selected:current?.selected||init.request.selected;
-  const originalForm=formKey(surface)!==formKey(entry.canonical)?`<p class="context-status">原文词形：<bdi lang="${lang}">${e(surface)}</bdi></p>`:'';
-  const retired=init.mode==='selection'&&entryStage(entry)==='internalized'?'<p class="context-status">已内化，原文不再标记。可切回关注中。</p>':'';
+  const originalForm=formKey(surface)!==formKey(entry.canonical)?`<p class="context-status">${t('form')}<bdi ${langAttrs(lang)}>${e(surface)}</bdi></p>`:'';
+  const retired=init.mode==='selection'&&entryStage(entry)==='internalized'?`<p class="context-status">${t('retired')}</p>`:'';
   return header()+`<div class="card-content">${termHeading(entry)}${originalForm}${retired}${memory}${hints}${meanings}
     ${state.checking||!state.data?.entry?'':(state.expanded?backfill+expandedHtml:actions+backfill)+stageControl(entry)}
     ${actionError()}
-  </div>${state.undo&&entryStage(entry)==='internalized'?'<div class="stage-undo" role="status">已从原文隐去<button id="undo-stage" class="text-button">撤销</button></div>':''}`;
+  </div>${state.undo&&entryStage(entry)==='internalized'?`<div class="stage-undo" role="status">${t('hidden')}<button id="undo-stage" class="text-button">${t('undo')}</button></div>`:''}`;
 }
 function passageCard(s){
-  return header('句段解析')+`<div class="card-content">
-    <div class="heading-tools"><h1 class="compact-title">这段在说什么</h1>${copyButton(s.meaning,'复制句段释义')}</div>
-    <p class="passage-meaning">${e(s.meaning)}</p>
-    ${s.explanation?`<p class="explanation">${e(s.explanation)}</p>`:''}
-    ${s.uncertainty?`<p class="uncertainty" role="note">${e(s.uncertainty)}</p>`:''}
-    <details class="original-toggle" data-disclosure="passage-source" open><summary>对照原文${icon('chevron')}</summary>${quote(s.text,'',s)}</details>
+  const native=langAttrs(entryNativeLang(s));
+  return header(t('passageNote'))+`<div class="card-content">
+    <div class="heading-tools"><h1 class="compact-title">${t('summary')}</h1>${copyButton(s.meaning,t('copyMeaning'))}</div>
+    <p class="passage-meaning" ${native}>${e(s.meaning)}</p>
+    ${s.explanation?`<p class="explanation" ${native}>${e(s.explanation)}</p>`:''}
+    ${s.uncertainty?`<p class="uncertainty" role="note" ${native}>${e(s.uncertainty)}</p>`:''}
+    <details class="original-toggle" data-disclosure="passage-source" open><summary>${t('compare')}${icon('chevron')}</summary>${quote(s.text,'',s)}</details>
     ${candidatesHtml(s,(i,c)=>passageCandidateRequest(s,c)?candidates.state(s,i):'unlocated')}${actionError()}
-    <div class="entry-tools"><button type="button" class="text-button" id="regenerate">${icon('refresh')}重新生成</button></div>
-    <p class="micro-copy card-footnote"><span class="status-dot" aria-hidden="true"></span>句段已保存，只收录你选择的表达。</p>
+    <div class="entry-tools"><button type="button" class="text-button" id="regenerate">${icon('refresh')}${t('regenerate')}</button></div>
+    <p class="micro-copy card-footnote"><span class="status-dot" aria-hidden="true"></span>${t('savedPassage')}</p>
   </div>`;
 }
 function skeletonHtml(){
@@ -326,23 +362,23 @@ function skeletonHtml(){
 }
 function taskCard(task,entry){
   const live=liveStates.has(task.state);
-  const ahead=task.state==='queued'&&task.ahead?`前面还有 ${task.ahead} 项，`:'';
-  return header('生成任务')+`<div class="card-content task-receipt" data-task-id="${e(task.id)}">${entry?termHeading(entry):preview(task.selected)}
+  const ahead=task.state==='queued'&&task.ahead?t('ahead',{count:task.ahead}):'';
+  return header(t('task'))+`<div class="card-content task-receipt" data-task-id="${e(task.id)}">${entry?termHeading(entry):preview(task.selected,task.targetLanguage)}
     <p class="task-state ${live?'':'needs-attention'}" role="status"><span class="status-dot ${live?'is-pending':''}" aria-hidden="true"></span>${e(taskLabel(task))}</p>
     ${live?skeletonHtml():''}
-    ${task.error?`<p class="task-error" role="alert">${e(task.error)}</p>`:`<p class="micro-copy task-hint">${ahead}${live?'关闭浮层仍会继续，完成后自动收录。':'已有的解释会保留。'}</p>`}
+    ${task.error?`<p class="task-error" role="alert">${e(localizeError(task.error))}</p>`:`<p class="micro-copy task-hint">${ahead}${t(live?'background':'retained')}</p>`}
     ${entry?baseMeaning(entry):''}
-    <div class="action-row"><button type="button" class="text-button" id="tasks">查看任务</button>${taskActions(task)}</div>
+    <div class="action-row"><button type="button" class="text-button" id="tasks">${t('viewTasks')}</button>${taskActions(task)}</div>
     ${actionError()}
   </div>`;
 }
 function boundaryCard(data){
-  const word=data.result.expression.surface;
-  return header('确认表达')+`<div class="card-content">
-    <p class="boundary-status" role="status">${icon('help')}待确认，尚未收录</p>
-    <div class="selection-caption">所选 ${e(data.request.selected)}</div><h1 class="term-title${word.length>18?' is-long':''}" lang="en">${e(word)}</h1>
-    <p class="context-meaning">${e(data.result.meaning)}</p><p class="explanation">橙色双线是原选区，虚线是建议补全的范围。请选择要收录的边界。</p>
-    <div class="action-row"><button type="button" class="button primary" data-commit="full">收录完整表达</button><button type="button" class="button secondary" data-commit="original">保留原选区</button><button type="button" class="text-button" data-task-cancel="${e(data.pendingId)}">取消</button></div>
+  const word=data.result.expression.surface,attrs=targetAttrs(state.task?.targetLanguage||data.request.targetLanguage);
+  return header(t('confirmExpression'))+`<div class="card-content">
+    <p class="boundary-status" role="status">${icon('help')}${t('mark.confirm')}</p>
+    <div class="selection-caption">${t('selected')} <bdi ${attrs}>${e(data.request.selected)}</bdi></div><h1 class="term-title${word.length>18?' is-long':''}" ${attrs}><bdi ${attrs}>${e(word)}</bdi></h1>
+    <p class="context-meaning" dir="auto">${e(data.result.meaning)}</p><p class="explanation">${t('boundary')}</p>
+    <div class="action-row"><button type="button" class="button primary" data-commit="full">${t('full')}</button><button type="button" class="button secondary" data-commit="original">${t('originalOnly')}</button><button type="button" class="text-button" data-task-cancel="${e(data.pendingId)}">${t('cancel')}</button></div>
     ${actionError()}
   </div>`;
 }
@@ -353,19 +389,19 @@ function render({preserveScroll=false,focusId}={}){
   const {data,task}=state,entry=data?.entry||init.entry;
   const passage=state.request?.kind==='passage'||init.mode==='passage';
   let html,isSelection=false;
-  if(init.mode==='notice')html=header()+`<div class="card-content notice-content"><p>${e(init.message)}</p></div>`;
+  if(init.mode==='notice')html=header()+`<div class="card-content notice-content"><p>${e(t(init.message))}</p></div>`;
   else if(state.loading||state.checking&&!entry){
     const r=state.request||init.request;
-    html=header(init.mode==='selection'?selectionLabel(r):undefined)+`<div class="card-content">${entry?termHeading(entry):preview(r.selected)}<p class="loading-text" role="status"><span class="status-dot is-pending" aria-hidden="true"></span>${state.loading?'正在提交生成…':'正在查找已存解释…'}</p>${state.loading?skeletonHtml():''}</div>`;
+    html=header(init.mode==='selection'?selectionLabel(r):undefined)+`<div class="card-content">${entry?termHeading(entry):preview(r.selected,r.targetLanguage)}<p class="loading-text" role="status"><span class="status-dot is-pending" aria-hidden="true"></span>${t(state.loading?'submitting':'looking')}</p>${state.loading?skeletonHtml():''}</div>`;
   }else if(state.submitError){
-    html=header()+`<div class="card-content"><h1 class="compact-title">解释没有完成</h1><p class="error" role="alert">${e(state.submitError)}</p><div class="action-row"><button type="button" class="button primary" id="retry">重试</button><button type="button" class="text-button" id="settings">连接设置</button></div></div>`;
+    html=header()+`<div class="card-content"><h1 class="compact-title">${t('failed')}</h1><p class="error" role="alert">${t('notSent')}${e(localizeError(state.submitError))}</p><div class="action-row"><button type="button" class="button primary" id="retry">${t('retry')}</button><button type="button" class="text-button" id="settings">${t('connection')}</button></div></div>`;
   }else if(task&&task.state!=='done'&&task.state!=='confirm')html=taskCard(task,entry);
   else if(data?.kind==='boundary')html=boundaryCard(data);
   else if(data?.kind==='passage')html=passageCard(data.snippet);
   else if(init.mode==='selection'&&data?.entry&&entryStage(data.entry)!=='internalized'&&!data.current&&!task){isSelection=true;html=selectionCard(init.request,true);}
   else if(data?.entry||entry&&init.mode==='known'&&(state.checking||state.readError))html=knownCard(entry,data?.current,data?.contexts||[]);
   else if(state.readError)html=header()+`<div class="card-content">${readRetry()}</div>`;
-  else if(passage||init.mode==='known')html=header()+`<div class="card-content notice-content"><p>${passage?'这条句段解释已不存在。':'这个表达已不在知识库。'}</p></div>`;
+  else if(passage||init.mode==='known')html=header()+`<div class="card-content notice-content"><p>${t(passage?'missingPassage':'missingEntry')}</p></div>`;
   else{isSelection=true;html=selectionCard(init.request);}
 
   desiredWidth=state.expanded?478:(isSelection&&(init.request?.selected?.length||0)<=44?368:430);
@@ -442,9 +478,9 @@ async function submit(request){
   parentMessage('cr-pin');render();
   try{
     const receipt=await rpc('CR_SUBMIT',request);
-    acceptReceipt(receipt);announce(receipt.data?'已读取本地解释。':'任务已提交，可以继续读。');
+    acceptReceipt(receipt);announce(t(receipt.data?'local':'submitted'));
   }catch(error){
-    state.loading=false;state.submitError='未提交成功。'+error.message;render();
+    state.loading=false;state.submitError=error.message;render();
   }finally{busy=false;}
 }
 async function regenerate(backfill){

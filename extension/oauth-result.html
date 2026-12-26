@@ -1,18 +1,18 @@
 <!doctype html>
-<html lang="zh-CN"><head>
+<html><head>
   <meta charset="utf-8"><meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>登录结果 — 语境</title>
+  <title>Context Reader</title>
   <link rel="stylesheet" href="ui.css">
   <script type="module" src="oauth-result.js"></script>
 </head><body class="settings-surface result-page">
   <main class="receipt">
-    <div id="receipt" role="status" aria-live="polite"><h1>正在读取授权结果</h1></div>
+    <div id="receipt" role="status" aria-live="polite" aria-atomic="true"><h1 data-text="loading"></h1></div>
     <div class="action-row">
-      <button type="button" class="button primary" id="return-settings">返回语境设置</button>
-      <button type="button" class="button secondary" id="close-tab">关闭标签页</button>
+      <button type="button" class="button primary" id="return-settings" data-text="backSettings"></button>
+      <button type="button" class="button secondary" id="close-tab" data-text="closeTab"></button>
     </div>
     <p id="close-note" class="micro-copy" role="status"></p>
   </main>
-  <footer>语境 Context Reader <span>本机直连</span></footer>
+  <footer><span data-text="direct"></span></footer>
 </body></html>

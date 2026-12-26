@@ -1,6 +1,8 @@
 import {norm,safeUrl,locateOccurrence,expandSelection,extractSentence,expressionKind,selectionKind} from '../shared/core.mjs';
 import {readingIndex,selectionEdges,formKey} from '../shared/text.mjs';
 import {declaredLanguage} from '../shared/languages.mjs';
+import {createI18n} from '../shared/i18n.mjs';
+import {layerMetadata} from '../shared/card-layers.mjs';
 import {sand,sandDark} from '@radix-ui/colors';
 import {markTypes,markStyle,taskMark,dimMark,readingPreferences} from '../shared/marks.mjs';
 import {createSiteAdapter} from './sites.mjs';
@@ -15,7 +17,7 @@ import {getWeReadAdapter} from './weread.mjs';
   const visibleUrls=()=>weread?.visibleUrls()||site.visibleUrls();
   let pageDark=detectPageDark();
   const markKinds=[...Object.keys(markTypes),'dimmed'],seen=new Set(),subscribers=new Set();
-  let reading=readingPreferences(),jumpAnchor;
+  let reading=readingPreferences(),ui=createI18n('zh-CN'),jumpAnchor;
   let entries=[],passages=[],pageTasks=[],index=readingIndex([]),marks=[],nodeHits=new WeakMap(),scanTimer;
   let frame,host,shadow,nonce,initCard,pinned=false,hovering=false,anchorRect=null,visible=true,frameExpanded=false,frameWidth=430,frameHeight=240,geometryLocked=false,pendingGeometry=null;
   let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,cardKeys;
@@ -27,7 +29,7 @@ import {getWeReadAdapter} from './weread.mjs';
   let cardMaxHeight=Math.min(820,innerHeight-28);
   const captionRoots=new Set();
   let captionFrame=0,captionMarks=[],overlaps=[],captionOverlaps=[],media=null;
-  const call=async(type,payload={})=>{const response=await chrome.runtime.sendMessage({type,payload});if(!response?.ok)throw new Error(response?.error||'扩展后台没有响应。');return response.data;};
+  const call=async(type,payload={})=>{const response=await chrome.runtime.sendMessage({type,payload});if(!response?.ok)throw new Error(response?.error||ui.t('error.worker'));return response.data;};
   const math='math,mjx-container,.katex,.katex-mathml,.ltx_Math,.ltx_equation,.ltx_equationgroup,annotation,script[type^="math/"]';
   const outside=['script,style,code,pre,nav,header,footer,button,input,textarea,select,[role="menu"],[role="navigation"],[contenteditable]:not([contenteditable="false"]),[role="textbox"],[aria-hidden="true"],[data-cr-ignore],faceplate-screen-reader-content,#context-reader-host',math,site.extraOutsideSelector].filter(Boolean).join(',');
   const blockSelector='p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,figcaption,div,section,article';
@@ -200,11 +202,10 @@ import {getWeReadAdapter} from './weread.mjs';
     if(mark.entry)request.entryId=mark.entry.id;
     return {mode:mark.task?'selection':mark.passage?'passage':'known',entry:mark.entry,snippetId:mark.passage?.id,request,savedOnly:multiMatch&&!mark.task};
   }
-  function layerMetadata({kind,entry,task,passage}){
-    if(entry)return {kind,badge:{word:'单词',compound:'复合词',phrase:'短语'}[expressionKind(entry)]||'单词',label:entry.canonical};
-    if(task)return {kind,badge:kind==='pending'?'生成中':kind==='attention'?'需处理':'待确认',label:task.request.selected};
-    const text=passage.request.selected;
-    return {kind,badge:'句段',label:text.length>24?text.slice(0,23).trimEnd()+'…':text};
+  function setLanguage(locale){
+    if(ui.locale===locale)return;
+    ui=createI18n(locale);
+    if(frame)frame.title=ui.t(activeLayers[activeLayerIndex].payload.mode==='selection'?'title.selection':'title.card');
   }
   function open(payload,rect,pin=false,stack=[],anchorNode=stack[0]?.range.startContainer){
     if(!enabled)return;
@@ -222,13 +223,13 @@ import {getWeReadAdapter} from './weread.mjs';
     });
     host=document.createElement('div');host.id='context-reader-host';host.style.cssText='position:fixed;z-index:2147483647;display:block;pointer-events:auto;border:0;background:transparent;';
     shadow=host.attachShadow({mode:'closed'});const glass=document.createElement('div');glass.setAttribute('aria-hidden','true');glass.dataset.readerGlass='';glass.style.cssText='position:absolute;inset:10px;border-radius:20px;pointer-events:none;backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);';glass.style.backgroundColor='color-mix(in srgb,'+(dark?sandDark:sand).sand2+' 35%,transparent)';shadow.append(glass);
-    const openedFrame=frame=document.createElement('iframe');frame.title=mode==='selection'?'语境划选操作':'语境解释';
+    const openedFrame=frame=document.createElement('iframe');frame.title=ui.t(mode==='selection'?'title.selection':'title.card');
     frame.src=chrome.runtime.getURL('card.html')+'?theme='+(dark?'dark':'light')+'#'+openNonce;
     frame.style.cssText='position:relative;display:block;width:100%;height:100%;border:0;background:transparent;color-scheme:'+(dark?'dark':'light')+';';
     initCard=()=>{
       if(initSent||nonce!==openNonce||frame!==openedFrame)return;
       initSent=true;
-      openedFrame.contentWindow.postMessage({type:'cr-init',nonce:openNonce,payload:{...payload,layers,activeLayer:0,readingScaffold:reading.readingScaffold,maxHeight:cardMaxHeight,...(prefetched===undefined?{}:{prefetched})}},extensionOrigin);
+      openedFrame.contentWindow.postMessage({type:'cr-init',nonce:openNonce,payload:{...payload,layers,activeLayer:0,uiLocale:ui.locale,targetLanguage:reading.targetLanguage,readingScaffold:reading.readingScaffold,maxHeight:cardMaxHeight,...(prefetched===undefined?{}:{prefetched})}},extensionOrigin);
     };
     frame.addEventListener('load',initCard,{once:true});
     host.addEventListener('pointerenter',()=>trackCardPointer(true));
@@ -306,7 +307,7 @@ import {getWeReadAdapter} from './weread.mjs';
     const selection=window.getSelection(),native=selection?.isCollapsed&&weread?.selection();
     if(native){openSelection(native.request,native.rect,options);return;}
     const text=norm(selection?.toString()||fallback);if(!text)return;
-    if(text.length>1600){open({mode:'notice',message:'请选择较短的片段，最多 1600 个字符。'},selection?.rangeCount?selection.getRangeAt(0).getBoundingClientRect():{left:24,top:40,bottom:60},true);return;}
+    if(text.length>1600){open({mode:'notice',message:'selection.limit'},selection?.rangeCount?selection.getRangeAt(0).getBoundingClientRect():{left:24,top:40,bottom:60},true);return;}
     const range=selection?.rangeCount&&!selection.isCollapsed?selection.getRangeAt(0):null;
     const node=range?.commonAncestorContainer,element=node?.nodeType===Node.TEXT_NODE?node.parentElement:node;
     if(element?.closest?.(outside))return;
@@ -354,6 +355,8 @@ import {getWeReadAdapter} from './weread.mjs';
       if(!enabled||revision!==indexRevision)return;
       const intensityChanged=reading.readingIntensity!==next.readingIntensity;
       reading={...next,dimRepeats:policy.dimRepeats};
+      setLanguage(next.uiLocale);
+      weread?.setLanguage(reading.targetLanguage);
       if(intensityChanged)updateHighlightStyles();
       entries=items;index=readingIndex(entries,reading.targetLanguage,reading.nativeLanguage);scheduleScan();
     }catch{}
@@ -795,6 +798,7 @@ import {getWeReadAdapter} from './weread.mjs';
   chrome.runtime.onMessage.addListener((message,_sender,respond)=>{
     switch(message.type){
       case 'CR_APPEARANCE_CHANGED':appearancePreference=message.appearance;updateAppearance();respond({ok:true});break;
+      case 'CR_LOCALE_CHANGED':setLanguage(message.uiLocale);respond({ok:true});break;
       case 'CR_INDEX_CHANGED':invalidateCardCache();void refresh();respond({ok:true});break;
       case 'CR_EXPLAIN_SELECTION':showSelection(message.text,{autoSubmit:true});respond({ok:enabled});break;
       case 'CR_PAGE_STATE':respond(pageState());break;

@@ -2,7 +2,17 @@ import { bookIcon } from './components.mjs';
 import {icon} from './icons.mjs';
 import {selectSpeechVoice,speechRateFor} from '../shared/speech.mjs';
 import {platformRpc,isZoteroUi} from './platform.mjs';
-export const rpc=(type,payload={},progress)=>platformRpc(type,payload,progress);
+import {ui,translator,localizeError} from './locale.mjs';
+const t=translator({
+ unsupported:['此浏览器无法播放发音。','This browser doesn’t support speech playback.'],
+ unavailable:['此设备没有可播放的发音。','No {language} voice is available on this device.'],
+ copied:['已复制','Copied'],failed:['复制失败','Copy failed'],selectToCopy:['没有复制成功，请选中文字后复制。','Select the text and copy it manually.'],
+ saved:['已收录这一个表达。','Expression saved.'],
+});
+export async function rpc(type,payload={},progress){
+ try{return await platformRpc(type,payload,progress);}
+ catch(error){error.message=localizeError(error.message);throw error;}
+}
 export function wireAppNavigation(root=document){
   if(!isZoteroUi())return;
   root.addEventListener('click',event=>{
@@ -27,7 +37,7 @@ export function wireAppNavigation(root=document){
 export const $=selector=>document.querySelector(selector);
 export function announce(text){const node=$('#live-status');if(node)node.textContent=node.textContent===text?text+'\u00a0':text;}
 export function flash(text,error=false){const node=$('#status');if(node){node.textContent=text;node.className=error?'status error':'status';node.setAttribute('role',error?'alert':'status');}}
-export function brand(){return `<a class="wordmark" href="library.html" target="_blank" rel="noopener"><span class="brand-mark">${bookIcon}</span><span>语境</span><span class="brand-name">Context Reader</span></a>`;}
+export function brand(){return `<a class="wordmark" href="library.html" target="_blank" rel="noopener"><span class="brand-mark">${bookIcon}</span><span class="brand-title">${t('brand')}</span><span class="brand-name"${ui.locale==='en'?' hidden':''}>Context Reader</span></a>`;}
 export function wireTabs(root,onSelect){
  const tabs=[...root.querySelectorAll('[data-tab]')];
  tabs.forEach((button,i)=>{
@@ -43,8 +53,6 @@ export function wireTabs(root,onSelect){
  });
 }
 
-const unsupportedSpeech='此浏览器无法播放发音。';
-const unavailableSpeech='此设备没有可播放的发音。';
 function waitForSpeechVoices(synthesis,signal){
  return new Promise(resolve=>{
   const finish=voices=>{
@@ -85,14 +93,15 @@ function setSpeaking(button,active){
 }
 export async function speakExpression(text,lang,button){
  const {speechSynthesis:synthesis,SpeechSynthesisUtterance:Utterance}=window;
- if(!synthesis||typeof Utterance!=='function'){announce(unsupportedSpeech);return;}
+ const unavailable=()=>announce(t('unavailable',{language:ui.languageName(lang.split('-')[0])}));
+ if(!synthesis||typeof Utterance!=='function'){announce(t('unsupported'));return;}
  const previous=speaking;
  if(previous){
   previous.controller.abort();
   setSpeaking(previous.button,false);
   speaking=null;
  }
- try{synthesis.cancel();}catch{announce(unsupportedSpeech);return;}
+ try{synthesis.cancel();}catch{announce(t('unsupported'));return;}
  if(previous?.button===button)return;
 
  const controller=new AbortController(),{signal}=controller,active=speaking={button,controller};
@@ -110,7 +119,7 @@ export async function speakExpression(text,lang,button){
   if(signal.aborted)return;
   const voice=selectSpeechVoice(voices,lang,{online:window.navigator.onLine!==false});
   // An unknown voice list can still have a browser default; a known rejected list cannot.
-  if(!voice&&voices.length){announce(unavailableSpeech);return;}
+  if(!voice&&voices.length){unavailable();return;}
   let played=await play(voice);
   if(signal.aborted)return;
   if(!played&&voice&&!voice.localService){
@@ -118,9 +127,9 @@ export async function speakExpression(text,lang,button){
    const local=selectSpeechVoice(synthesis.getVoices(),lang,{localOnly:true});
    if(local)played=await play(local);
   }
-  if(!played&&!signal.aborted)announce(unavailableSpeech);
+  if(!played&&!signal.aborted)unavailable();
  }catch{
-  if(!signal.aborted)announce(unsupportedSpeech);
+  if(!signal.aborted)announce(t('unsupported'));
  }finally{
   if(speaking===active){
    speaking=null;
@@ -142,7 +151,7 @@ function copySelection(text){
   if(ranges.length){selection.removeAllRanges();for(const range of ranges)selection.addRange(range);}
  }
 }
-const copyTimers=new WeakMap(),copyOriginals=new WeakMap();
+const copyTimers=new WeakMap();
 export async function copyText(text,button){
  let copied=false;
  // Embedded reading cards can be on HTTP sites or outside the frame's
@@ -151,17 +160,22 @@ export async function copyText(text,button){
   try{await navigator.clipboard.writeText(text);copied=true;}catch{}
  }
  if(!copied)copied=copySelection(text);
- clearTimeout(copyTimers.get(button));
- if(!copyOriginals.has(button))copyOriginals.set(button,{html:button.innerHTML,hasLabel:button.textContent.trim().length>0});
- const original=copyOriginals.get(button);
+ copyTimers.get(button)?.();
+ const html=button.innerHTML,hasLabel=button.textContent.trim().length>0;
  button.toggleAttribute('data-copy-failed',!copied);
  if(copied)button.dataset.copied='true';else delete button.dataset.copied;
- button.innerHTML=original.hasLabel?(icon(copied?'check':'alert')+(copied?'已复制':'复制失败')):icon(copied?'check':'alert');
- announce(copied?'已复制':'没有复制成功，请选中文字后复制。');
- copyTimers.set(button,setTimeout(()=>{
+ button.innerHTML=icon(copied?'check':'alert')+(hasLabel?t(copied?'copied':'failed'):'');
+ announce(t(copied?'copied':'selectToCopy'));
+ const restore=()=>{
+  clearTimeout(timer);
+  copyTimers.delete(button);
+  document.removeEventListener('cr-locale',restore,true);
   delete button.dataset.copied;delete button.dataset.copyFailed;
-  button.innerHTML=original.html;
- },1400));
+  button.innerHTML=html;
+ };
+ const timer=setTimeout(restore,1400);
+ copyTimers.set(button,restore);
+ document.addEventListener('cr-locale',restore,true);
 }
 
 export function wireReadingTools(root){
@@ -208,7 +222,7 @@ export function candidateCollection({render,refresh,reportError}){
    states.set(id,'pending');render();
    try{
     await rpc('CR_SAVE_CANDIDATE',{snippetId:snippet.id,index});
-    announce('已收录这一个表达。');
+    announce(t('saved'));
     if(refresh)await refresh();else states.set(id,'saved');
    }catch(error){reportError(error.message);}
    finally{if(states.get(id)==='pending')states.delete(id);render();}

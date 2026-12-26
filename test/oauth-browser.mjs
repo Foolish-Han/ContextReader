@@ -22,7 +22,7 @@ const mockFetch=({key,issuer})=>{
  };
 const installMock=worker=>worker.evaluate(mockFetch,{key,issuer});
 await writeFile(join(extension,'background.js'),'('+mockFetch.toString()+')('+JSON.stringify({key,issuer})+');\n'+await readFile(join(extension,'background.js'),'utf8'));
-let context;const launch=()=>chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--load-extension='+extension]});
+let context;const launch=()=>chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--accept-lang=zh-CN','--load-extension='+extension]});
 context=await launch();
 const rpc=(page,type,payload={})=>page.evaluate(async({type,payload})=>{const r=await chrome.runtime.sendMessage({type,payload});if(!r?.ok)throw new Error(r?.error||'No response');return r.data;},{type,payload});
 try{

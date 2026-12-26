@@ -1,28 +1,28 @@
 <!doctype html>
-<html lang="zh-CN"><head>
+<html><head>
   <meta charset="utf-8"><meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Google Drive 接入说明 — 语境</title>
+  <title>Context Reader</title>
   <link rel="stylesheet" href="ui.css">
   <script type="module" src="oauth-result.js"></script>
 </head><body class="settings-surface">
-  <header class="app-header"><a class="wordmark" href="options.html">语境</a><nav><a href="options.html#cloud">返回同步设置</a></nav></header>
+  <header class="app-header"><a class="wordmark" href="options.html"></a><nav><a href="options.html#cloud" data-text="backSync"></a></nav></header>
   <main class="google-setup">
-    <h1>Google Drive 接入说明</h1>
-    <aside><strong>普通用户无需执行本页步骤。</strong>发行包内置应用标识，直接在<a href="options.html#cloud">同步设置</a>连接自己的 Google 账号即可。</aside>
-    <h2>发布者配置</h2>
+    <h1 data-text="setup"></h1>
+    <aside><strong data-text="skip"></strong><span data-text="builtIn"></span><a href="options.html#cloud" data-text="syncSettings"></a><span data-text="signIn"></span></aside>
+    <h2 data-text="publishers"></h2>
     <ol>
-      <li>在 <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> 创建或选择项目，启用 Google Drive API。配置 Google Auth Platform 应用名称、支持邮箱和受众。个人测试选择 External / Testing，并将自己的邮箱加入 Test users。</li>
-      <li>在 Data Access 添加以下权限，只访问应用自己的隐藏数据区。
-        <div class="command-bar"><code>https://www.googleapis.com/auth/drive.appdata</code><button type="button" class="small-button">复制</button></div></li>
-      <li>在 Clients 创建 Chrome Extension 类型的 OAuth 客户端。开发版 Item ID 为 <code>hndhiknbifkbmpebjflifdecfpcliddd</code>，按控制台提示验证所有权。复制以 <code>.apps.googleusercontent.com</code> 结尾的公开 Client ID，无需 Client Secret。</li>
-      <li>将下方 CLIENT_ID 替换为公开应用标识，在项目目录运行。用 <code>--extension-dir</code> 指定其他已加载副本的 dist 目录。
-        <div class="command-bar"><code>npm run configure:google -- --client-id CLIENT_ID</code><button type="button" class="small-button">复制</button></div></li>
-      <li>在 Chrome 扩展管理页重新加载语境，返回同步设置，连接 Google Drive。确认同步完成后，再用同一账号连接其他设备。Chrome for Testing 可能不支持完整的 Google 登录。</li>
+      <li><span data-text="inConsole"></span> <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> <span data-text="project"></span></li>
+      <li><span data-text="scope"></span>
+        <div class="command-bar"><code>https://www.googleapis.com/auth/drive.appdata</code><button type="button" class="small-button"></button></div></li>
+      <li><span data-text="createClient"></span> <code>hndhiknbifkbmpebjflifdecfpcliddd</code><span data-text="verify"></span> <code>.apps.googleusercontent.com</code> <span data-text="noSecret"></span></li>
+      <li><span data-text="command"></span> <code>--extension-dir</code> <span data-text="directory"></span>
+        <div class="command-bar"><code>npm run configure:google -- --client-id CLIENT_ID</code><button type="button" class="small-button"></button></div></li>
+      <li data-text="reload"></li>
     </ol>
-    <h2>同步范围</h2>
-    <p>设备间按字段版本合并知识库，保留不同语境，人工释义优先。离线时保留本机修改，连接恢复后重试。断开连接不会删除云端数据。</p>
-    <p>应用数据区不会出现在普通 Drive 文件列表中。密钥、登录凭据、站点偏好和生成队列只留在本机。</p>
-    <footer class="action-row"><a href="https://developer.chrome.com/docs/extensions/how-to/integrate/oauth" target="_blank" rel="noopener noreferrer">Chrome OAuth 配置</a><a href="https://developers.google.com/workspace/drive/api/guides/appdata" target="_blank" rel="noopener noreferrer">Drive 应用数据区</a></footer>
+    <h2 data-text="syncScope"></h2>
+    <p data-text="merge"></p>
+    <p data-text="privacy"></p>
+    <footer class="action-row"><a href="https://developer.chrome.com/docs/extensions/how-to/integrate/oauth" target="_blank" rel="noopener noreferrer" data-text="chromeDocs"></a><a href="https://developers.google.com/workspace/drive/api/guides/appdata" target="_blank" rel="noopener noreferrer" data-text="driveDocs"></a></footer>
   </main><p id="live-status" class="sr-only" aria-live="polite"></p>
 </body></html>

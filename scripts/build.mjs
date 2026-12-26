@@ -3,6 +3,7 @@ import { mkdir,readFile,writeFile,cp,rm,lstat } from 'node:fs/promises';
 import { resolve,dirname,join,relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {extensionId} from '../src/shared/extension-id.mjs';
+import {createI18n} from '../src/shared/i18n.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),out=join(root,'dist');
 if(relative(root,out)!=='dist')throw new Error('Refusing to replace a directory outside the project.');
 try{if((await lstat(out)).isSymbolicLink())throw new Error('dist must not be a symlink.');await readFile(join(out,'.context-reader-build'));await rm(out,{recursive:true});}catch(error){if(error.code!=='ENOENT')throw error;}
@@ -10,7 +11,14 @@ await mkdir(out,{recursive:true});await writeFile(join(out,'.context-reader-buil
 const {key}=JSON.parse(await readFile(join(root,'extension','public-key.json'),'utf8'));
 if(extensionId(key)!=='hndhiknbifkbmpebjflifdecfpcliddd')throw new Error('The stable extension key changed; refusing to reset storage and authentication origins.');
 const {version}=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
-const manifest={manifest_version:3,name:'语境 Context Reader',version,description:'在原文中理解英文表达，保留属于你的用法与语境。',minimum_chrome_version:'114',key,permissions:['activeTab','scripting','storage','contextMenus','alarms','identity','webRequest'],host_permissions:['http://*/*','https://*/*'],content_scripts:[{matches:['http://*/*','https://*/*'],js:['content.js'],run_at:'document_idle'},{matches:['https://weread.qq.com/*'],js:['weread-capture.js'],world:'MAIN',run_at:'document_start'},{matches:['https://weread.qq.com/*'],js:['weread-bootstrap.js'],run_at:'document_start'}],background:{service_worker:'background.js',type:'module'},action:{default_popup:'popup.html',default_title:'语境：管理此网站的启用状态'},options_page:'options.html',icons:{16:'icons/icon-16.png',32:'icons/icon-32.png',48:'icons/icon-48.png',128:'icons/icon-128.png'},web_accessible_resources:[{resources:['card.html','card.js','ui.css','palette.css','fonts/*'],matches:['http://*/*','https://*/*']}],commands:{'explain-selection':{description:'解释当前选中的英文词句',suggested_key:{default:'Alt+Shift+E'}}},content_security_policy:{extension_pages:"script-src 'self'; object-src 'self'"}};
+const manifest={manifest_version:3,name:'语境 Context Reader',version,default_locale:'en',description:'__MSG_description__',minimum_chrome_version:'114',key,permissions:['activeTab','scripting','storage','contextMenus','alarms','identity','webRequest'],host_permissions:['http://*/*','https://*/*'],content_scripts:[{matches:['http://*/*','https://*/*'],js:['content.js'],run_at:'document_idle'},{matches:['https://weread.qq.com/*'],js:['weread-capture.js'],world:'MAIN',run_at:'document_start'},{matches:['https://weread.qq.com/*'],js:['weread-bootstrap.js'],run_at:'document_start'}],background:{service_worker:'background.js',type:'module'},action:{default_popup:'popup.html',default_title:'__MSG_manage__'},options_page:'options.html',icons:{16:'icons/icon-16.png',32:'icons/icon-32.png',48:'icons/icon-48.png',128:'icons/icon-128.png'},web_accessible_resources:[{resources:['card.html','card.js','ui.css','palette.css','fonts/*'],matches:['http://*/*','https://*/*']}],commands:{'explain-selection':{description:'__MSG_explain__',suggested_key:{default:'Alt+Shift+E'}}},content_security_policy:{extension_pages:"script-src 'self'; object-src 'self'"}};
+for(const locale of ['en','zh-CN','zh-TW']){
+  const {t}=createI18n(locale==='en'?'en':'zh-CN');
+  const dir=join(out,'_locales',locale.replace('-','_'));
+  await mkdir(dir,{recursive:true});
+  const messages={description:{message:t('description')},explain:{message:t('menu.explain')},manage:{message:t('menu.manage')}};
+  await writeFile(join(dir,'messages.json'),JSON.stringify(messages,null,2)+'\n');
+}
 try{const google=JSON.parse(await readFile(join(root,'extension','google-oauth.json'),'utf8'));if(!/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(google.clientId||''))throw new Error('Invalid Google OAuth Client ID');manifest.oauth2={client_id:google.clientId,scopes:['https://www.googleapis.com/auth/drive.appdata']};}catch(error){if(error.code!=='ENOENT')throw error;}
 await writeFile(join(out,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
 await cp(join(root,'extension'),out,{recursive:true,filter:src=>!src.endsWith('public-key.json')&&!src.endsWith('google-oauth.json')&&!src.endsWith('google-oauth-store.json')});
