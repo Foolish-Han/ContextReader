@@ -14,7 +14,7 @@ const mockFetch=({key,issuer})=>{
    const raw=String(url?.url||url),path=new URL(raw).pathname;globalThis.fixtureCalls.push(path);
    if(raw===issuer+'/.well-known/openid-configuration')return Response.json({issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks',revocation_endpoint:issuer+'/revoke'});
    if(raw===issuer+'/jwks')return Response.json({keys:[key]});
-   if(raw===issuer+'/token')return Response.json({access_token:'BROWSER_FIXTURE_ACCESS',refresh_token:'BROWSER_FIXTURE_REFRESH',token_type:'Bearer',expires_in:3600,scope:'openid offline_access chatgpt.tokens.use.direct',id_token:globalThis.fixtureToken});
+   if(raw===issuer+'/token')return Response.json({access_token:'BROWSER_FIXTURE_ACCESS',refresh_token:'BROWSER_FIXTURE_REFRESH',token_type:'Bearer',expires_in:3600,scope:globalThis.fixtureScope??'openid offline_access chatgpt.tokens.use.direct',id_token:globalThis.fixtureToken});
    if(raw===issuer+'/revoke')return new Response('',{status:200});
    if(raw==='https://api.openai.com/v1/models')return Response.json({models:[{slug:'gpt-6-luna',display_name:'GPT-6 Luna',visibility:'list'}]});
    throw new Error('Unexpected network request in OAuth fixture');
@@ -47,6 +47,14 @@ try{
  await options.getByRole('heading',{name:'ChatGPT 已登录'}).waitFor({timeout:15000});
  await options.locator('#oauth-model option[value="gpt-6-luna"]').waitFor({state:'attached'});
  assert.equal(consent.url(),origin+'/oauth-result.html');
+ await consent.locator('#receipt[data-state=success]').waitFor();
+ const receipt=await rpc(options,'CR_OAUTH_LAST_RESULT');assert.deepEqual(Object.keys(receipt).sort(),['completedAt','email','errorCode','errorMessage','label','provider','sharing','status']);
+ assert.equal(receipt.status,'complete');assert.equal(receipt.sharing,true);
+ await consent.emulateMedia({colorScheme:'dark'});await consent.locator('html.dark').waitFor();
+ await consent.screenshot({path:join(out,'receipt-dark.png')});
+ const closed=consent.waitForEvent('close');await consent.locator('#return-settings').click();await closed;
+ assert.equal(context.pages().filter(p=>p.url().startsWith(origin+'/options.html')).length,1);
+ pass('allowlisted private OAuth receipt has a clean URL and returns to the existing settings tab');
  assert.equal((await rpc(options,'CR_OAUTH_STATE')).session.sharing,true);
  assert.equal((await rpc(options,'CR_GET_SETTINGS')).oauthModel,'gpt-6-luna');
  pass('actual Chrome callback observation completes PKCE/OIDC login with no loopback helper listening');
@@ -85,12 +93,79 @@ try{
   assert.equal((await rpc(options,'CR_OAUTH_STATE')).session.profileId,originalProfile);assert.equal(await worker.evaluate(()=>globalThis.fixtureCalls.filter(p=>p==='/token').length),0);assert.equal(context.pages().some(p=>p.url().startsWith(issuer)),false);
   pass(upgrade?'an extension version upgrade reuses the same verified account without authorization':'reloading the extension preserves the encrypted login and account selection');
  }
- await context.route(issuer+'/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic pending sign-in</title>'}));
+ await context.route(issuer+'/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic pending sign-in</title><a href="/finish">Finish consent</a>'}));
  await options.locator('#logout').click();await options.getByRole('button',{name:'Continue with ChatGPT'}).waitFor();
- await options.getByRole('button',{name:'Continue with ChatGPT'}).click();await options.locator('#cancel-auth').waitFor();await options.locator('#cancel-auth').click();await options.getByRole('button',{name:'Continue with ChatGPT'}).waitFor();
+ await options.getByRole('button',{name:'Continue with ChatGPT'}).click();await options.locator('#cancel-auth').waitFor();
+ const waiting=await context.newPage();await waiting.goto(origin+'/oauth-result.html');await waiting.locator('#receipt[data-state=waiting]').waitFor();
+ await options.locator('#cancel-auth').click();await options.getByRole('button',{name:'Continue with ChatGPT'}).waitFor();
+ await waiting.locator('#receipt[data-state=cancelled] h1').filter({hasText:'取消'}).waitFor();await waiting.close();
+ const disconnected=await context.newPage();
+ await disconnected.addInitScript(()=>{chrome.runtime.connect=()=>{throw new Error('offline');};});
+ await disconnected.goto(origin+'/oauth-result.html');
+ assert.equal(await disconnected.locator('#receipt[data-state=failed] h1').textContent(),'授权未完成');
+ await disconnected.close();
  assert.equal((await rpc(options,'CR_OAUTH_STATE')).session.status,'disconnected');assert.equal((await worker.evaluate(inspectOAuthVault)).accounts,0);pass('logout and cancel controls clear credentials and close the pending login tab');
  const ordinary=await context.newPage();await context.route('http://example.test/**',route=>route.fulfill({body:'<p>Offline article</p>',contentType:'text/html'}));await ordinary.goto('http://example.test/article');
- const denied=await worker.evaluate(async()=>{const tab=(await chrome.tabs.query({})).find(t=>t.url==='http://example.test/article');const [result]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>chrome.runtime.sendMessage({type:'CR_OAUTH_STATE'}).then(r=>!r.ok)});return result.result;});assert.equal(denied,true);pass('content scripts cannot read credential or account RPCs');
+ assert.equal((await rpc(options,'CR_OAUTH_LAST_RESULT')).status,'cancelled');
+ for(const denied of [true,false]){
+   const launched=context.waitForEvent('page');await options.locator('#sign-in').click();
+   const tab=await launched;await tab.waitForURL(issuer+'/**');await options.locator('#cancel-auth').waitFor();
+   const auth=new URL(tab.url()),callback=new URL('http://127.0.0.1:43821/auth/callback');
+   callback.search=new URLSearchParams({state:auth.searchParams.get('state'),client_id:'oaiapp_browser_fixture',...(denied?{error:'access_denied',error_description:'never echo this text'}:{code:'BROWSER_FIXTURE_CODE'})});
+   if(!denied){
+     const identity=await new SignJWT({nonce:auth.searchParams.get('nonce'),email:'synthetic@example.com'}).setProtectedHeader({alg:'RS256',kid:key.kid}).setIssuer(issuer).setAudience('oaiapp_browser_fixture').setSubject('synthetic-reader').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+     await worker.evaluate(value=>{globalThis.fixtureToken=value;globalThis.fixtureScope='openid offline_access';},identity);
+   }
+   await tab.route(issuer+'/finish',route=>route.fulfill({status:302,headers:{Location:callback.href}}));
+   await tab.getByRole('link',{name:'Finish consent'}).click();
+   await tab.locator(denied?'#receipt[data-state=failed]':'#receipt[data-state=warning]').waitFor();
+   assert.equal(tab.url(),origin+'/oauth-result.html');
+   const result=await rpc(options,'CR_OAUTH_LAST_RESULT');assert.equal(result.sharing,false);assert.equal(result.status,denied?'error':'complete');
+   assert.doesNotMatch(await tab.locator('body').innerText(),/never echo|BROWSER_FIXTURE/);
+   await tab.close();
+   if(!denied){await options.locator('#enable-plan').waitFor();await options.locator('#logout').click();}
+   await options.locator('#sign-in').waitFor();
+ }
+ pass('pending, cancelled, denied and identity-only consent show distinct receipts with no raw provider error');
+ const denied=await worker.evaluate(async()=>{const tab=(await chrome.tabs.query({})).find(t=>t.url==='http://example.test/article');const [result]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:async()=>Promise.all(['CR_OAUTH_STATE','CR_OAUTH_LAST_RESULT','CR_OPENROUTER_START','CR_CHECK_CONNECTION','CR_DISABLED_ORIGINS'].map(type=>chrome.runtime.sendMessage({type}).then(r=>!r.ok)))});return result.result;});assert.ok(denied.every(Boolean));pass('content scripts cannot read credential, account, receipt or site-management RPCs');
+ await worker.evaluate(()=>{
+   chrome.identity.launchWebAuthFlow=async({url})=>new URL(url).searchParams.get('callback_url')+'?code=synthetic';
+   globalThis.fetch=async(url,options)=>{
+     if(options.redirect!=='error')throw new Error('unexpected redirect policy');
+     if(String(url)==='https://openrouter.ai/api/v1/auth/keys')return Response.json({key:'sk-or-'+'synthetic'});
+     if(String(url)==='https://openrouter.ai/api/v1/models'&&options.headers.Authorization==='Bearer sk-or-'+'synthetic')return Response.json({data:[{id:'fixture/fast'}]});
+     throw new Error('unexpected OpenRouter request');
+   };
+ });
+ const modelInputs=options.locator('#api-fields [name=model]:visible, #api-fields [name=learnModel]:visible');
+ for(const width of [1440,390]){
+   await options.setViewportSize({width,height:900});
+   await options.getByRole('radio',{name:'API Key',exact:true}).check();assert.equal(await modelInputs.count(),2);
+   await options.getByRole('radio',{name:'OpenRouter'}).check();
+   assert.equal(await modelInputs.count(),0);assert.equal(await options.locator('#save').isVisible(),false);
+   await options.screenshot({path:join(out,`openrouter-before-${width}.png`)});
+ }
+ await options.locator('[name=rememberKey]').check();
+ const routerPage=context.waitForEvent('page');await options.locator('#router-start').click();
+ const routerReceipt=await routerPage;await routerReceipt.locator('#receipt[data-state=success]').waitFor();assert.equal(routerReceipt.url(),origin+'/oauth-result.html');
+ await options.locator('#models option[value=\"fixture/fast\"]').waitFor({state:'attached'});
+ assert.equal(await modelInputs.count(),2);assert.equal(await options.locator('#save').isVisible(),true);
+ for(const theme of ['light','dark']){
+   await options.locator(`[data-theme-choice="${theme}"]`).click();
+   await routerReceipt.locator('html.'+theme).waitFor();await routerReceipt.evaluate(()=>document.fonts.ready);
+   const detail=routerReceipt.locator('#receipt .micro-copy');
+   assert.equal(await detail.evaluate(el=>Math.round(el.getBoundingClientRect().height/parseFloat(getComputedStyle(el).lineHeight))),1);
+   await routerReceipt.screenshot({path:join(out,`openrouter-receipt-${theme}.png`)});
+ }
+ assert.equal(await worker.evaluate(async()=>{const local=await chrome.storage.local.get(null),session=await chrome.storage.session.get(null);return !!local.apiKey&&!session.openrouterAttempt&&!JSON.stringify([local,session]).includes('sk-or-'+'synthetic');}),true);
+ assert.equal((await worker.evaluate(inspectOAuthVault)).accounts,0);
+ await routerReceipt.locator('#close-tab').click();await options.locator('#forget').click();
+ await options.locator('#status').filter({hasText:'已移除 API Key'}).waitFor();
+ assert.equal(await modelInputs.count(),0);
+ await options.getByRole('radio',{name:'本地模型'}).check();assert.equal(await modelInputs.count(),2);
+ pass('PKCE browser path burns verifier and stores only ciphertext outside the subscription vault');
+ const setup=await context.newPage();await setup.goto(origin+'/google-setup.html');await setup.locator('.command-bar button').first().waitFor();
+ await setup.screenshot({path:join(out,'google-setup.png'),fullPage:true});await setup.close();
  report.passed=true;
 }catch(error){report.passed=false;report.error=error.stack;console.error(error.stack);process.exitCode=1;}
 finally{await writeFile(join(out,'report.json'),JSON.stringify(report,null,2));await context.close();console.log('REPORT '+out);}

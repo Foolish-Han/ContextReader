@@ -34,13 +34,15 @@ for(const pkg of ['geist','inter','noto-sans-sc','literata','noto-serif-sc']){
   await mkdir(destination,{recursive:true});
   for(const file of new Set([...fontCss.matchAll(/url\(\.\/files\/([^)]+)\)/g)].map(m=>m[1])))await cp(join(source,'files',file),join(destination,file));
   fonts.push(fontCss.replaceAll('url(./files/','url(fonts/'+pkg+'/'));
-  // The static OAuth return page links these two font stylesheets directly.
-  if(pkg==='geist'||pkg==='noto-sans-sc')await writeFile(join(out,'fonts',pkg+'.css'),fontCss.replaceAll('url(./files/','url('+pkg+'/'));
   await cp(join(source,'LICENSE'),join(out,'fonts',pkg+'-LICENSE'));
 }
 await writeFile(join(out,'ui.css'),[palette,...fonts,await readFile(join(root,'src/ui/ui.css'),'utf8')].join('\n'));
 const common={bundle:true,platform:'browser',target:'chrome114',logLevel:'warning',minify:false};
-await build({...common,format:'esm',entryPoints:{background:join(root,'src/background/main.mjs'),card:join(root,'src/ui/card.mjs'),popup:join(root,'src/ui/popup.mjs'),library:join(root,'src/ui/library.mjs'),options:join(root,'src/ui/options.mjs')},outdir:out});
+await build({...common,format:'esm',entryPoints:{
+  background:join(root,'src/background/main.mjs'),card:join(root,'src/ui/card.mjs'),
+  popup:join(root,'src/ui/popup.mjs'),library:join(root,'src/ui/library.mjs'),
+  options:join(root,'src/ui/options.mjs'),'oauth-result':join(root,'src/ui/oauth-result.mjs'),
+},outdir:out});
 await build({...common,format:'iife',entryPoints:[join(root,'src/content/main.mjs')],outfile:join(out,'content.js')});
 await build({...common,format:'iife',entryPoints:{'weread-capture':join(root,'src/content/weread-capture.mjs'),'weread-bootstrap':join(root,'src/content/weread-bootstrap.mjs')},outdir:out});
 console.log('Built Chrome extension: '+out);

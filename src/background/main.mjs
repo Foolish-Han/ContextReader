@@ -1,6 +1,7 @@
 import {errorText,digest,isZoteroSourceUrl} from '../shared/core.mjs';
 import {createRepository,indexedAdapter} from '../shared/store.mjs';
 import {createBrowserOAuth,OAUTH_CALLBACK} from './oauth.mjs';
+import {createOpenRouterAuth} from './openrouter-pkce.mjs';
 import {createReadingController} from './reading.mjs';
 import {createGoogleDrive} from './google-drive.mjs';
 import {createCloudSync} from './cloud-sync.mjs';
@@ -17,6 +18,17 @@ const initialize=Promise.all([
 ]);
 
 const oauth=createBrowserOAuth({chrome});
+const openRouterAuth=createOpenRouterAuth({
+  sessionStorage:chrome.storage.session,identity:chrome.identity,
+  showResult:()=>chrome.tabs.create({url:chrome.runtime.getURL('oauth-result.html')}),
+});
+void initialize.then(async()=>{
+  // launchWebAuthFlow has no resumable promise after a worker restart.
+  const {openrouterAttempt,lastOAuthResult}=await chrome.storage.session.get(['openrouterAttempt','lastOAuthResult']);
+  if(openRouterAuth.pending)return;
+  if(openrouterAttempt)await chrome.storage.session.remove('openrouterAttempt');
+  if(lastOAuthResult?.provider==='openrouter'&&lastOAuthResult.status==='pending')await oauth.results.set('openrouter','error',{errorCode:'interrupted'});
+});
 chrome.webRequest.onBeforeRequest.addListener(details=>{void initialize.then(()=>oauth.callback(details)).catch(()=>{});},{urls:['http://127.0.0.1/*'],types:['main_frame']});
 chrome.tabs.onUpdated?.addListener((tabId,changeInfo)=>{
   if(typeof changeInfo?.url==='string'&&changeInfo.url.startsWith(OAUTH_CALLBACK)){
@@ -51,6 +63,37 @@ const localSync=createLocalSync({
   setWake:async needed=>{if(needed){if(!await chrome.alarms.get('cr-local-sync'))await chrome.alarms.create('cr-local-sync',{periodInMinutes:1});}else await chrome.alarms.clear('cr-local-sync');},
 });
 
+// API keys have their own nonextractable wrapping key. Neither the knowledge
+// database nor the ChatGPT token vault is opened for this path.
+async function wrappingKey(create){
+  const db=await new Promise((resolve,reject)=>{
+    const req=indexedDB.open('context-reader-api',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('keys');
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+  try{
+    const key=create?await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']):null;
+    return await new Promise((resolve,reject)=>{
+      const tx=db.transaction('keys',create?'readwrite':'readonly'),store=tx.objectStore('keys');
+      const req=store.get('wrapping');
+      req.onsuccess=()=>{if(!req.result&&create)store.add(key,'wrapping');};
+      tx.oncomplete=()=>resolve(req.result||key);
+      tx.onabort=()=>reject(tx.error);
+    });
+  }finally{db.close();}
+}
+async function readApiKey(){
+  const session=(await chrome.storage.session.get('apiKey')).apiKey;
+  if(session)return session;
+  const {apiKey}=await chrome.storage.local.get('apiKey');
+  if(!apiKey||typeof apiKey==='string')return apiKey||'';
+  const key=await wrappingKey(false);
+  if(!key)return '';
+  const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(apiKey.iv)},key,new Uint8Array(apiKey.bytes));
+  return new TextDecoder().decode(bytes);
+}
+
 const engine=createEngine({
   repository,
   settingsStore:{
@@ -58,15 +101,19 @@ const engine=createEngine({
     set:async cfg=>chrome.storage.local.set({settings:cfg}),
   },
   apiKeyStore:{
-    get:async()=>(await chrome.storage.session.get('apiKey')).apiKey||(await chrome.storage.local.get('apiKey')).apiKey||'',
+    get:readApiKey,
     set:async(value,{remember})=>{
-      if(remember){await chrome.storage.local.set({apiKey:value});await chrome.storage.session.remove('apiKey');}
-      else{await chrome.storage.session.set({apiKey:value});await chrome.storage.local.remove('apiKey');}
+      if(remember){
+        const iv=crypto.getRandomValues(new Uint8Array(12));
+        const bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv},await wrappingKey(true),new TextEncoder().encode(value));
+        await chrome.storage.local.set({apiKey:{iv:[...iv],bytes:[...new Uint8Array(bytes)]}});
+        await chrome.storage.session.remove('apiKey');
+      }else{await chrome.storage.session.set({apiKey:value});await chrome.storage.local.remove('apiKey');}
     },
     demoteToSession:async()=>{
-      const value=(await chrome.storage.local.get('apiKey')).apiKey||'';
-      await chrome.storage.local.remove('apiKey');
+      const value=await readApiKey();
       if(value)await chrome.storage.session.set({apiKey:value});
+      await chrome.storage.local.remove('apiKey');
     },
     clear:async()=>{await chrome.storage.local.remove('apiKey');await chrome.storage.session.remove('apiKey');},
     ensureReference:async key=>{
@@ -82,7 +129,7 @@ const engine=createEngine({
       return refs[await digest('context-reader-key-reference:'+key)]||'';
     },
   },
-  oauth,
+  oauth,openRouterAuth,
   oauthAttemptStore:{
     get:async()=>(await chrome.storage.session.get('oauthAttemptId')).oauthAttemptId||'',
     set:async id=>chrome.storage.session.set({oauthAttemptId:id}),
@@ -115,6 +162,9 @@ const engine=createEngine({
   extraDispatch:async(type,payload,sender,{publicPhase})=>{
     if(publicPhase&&type==='CR_READING_POLICY')return reading.state(sender.url);
     if(!publicPhase){
+      if(type==='CR_DISABLED_ORIGINS')return reading.disabledOrigins();
+      if(type==='CR_SET_SITE_ENABLED_BY_ORIGIN')return reading.setOrigin(payload.origin,payload.enabled===true);
+      if(type==='CR_OPEN_SHORTCUTS'){await chrome.tabs.create({url:'chrome://extensions/shortcuts'});return true;}
       if(type==='CR_ENABLE')return reading.setEnabled(payload.tabId,true);
       if(type==='CR_SITE_STATE')return reading.tabState(payload.tabId);
       if(type==='CR_SET_SITE_ENABLED')return reading.setEnabled(payload.tabId,!!payload.enabled);

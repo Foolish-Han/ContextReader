@@ -40,6 +40,24 @@ test('browser OAuth uses PKCE and issued registration; renderer state never cont
  assert.equal(JSON.stringify(f.chrome.storage.session.data).includes('synthetic-access'),false);assert.equal(JSON.stringify(f.chrome.storage.session.data).includes('synthetic-code'),false);
  const body=new URLSearchParams(f.calls.find(c=>c.path==='/token').body);assert.equal(body.get('client_id'),clientId);assert.equal(body.get('redirect_uri'),OAUTH_CALLBACK);assert.ok(body.get('code_verifier'));
 });
+test('receipts expose only eight safe fields, expire and never retain an earlier account on a new attempt',async()=>{
+ const f=await fixture(),a=await f.begin();
+ assert.equal((await f.service.lastResult()).status,'pending');
+ await f.callback(a);
+ assert.equal(a.tab.url,'chrome-extension://test/oauth-result.html');
+ const result=await f.service.lastResult();
+ assert.deepEqual(Object.keys(result).sort(),['completedAt','email','errorCode','errorMessage','label','provider','sharing','status']);
+ assert.equal(result.status,'complete');assert.equal(result.sharing,true);
+ const profile=(await f.service.state()).session.profileId;
+ f.restart();assert.deepEqual(await f.service.lastResult(),result);
+ f.advance(900001);assert.equal((await f.service.lastResult()).status,'idle');
+ const b=await f.begin();await f.callback(b,{error:'untrusted_value'});
+ const failed=await f.service.lastResult();
+ assert.equal(failed.status,'error');assert.equal(failed.errorCode,'connection_error');assert.ok(!JSON.stringify(failed).includes('untrusted'));
+ const c=await f.begin();assert.equal((await f.service.lastResult()).errorMessage,'');
+ await f.service.cancel(c.attemptId);assert.equal((await f.service.lastResult()).status,'cancelled');
+ await f.service.disconnect(profile);assert.equal((await f.service.lastResult()).status,'idle');
+});
 test('callback rejects wrong tab, frame, origin, path, state and repeated parameters without exchanging',async()=>{
  const f=await fixture(),a=await f.begin(),base={type:'main_frame',frameId:0,tabId:a.tab.id,url:OAUTH_CALLBACK+'?state='+a.attemptId+'&code=c&client_id='+clientId};
  for(const patch of [{tabId:999},{frameId:1},{type:'sub_frame'},{url:base.url.replace('127.0.0.1','localhost')},{url:base.url.replace('/auth/callback','/callback')},{url:base.url+'&state=duplicate'},{url:base.url.replace(a.attemptId,'wrong')}])assert.equal(await f.service.callback({...base,...patch}),false);

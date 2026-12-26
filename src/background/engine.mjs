@@ -1,10 +1,12 @@
 import {
-  DEFAULTS,sanitizeRequest,contextKey,providerIdentity,errorText,validateEndpoint,
-  passageCandidateRequest,safeUrl,digest,canonicalizeSourceUrl,
+  DEFAULTS,sanitizeRequest,contextKey,providerIdentity,errorText,isLoopbackEndpoint,
+  passageCandidateRequest,safeUrl,canonicalizeSourceUrl,
 } from '../shared/core.mjs';
+import {languagePair} from '../shared/languages.mjs';
 import {termIdentity} from '../shared/lexical-identity.mjs';
-import {infer,listOAuthModels} from './provider.mjs';
-import {createTaskQueue,connectionIdentity,taskConfig} from './tasks.mjs';
+import {infer,listOAuthModels,checkConnection} from './provider.mjs';
+import {OPENROUTER,providerSettings,modelEndpoint} from '../shared/providers.mjs';
+import {createTaskQueue} from './tasks.mjs';
 
 const pageUrls=urls=>Array.isArray(urls)?urls.slice(0,100).filter(url=>typeof url==='string').map(canonicalizeSourceUrl).filter(Boolean):[];
 const cardTask=task=>{if(!task)return null;const {mode,model,...state}=task;return state;};
@@ -16,6 +18,7 @@ export function createEngine({
   apiKeyStore,
   oauth,
   oauthAttemptStore,
+  openRouterAuth,
   cloud,
   localSync,
   appearanceStore,
@@ -35,11 +38,75 @@ export function createEngine({
 }={}){
   const oauthControllers=new Set();
 
-  async function settings(){
-    const cfg={...DEFAULTS,...(await settingsStore.get())};
-    if(cfg.mode==='codex')cfg.mode='oauth';
-    delete cfg.oauthUrl;
+  const settings=async()=>providerSettings(await settingsStore.get());
+  const connectionError=message=>Object.assign(new Error(message),{code:'connection'});
+  let writes=Promise.resolve(),revision=0;
+  const checks=new Map();
+  function updateSettings(change){
+    const job=writes.then(async()=>{
+      const previous=await settings(),cfg=await change(previous);
+      if(previous.mode==='oauth'&&cfg.mode!=='oauth')stopOAuthRequests();
+      await settingsStore.set(cfg);
+      revision++;
+      return cfg;
+    });
+    writes=job.catch(()=>{});
+    return job;
+  }
+
+  async function boundKey(cfg){
+    const endpoint=modelEndpoint(cfg.baseUrl);
+    if(new URL(endpoint).origin!==cfg.apiKeyOrigin){
+      if(isLoopbackEndpoint(endpoint))return '';
+      throw connectionError('服务地址已变更，请重新填写该服务的 API Key。');
+    }
+    const key=await apiKeyStore.get();
+    if(!key)throw connectionError('此任务需要原 API Key。请到连接设置中恢复。');
+    if(!cfg.apiKeyId||await apiKeyStore.referenceFor(key)!==cfg.apiKeyId)throw connectionError('密钥与此任务的连接不一致，请重新保存原连接。');
+    return key;
+  }
+
+  function connection(previous,payload){
+    const cfg=providerSettings({...previous,...payload,apiKeyOrigin:previous.apiKeyOrigin,apiKeyId:previous.apiKeyId,oauthProfileId:previous.oauthProfileId});
+    if(cfg.mode==='api')cfg.baseUrl=modelEndpoint(cfg.baseUrl);
     return cfg;
+  }
+  function suppliedKey(payload){
+    const key=payload.apiKey?.trim()||'';
+    if(key.length>2000||/[\r\n]/.test(key))throw connectionError('API Key 格式不正确。');
+    return key;
+  }
+  async function saveConnection(payload,{routerRevision}={}){
+    await updateSettings(async previous=>{
+      const router=routerRevision!==undefined;
+      if(router&&routerRevision!==revision)throw connectionError('设置已变更，请重新授权。');
+      const cfg=connection(previous,payload);
+      if(cfg.mode==='api'&&!cfg.model&&!router)throw new Error('请填写模型名称。');
+      const key=cfg.mode==='api'?suppliedKey(payload):'';
+      if(key){
+        cfg.apiKeyId=await apiKeyStore.ensureReference(key);
+        cfg.apiKeyOrigin=new URL(cfg.baseUrl).origin;
+        await apiKeyStore.set(key,{remember:cfg.rememberKey});
+      }else if(cfg.mode==='api'&&cfg.apiKeyOrigin===new URL(cfg.baseUrl).origin&&cfg.rememberKey!==previous.rememberKey){
+        if(cfg.rememberKey)await apiKeyStore.set(await boundKey(cfg),{remember:true});
+        else await apiKeyStore.demoteToSession();
+      }else cfg.rememberKey=previous.rememberKey;
+      return cfg;
+    });
+    await tasks.connectionChanged();
+    return {saved:true};
+  }
+  async function probe(payload){
+    const cfg=connection(await settings(),payload),oauthMode=cfg.mode==='oauth';
+    const id=payload.checkId,controller=new AbortControllerCtor();
+    if(id)checks.set(id,controller);
+    const signal=AbortSignalCtor.any([controller.signal,AbortSignalCtor.timeout(20000)]);
+    try{
+      const state=oauthMode?await oauth.state():{};
+      if(oauthMode&&!state.session.sharing)throw connectionError('请先通过 Continue with ChatGPT 登录并授权使用订阅额度。');
+      const key=oauthMode?(await authorize(cfg,signal)).accessToken:suppliedKey(payload)||await boundKey(cfg);
+      return {...state,...await checkConnection(cfg,key,{signal,fetcher})};
+    }finally{if(id)checks.delete(id);}
   }
 
   async function authorize(cfg,signal){
@@ -51,11 +118,11 @@ export function createEngine({
     const controller=new AbortControllerCtor();
     if(cfg.mode==='oauth')oauthControllers.add(controller);
     try{
-      return await infer({...cfg,model:cfg.mode==='oauth'?cfg.oauthModel:cfg.model},key,task,payload,{
+      return await infer(cfg,key,task,payload,{
         ...options,
-        fetcher,
+        fetcher,AbortControllerCtor,
         signal:AbortSignalCtor.any([AbortSignalCtor.timeout(120000),controller.signal,...(options.signal?[options.signal]:[])]),
-        authorize:()=>key&&typeof key==='object'?Promise.resolve(key):authorize(cfg),
+        authorize:()=>key,
       });
     }finally{oauthControllers.delete(controller);}
   }
@@ -63,12 +130,17 @@ export function createEngine({
   function stopOAuthRequests(){for(const controller of oauthControllers)controller.abort();}
 
   async function saveOAuthSelection(session,models=[],activate=false){
-    const cfg=await settings();
-    if(activate)cfg.mode='oauth';
-    cfg.oauthProfileId=session.profileId||'';
-    cfg.oauthModel=models.some(m=>m.slug===cfg.oauthModel)?cfg.oauthModel:models.some(m=>m.slug===DEFAULTS.oauthModel)?DEFAULTS.oauthModel:'';
-    await settingsStore.set(cfg);
-    return cfg;
+    const saved=await updateSettings(cfg=>{
+      if(activate)cfg.mode='oauth';
+      cfg.oauthProfileId=session.profileId||'';
+      if(models.length){
+        if(!models.some(m=>m.slug===cfg.oauthModel))cfg.oauthModel=models.some(m=>m.slug===DEFAULTS.oauthModel)?DEFAULTS.oauthModel:'';
+        if(!models.some(m=>m.slug===cfg.oauthLearnModel))cfg.oauthLearnModel='';
+      }
+      return cfg;
+    });
+    await tasks.connectionChanged();
+    return saved;
   }
 
   async function oauthModels(cfg){
@@ -76,7 +148,10 @@ export function createEngine({
   }
 
   async function requestHash(request){
-    return contextKey(request,providerIdentity(await settings()));
+    const cfg=await settings();
+    // A candidate saved from an older passage keeps that passage's language pair.
+    if(request.targetLanguage)Object.assign(cfg,languagePair(request));
+    return contextKey(request,providerIdentity(cfg));
   }
 
   const tasks=createTaskQueue({
@@ -84,21 +159,7 @@ export function createEngine({
     getSettings:settings,
     retainWorker,
     publish,
-    getCredential:async(config,{signal}={})=>{
-      if(connectionIdentity(taskConfig(await settings()))!==connectionIdentity(config)){
-        throw Object.assign(new Error('提交时的连接已改变，请恢复原连接或重新提交。'),{code:'connection'});
-      }
-      if(config.mode==='oauth')return authorize(config,signal);
-      const key=await apiKeyStore.get();
-      if(config.mode==='api'){
-        if(!key)throw Object.assign(new Error('此任务需要原 API Key。请到连接设置中恢复。'),{code:'connection'});
-        if(config.apiKeyId){
-          const ref=await apiKeyStore.referenceFor(key);
-          if(ref!==config.apiKeyId)throw Object.assign(new Error('密钥与此任务的连接不一致，请重新保存原连接。'),{code:'connection'});
-        }
-      }
-      return key;
-    },
+    getCredential:(cfg,{signal})=>cfg.mode==='oauth'?authorize(cfg,signal):boundKey(cfg),
     runInference:languageInfer,
     setWake:setTaskWake,
   });
@@ -125,8 +186,10 @@ export function createEngine({
   }
 
   async function dispatch(type,payload={},sender={}){
-    if(type==='CR_GET_INDEX')return repository.index();
-    if(type==='CR_PAGE_PASSAGES')return repository.passageIndex(safeUrl(payload.url||sender.url),{extraUrls:pageUrls(payload.urls),includeOrigin:payload.includeOrigin===true});
+    if(type==='CR_GET_INDEX')return repository.index(await settings());
+    if(type==='CR_PAGE_PASSAGES')return repository.passageIndex(safeUrl(payload.url||sender.url),{
+      extraUrls:pageUrls(payload.urls),includeOrigin:payload.includeOrigin===true,targetLanguage:(await settings()).targetLanguage,
+    });
     if(type==='CR_GET_PASSAGE')return repository.getSnippet(payload.id);
     if(type==='CR_GET_ENTRY'){const req=payload.request?sanitizeRequest(payload.request):null;return repository.get(payload.id,req?await requestHash(req):'',req);}
     if(type==='CR_CARD_LOAD')return loadCard(payload);
@@ -163,39 +226,40 @@ export function createEngine({
     if(type==='CR_TASK_CANCEL')return tasks.cancel(payload.id);
     if(type==='CR_COMMIT')return tasks.confirm(payload.id,!!payload.original);
     if(type==='CR_GET_SETTINGS'){const cfg=await settings();return {...cfg,hasApiKey:!!await apiKeyStore.get()};}
-    if(type==='CR_SAVE_SETTINGS'){
-      const previous=await settings();
-      const cfg={
-        ...previous,
-        mode:payload.mode==='api'?'api':'oauth',
-        model:String(payload.model??previous.model??'').trim().slice(0,100),
-        oauthModel:String(payload.oauthModel??previous.oauthModel??'').trim().slice(0,100),
-        protocol:payload.protocol==='chat'?'chat':'responses',
-        baseUrl:validateEndpoint(payload.baseUrl||DEFAULTS.baseUrl),
-        rememberKey:!!payload.rememberKey,
-      };
-      if(cfg.mode==='api'&&!cfg.model)throw new Error('请填写 Model Name。');
-      if(payload.apiKey&&payload.apiKey.length>2000)throw new Error('API Key 格式不正确。');
-      if(payload.apiKey){
-        cfg.apiKeyId=await apiKeyStore.ensureReference(payload.apiKey.trim());
-      }
-      if(previous.mode==='oauth'&&cfg.mode!=='oauth')stopOAuthRequests();
-      await settingsStore.set(cfg);
-      if(payload.apiKey){
-        await apiKeyStore.set(payload.apiKey.trim(),{remember:cfg.rememberKey});
-      }else if(!cfg.rememberKey&&previous.rememberKey){
-        await apiKeyStore.demoteToSession();
-      }
-      await tasks.connectionChanged();
+    if(type==='CR_SAVE_SETTINGS')return saveConnection(payload);
+    if(type==='CR_SAVE_LANGUAGES'){
+      const {nativeLanguage,targetLanguage,uiLocale}=payload;
+      let refresh;
+      await updateSettings(cfg=>{
+        const next=providerSettings({...cfg,nativeLanguage,targetLanguage,uiLocale});
+        refresh=next.targetLanguage!==cfg.targetLanguage;
+        return next;
+      });
+      if(refresh)await publish();
       return {saved:true};
     }
     if(type==='CR_FORGET_KEY'){
-      await apiKeyStore.clear();
-      const cfg=await settings();cfg.apiKeyId=crypto.randomUUID();
-      await settingsStore.set(cfg);
+      openRouterAuth?.cancel();
+      await updateSettings(async cfg=>{
+        await apiKeyStore.clear();
+        return {...cfg,apiKeyId:'',apiKeyOrigin:'',rememberKey:false};
+      });
+      if((await oauth.lastResult()).provider==='openrouter')await oauth.results.clear();
       await tasks.connectionChanged();
       return true;
     }
+    if(type==='CR_OAUTH_LAST_RESULT')return oauth.lastResult();
+    if(type==='CR_OPENROUTER_START'){
+      const routerRevision=revision;
+      const previous=await settings();
+      const same=previous.baseUrl===OPENROUTER.baseUrl;
+      return openRouterAuth.signIn({results:oauth.results,save:key=>saveConnection({
+        mode:'api',preset:OPENROUTER.id,baseUrl:OPENROUTER.baseUrl,protocol:OPENROUTER.protocol,
+        model:same?previous.model:'',learnModel:same?previous.learnModel:'',
+        apiKey:key,rememberKey:payload.rememberKey===true,
+      },{routerRevision})});
+    }
+    if(type==='CR_OPENROUTER_CANCEL'){openRouterAuth.cancel();return true;}
     if(type==='CR_OAUTH_STATE')return {...await oauth.state(),pendingAttemptId:(await oauthAttemptStore.get())||''};
     if(type==='CR_OAUTH_START'){
       await tasks.connectionChanged({oauthOnly:true,force:true});stopOAuthRequests();
@@ -204,22 +268,31 @@ export function createEngine({
       return {attemptId:result.attemptId};
     }
     if(type==='CR_OAUTH_POLL'){
-      const cfg=await settings(),id=String(payload.attemptId||(await oauthAttemptStore.get())||'');
+      const pending=await oauthAttemptStore.get(),id=String(payload.attemptId||pending||'');
+      if(!pending||pending!==id)return {status:'expired'};
+      const cfg=await settings();
       const result=await oauth.poll(id);
       if(result.status==='complete'){
         const next={...cfg,oauthProfileId:result.session.profileId};let models=[],catalogError='';
         if(result.session.sharing)try{models=await oauthModels(next);}catch(error){catalogError=errorText(error);}
+        if(await oauthAttemptStore.get()!==id)return {status:'cancelled'};
         const saved=await saveOAuthSelection(result.session,models,true);
         await oauthAttemptStore.clear();
         return {...result,models,settings:saved,catalogError};
       }
-      if(result.status!=='pending')await oauthAttemptStore.clear();
+      if(result.status!=='pending'&&await oauthAttemptStore.get()===id)await oauthAttemptStore.clear();
       return result;
     }
-    if(type==='CR_OAUTH_CANCEL'){const id=String(payload.attemptId||'');const result=await oauth.cancel(id);await oauthAttemptStore.clear();return result;}
+    if(type==='CR_OAUTH_CANCEL'){
+      const id=String(payload.attemptId||'');
+      const result=await oauth.cancel(id);
+      if(await oauthAttemptStore.get()===id)await oauthAttemptStore.clear();
+      return result;
+    }
     if(type==='CR_OAUTH_SELECT'){
       await tasks.connectionChanged({oauthOnly:true,force:true});stopOAuthRequests();
       const cfg=await settings(),result=await oauth.select(payload.profileId);
+      await oauthAttemptStore.clear();
       const next={...cfg,oauthProfileId:result.session.profileId};let models=[],catalogError='';
       if(result.session.sharing)try{models=await oauthModels(next);}catch(error){catalogError=errorText(error);}
       const saved=await saveOAuthSelection(result.session,models);
@@ -228,23 +301,13 @@ export function createEngine({
     if(type==='CR_OAUTH_LOGOUT'){
       await tasks.connectionChanged({oauthOnly:true,force:true});stopOAuthRequests();
       const cfg=await settings();
+      await oauthAttemptStore.clear();
       try{return await oauth.disconnect(cfg.oauthProfileId);}
-      finally{cfg.oauthModel='';await settingsStore.set(cfg);}
+      finally{await updateSettings(current=>({...current,oauthModel:'',oauthLearnModel:''}));}
     }
     if(type==='CR_OAUTH_MODELS')return oauthModels(await settings());
-    if(type==='CR_CHECK_CONNECTION'){
-      const cfg=await settings();
-      if(cfg.mode==='oauth'){
-        const state=await oauth.state();
-        if(!state.session.sharing)throw new Error('请先通过 Continue with ChatGPT 登录并授权使用订阅额度。');
-        const models=await oauthModels(cfg);
-        return {ready:true,provider:'openai-sdk-oauth',...state,models};
-      }
-      const {default:OpenAI}=await import('openai');
-      const client=new OpenAI({apiKey:await apiKeyStore.get(),baseURL:cfg.baseUrl,dangerouslyAllowBrowser:true,maxRetries:0,timeout:15000,...(fetcher?{fetch:fetcher}:{})});
-      await client.models.list();
-      return {ready:true,provider:'openai-sdk'};
-    }
+    if(type==='CR_CHECK_CONNECTION')return probe(payload);
+    if(type==='CR_CANCEL_CHECK'){checks.get(payload.checkId)?.abort();return true;}
     if(type==='CR_SNAPSHOT')return repository.entrySnapshot();
     if(type==='CR_EXPORT')return {format:'context-reader',exportedAt:new Date().toISOString(),...await repository.snapshot()};
     if(type==='CR_IMPORT'){const r=await repository.import(payload);await publish();return r;}
