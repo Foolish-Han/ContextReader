@@ -4,164 +4,167 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="语境 Context Reader 是一款本机优先的英文阅读 Chrome 扩展与 Zotero 论文插件，帮助你在网页与学术 PDF 原文中理解词句、查看英美音标与逐词拆解，并支持 Chrome 与 Zotero 双向共享词库及可选 Google Drive 同步。">
-  <title>语境 Context Reader — 在网页与 Zotero 论文原文中理解英文</title>
-  <link rel="icon" href="icon.png" type="image/png">
+  <title>语境 Context Reader — 在原文里理解词句</title>
+  <meta name="description" content="在网页、视频字幕、微信读书和 Zotero 论文里划词，重逢时回想上次的语境。11 种学习语言，释义直连自选模型，知识库默认保存在本机。">
+  <link rel="canonical" href="https://foolish-han.cn/products/contextreader/">
+  <link rel="alternate" hreflang="zh-CN" href="https://foolish-han.cn/products/contextreader/">
+  <link rel="alternate" hreflang="en" href="https://foolish-han.cn/products/contextreader/en.html">
+  <link rel="alternate" hreflang="x-default" href="https://foolish-han.cn/products/contextreader/">
+  <meta property="og:title" content="语境 Context Reader — 在原文里理解词句">
+  <meta property="og:description" content="只解释卡住的地方。换一篇文章，再遇见同一个词，想起它上次的用法。">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://foolish-han.cn/products/contextreader/">
+  <meta property="og:image" content="https://foolish-han.cn/products/contextreader/assets/og-contextreader.png">
+  <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
 </head>
 <body>
-  <header class="site-header">
-    <div class="wrap header-inner">
-      <a class="brand" href="./">
-        <img src="icon.png" alt="语境 Context Reader 图标" width="30" height="30">
-        <span>语境</span>
-        <span class="brand-en" lang="en">Context Reader</span>
-      </a>
-      <nav class="site-nav" aria-label="站点导航">
-        <a href="./" aria-current="page">产品主页</a>
-        <a href="privacy.html">隐私政策</a>
-        <a href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">Chrome 商店</a>
-        <a href="https://github.com/Foolish-Han/ContextReader">GitHub</a>
-        <a href="#english">English</a>
-      </nav>
-    </div>
+  <header class="wrap masthead">
+    <a class="brand" href="./"><img src="icon.png" width="30" height="30" alt="">语境 <span lang="en">Context Reader</span></a>
+    <nav aria-label="站点导航">
+      <a href="#why">理念</a><a href="#where">场景</a><a href="#languages">多语言</a><a href="#models">模型与隐私</a><a href="privacy.html">隐私政策</a>
+    </nav>
+    <div class="lang-switch"><a href="./" hreflang="zh-CN" aria-current="page">中文</a> / <a href="en.html" hreflang="en" lang="en">EN</a></div>
   </header>
-
-  <main>
+  <main class="wrap">
     <section class="hero">
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <p class="hero-kicker">Chrome 扩展与 Zotero 8–10 论文插件</p>
-          <h1>在原文里，<br>理解英文。</h1>
-          <p class="hero-lead">在英文网页与 Zotero 学术论文里遇到不熟悉的单词、短语或长句，划选后在原处获得贴合当前语境的中文解释。把有用的表达、英美音标和历史语境留在自己的知识库里，两端互通。</p>
-          <div class="actions">
-            <a class="btn btn-primary" href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">安装 Chrome 扩展</a>
-            <a class="btn btn-secondary" href="https://github.com/Foolish-Han/ContextReader/releases/download/v{{VERSION}}/context-reader-zotero-{{VERSION}}.xpi">下载 Zotero 插件 v{{VERSION}}</a>
-            <a class="btn btn-secondary" href="https://github.com/Foolish-Han/ContextReader/releases/tag/v{{VERSION}}">GitHub 发行版</a>
-          </div>
-          <p class="hero-note">免费开源（自有代码 MIT 许可），支持自定义 API Key 与 ChatGPT 订阅连接，支持同机 Chrome 与 Zotero 双向联动同步及可选 Google Drive 私有同步。</p>
-          <div class="specimen" aria-label="原文标记示例">
-            <p class="specimen-text" lang="en">Many troubleshooting habits are learned <span class="mark-word">tacitly</span> as teams <span class="mark-phrase">roll out</span> new systems in production.</p>
-            <p class="specimen-ipa">英 /ˈtæs.ɪt.li/  美 /ˈtæs.ɪt.li/  单词金黄实线，短语靛蓝双线，重叠处同卡切换</p>
-          </div>
+      <div>
+        <p class="kicker">Chrome 扩展与 Zotero 8–10 论文插件</p>
+        <h1>划词读懂原文，<br>熟了标记退场。</h1>
+        <p class="lead">上周读到 <i lang="en">hedge a risk</i>，今天论文里写着 <i lang="en">hedge a claim</i>。还是「对冲」吗？划词看区别，下次遇见先回想原句。</p>
+        <div class="actions">
+          <a class="primary" href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">安装 Chrome 扩展</a>
+          <a class="secondary" href="https://github.com/Foolish-Han/ContextReader/releases/download/v{{VERSION}}/context-reader-zotero-{{VERSION}}.xpi">下载 Zotero 插件 v{{VERSION}}</a>
+          <a href="https://github.com/Foolish-Han/ContextReader/releases/tag/v{{VERSION}}">GitHub 发行版</a>
         </div>
-
-        <div class="hero-visual">
-          <figure class="frame frame-card">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="assets/reading-expanded-dark.png">
-              <img src="assets/reading-expanded-light.png" alt="语境 Context Reader 在英文文章中的阅读解释卡片，展示单词 tacitly 的英美音标、常用释义、此处含义和用法说明" width="479" height="820" fetchpriority="high">
-            </picture>
-            <figcaption>阅读注释卡片：常用释义与此处含义分层展示，不打断原文章阅读。</figcaption>
-          </figure>
-        </div>
+        <p class="note">本机优先，支持 11 种学习语言，直连你的模型。</p>
+      </div>
+      <div class="specimens story" data-label="跨语境阅读演示">
+        <details open name="story">
+          <summary>01 初遇</summary>
+          <div id="first">
+            <blockquote lang="en">Before they <mark class="phrase">roll out</mark> a new fare, airlines often <mark>hedge</mark> against rising fuel costs.</blockquote>
+            <div class="entry">
+              <h2 lang="en">hedge <span class="ipa">UK /hedʒ/ &nbsp; US /hedʒ/</span></h2>
+              <p class="meta" lang="en">formal &nbsp; / &nbsp; hedge against a risk</p>
+              <p lang="en">To protect yourself against a possible loss.</p>
+              <p><strong>常用义</strong>　树篱；防范，对冲</p>
+              <p><strong>此处</strong>　提前锁定油价，降低涨价带来的风险。</p>
+              <p class="note">可以想成围起一道篱笆，为不确定的事留一层保护。</p>
+            </div>
+          </div>
+        </details>
+        <details name="story">
+          <summary>02 跨语境唤醒</summary>
+          <div id="echo">
+            <blockquote lang="en">With only twelve observations, the authors <mark class="dimmed">hedge</mark> their claim about the effect.</blockquote>
+            <div class="entry">
+              <h2 lang="en">Memory Echo</h2>
+              <p class="meta">重逢于 3 处来源 / 上次在《航空与燃油》</p>
+              <p lang="en">Airlines often _____ against rising fuel costs.</p>
+              <details class="reveal"><summary>揭晓这一次的意思 <kbd>空格</kbd></summary>
+                <p><strong>新义项</strong>　论文作者给结论留了余地。上次防的是亏损，这次防的是话说得太满。</p>
+              </details>
+            </div>
+          </div>
+        </details>
+        <details name="story">
+          <summary>03 退场</summary>
+          <div id="fade">
+            <blockquote lang="en">The editors tacitly agreed to <mark>hedge</mark> their claims before they <mark class="phrase">roll out</mark> the guide.</blockquote>
+            <div class="entry">
+              <h2>还需要提醒吗？</h2>
+              <fieldset><legend>试试四种标记状态</legend>
+                <label><input type="radio" name="stage" value="active">关注中</label>
+                <label><input type="radio" name="stage" value="dimmed">眼熟渐淡</label>
+                <label><input type="radio" name="stage" value="internalized" checked>已内化</label>
+                <label><input type="radio" name="stage" value="paused">暂隐</label>
+              </fieldset>
+              <p>内化后，原文不留标记，知识库仍保留所有语境。只想暂时隐藏，可以暂停。随时能恢复，选择权在你。</p>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="capabilities-heading">
-      <div class="wrap">
-        <div class="section-head">
-          <h2 id="capabilities-heading">围绕真实阅读流程设计</h2>
-          <p>只在你主动划选并请求解释时调用所选模型；日常打开页面匹配、悬停回看、切换叠层与翻阅历史均读取本机资料，不额外消耗模型额度。</p>
-        </div>
-        <div class="pillars">
-          <div class="pillar">
-            <h3>区分查词、句段与整句</h3>
-            <p>单词、专名、短语与复合词统一提供独立的英式、美式 IPA 音标、自然语音播放与多词逐词拆解；划选段落时可按原范围解析或扩至所在整句，并逐项收录其中的候选表达。</p>
-          </div>
-          <div class="pillar">
-            <h3>分层标记与多阅读器适配</h3>
-            <p>八种标记随阅读底色自动切换浅深配色。单词金黄实线、短语与复合词靛蓝双线、重叠处同卡切换。划到半个词会补全，短语按完整范围标记。支持英文网页、X（Twitter）、微信读书网页版以及 Zotero 8–10 论文 PDF（自动还原跨行断词与连字并跳过 References）。</p>
-          </div>
-          <div class="pillar">
-            <h3>跨端共享知识库与异步队列</h3>
-            <p>已提交的解释任务在关闭卡片或标签页后继续在后台完成。知识库支持搜索、筛选、人工修订释义与音标及备份导入导出，并可经由本机 <code>127.0.0.1</code> 配对令牌在 Chrome 与 Zotero 间双向共享词库，点击论文语境一键回跳原页。</p>
-          </div>
-        </div>
+    <section id="why">
+      <h2>读到下一篇时，还记得上一篇吗？</h2>
+      <p>全文对照容易让目光停在译文，背词队列又把词从文章里抽走。语境把上次读过的那句话带回来。</p>
+      <table aria-label="比较阅读方式">
+        <thead><tr><th>阅读时</th><th>全文对照</th><th>背词打卡</th><th>语境 Context Reader</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">卡住了</th><td data-label="全文对照">对照整段译文</td><td data-label="背词打卡">离开文章查词卡</td><td data-label="语境">只解释所选词句</td></tr>
+          <tr><th scope="row">再遇到</th><td data-label="全文对照">重读翻译</td><td data-label="背词打卡">按计划复习</td><td data-label="语境">看上次的来源，比较这次的用法</td></tr>
+          <tr><th scope="row">读得多了</th><td data-label="全文对照">仍有两行文字</td><td data-label="背词打卡">积累到期任务</td><td data-label="语境">同页重复减淡，熟悉的表达可以隐去</td></tr>
+          <tr><th scope="row">谁判断熟悉</th><td data-label="全文对照">不区分</td><td data-label="背词打卡">依据答题表现</td><td data-label="语境">由你决定，悬停和收录都不算掌握</td></tr>
+        </tbody>
+      </table>
+      <a href="https://github.com/Foolish-Han/ContextReader/blob/main/docs/philosophy.md">五条阅读原则与研究出处 →</a>
+    </section>
+
+    <section id="where">
+      <h2>从一篇文章，到一段字幕</h2>
+      <p>已有词单？导入 TXT、CSV、TSV（含 Anki 导出的文本）或 Markdown，打开文章就能认出旧词，导入和悬停都不调用模型。</p>
+      <div class="bento-grid">
+        <div><h3>网页与技术文档</h3><p>普通网页默认开启，可逐站关闭。GitHub 跳过文件树、代码差异和侧栏，arXiv HTML 跳过公式。Wikipedia、Substack、Hacker News 聚焦正文和讨论。</p></div>
+        <div><h3>Zotero 8–10 论文</h3><p>还原 PDF 跨行断词与连字，跳过可识别的参考文献。悬停读旧解释，点来源回到论文原页。</p></div>
+        <div><h3>视频字幕和转写稿</h3><p>YouTube 可查可见字幕与转写稿，TikTok 可查字幕与描述。悬停字幕暂停，移开续播，手动操作优先。</p></div>
+        <div><h3>微信读书网页版</h3><p>横版双栏、竖版滚动都随画布排版标记。选词在原页完成，原生划线、写想法时卡片让位。</p></div>
+        <div><h3>社交与社区</h3><p>X 时间线和详情能对上原文时复用语境。阅读 Reddit 讨论串、Facebook 帖文与 Instagram 评论，避开推荐栏。</p></div>
+      </div>
+      <div class="gallery">
+        <figure><a href="assets/hero-reading-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/hero-reading-dark.png"><img loading="lazy" src="assets/hero-reading-light.png" width="1280" height="800" alt="英文文章中展开的阅读卡与英美音标"></picture></a><figcaption>原文旁区分常用义和此处含义</figcaption></figure>
+        <figure><a href="assets/reencounter-memory-echo.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/reencounter-memory-echo-dark.png"><img loading="lazy" src="assets/reencounter-memory-echo.png" width="1280" height="800" alt="直读进阶的来源线索和暂时隐藏的释义"></picture></a><figcaption>直读进阶先给线索，按空格揭晓</figcaption></figure>
+        <figure><a href="assets/youtube-captions-hover.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/youtube-captions-hover-dark.png"><img loading="lazy" src="assets/youtube-captions-hover.png" width="1280" height="800" alt="合成播放器字幕与转写稿中的词条"></picture></a><figcaption>在字幕上停一下，回看词条</figcaption></figure>
+        <figure><a href="assets/library-reencounter-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/library-reencounter-dark.png"><img loading="lazy" src="assets/library-reencounter-light.png" width="1440" height="900" alt="知识库里按义项分开的历史原句"></picture></a><figcaption>在知识库里比较不同来源和义项</figcaption></figure>
+      </div>
+      <p class="note">界面预览使用合成文章与示例词库。点击图片可放大。</p>
+    </section>
+
+    <section id="languages">
+      <h2>11 种学习语言 × 12 种解释语言</h2>
+      <p>英语、日语、西班牙语、法语、德语、韩语、俄语、葡萄牙语、意大利语、中文和阿拉伯语都能学，也都能用来解释，中文解释另分简繁。可自动识别学习语言，也能用英语读英语。界面跟随解释语言，或固定为中文或英文。</p>
+      <div class="specimens samples" data-label="语言和读音样例">
+        <details open name="samples"><summary lang="en">English</summary><div id="english-sample"><strong lang="en">research</strong><span class="ipa">英 /rɪˈsɜːtʃ/　美 /ˈriːsɝːtʃ/</span><p>英 → 英：<span lang="en">A careful study to answer a question.</span> 英美读音可分别播放。</p></div></details>
+        <details name="samples"><summary lang="ja">日本語</summary><div id="japanese"><strong lang="ja">勉強する</strong><span lang="ja">べんきょうする / benkyō suru</span><p>日 → 中：学习，用功。假名和罗马音分开呈现。</p></div></details>
+        <details name="samples"><summary lang="fr">Français</summary><div id="french"><strong lang="fr">l’<mark>arbre</mark></strong><span class="ipa">/aʁbʁ/</span><p>法 → 英：<span lang="en">the tree</span>。法语省音后仍能认出 <span lang="fr">arbre</span>。</p></div></details>
+        <details name="samples"><summary>中文</summary><div id="chinese"><strong>重逢</strong><span>chóng féng</span><p>中 → 日：<span lang="ja">久しぶりに再会すること。</span>拼音直接标出声调。</p></div></details>
+        <details name="samples"><summary lang="ar" dir="rtl">العربية</summary><div id="arabic"><strong><bdi lang="ar" dir="rtl">كتاب</bdi></strong><span>kitāb</span><p>阿拉伯语 → 中：书。原词从右向左读，转写和解释各自保持方向。</p></div></details>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="preview-heading">
-      <div class="wrap">
-        <div class="section-head">
-          <h2 id="preview-heading">界面预览</h2>
-          <p>以下为 0.8 与 0.9 系列的实际界面示例，使用合成测试原文与模拟服务。</p>
-        </div>
-        <div class="gallery-grid">
-          <figure class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="assets/library-dark.png">
-              <img src="assets/library-light.png" alt="语境 Context Reader 知识库界面，左侧为表达列表，右侧展示完整笔记、英美音标、用法与例句" width="1440" height="1000" loading="lazy">
-            </picture>
-            <figcaption>知识库：搜索、筛选与人工修订表达笔记，左侧可查看或管理 Google Drive 同步状态。</figcaption>
-          </figure>
-          <div class="gallery-stack">
-            <figure class="frame">
-              <img src="assets/toolbar-popup-light.png" alt="扩展工具栏弹窗，显示当前网站启用开关、本页识别数、暂隐标记按钮与八种标记图例" width="360" height="712" loading="lazy">
-              <figcaption>工具栏弹窗：实时查看本页识别数与标记图例，按需暂隐本页标记或按网站停用。</figcaption>
-            </figure>
-          </div>
-        </div>
-        <div class="gallery-sub">
-          <figure class="frame">
-            <img src="assets/lexical-marked-desktop.png" alt="原文中 designed to 被标为短语，doomed 被标为单词；卡片分别显示词条 doom 和原文词形 doomed" width="1280" height="800" loading="lazy">
-            <figcaption>单词和短语各有自己的标记；卡片里能同时看到词条和本处写法。</figcaption>
-          </figure>
-          <figure class="frame">
-            <img src="assets/library-breakdown-light.png" alt="知识库中的多词表达逐词拆解面板，显示各词音标、词性与作用" width="1440" height="1000" loading="lazy">
-            <figcaption>多词拆解：为短语和复合词提供逐词音标、词性与语境作用说明。</figcaption>
-          </figure>
-        </div>
-        <div class="gallery-sub">
-          <figure class="frame">
-            <img src="assets/zotero-hover-card.png" alt="Zotero 10 PDF 阅读器中高亮了单词 tacitly、短语 designed to 与跨行断词 imple-mentation，跳过 References，并展示零模型调用悬停浮框" width="2000" height="1200" loading="lazy">
-            <figcaption>Zotero 论文阅读（v{{VERSION}}）：非侵入 PDF 高亮跨行断词与短语、自动跳过参考文献区，悬停零调用回看语境。</figcaption>
-          </figure>
-          <figure class="frame">
-            <img src="assets/zotero-library-tab.png" alt="Zotero 原生标签页中的语境知识库界面，同时展示来自网页与论文的共享表达以及本机联动已就绪状态" width="2000" height="1200" loading="lazy">
-            <figcaption>Zotero 原生知识库：与同机 Chrome 扩展经配对令牌双向共享词库，支持论文原页一键回跳。</figcaption>
-          </figure>
-        </div>
+    <section id="models">
+      <h2>解释用哪个模型，由你选</h2>
+      <div class="providers">
+        <div><h3>ChatGPT 订阅</h3><p>通过 Continue with ChatGPT 独立授权，按账号可用模型调用。登录凭据在独立保险库中加密保存。</p></div>
+        <div><h3>OpenRouter</h3><p>用 Sign in with OpenRouter 完成 PKCE 授权，直接取得自己的 API Key。验证串在兑换前从会话中移除。</p></div>
+        <div><h3>自带 API Key</h3><p>直连厂商或自定义端点，检查模型目录与响应时间。短解释和学习资料可选不同模型。</p></div>
+        <div><h3>本机模型</h3><p>Ollama（11434）和 LM Studio（1234）可在本机环回地址免密钥连接。换源不沿用原密钥。</p></div>
       </div>
+      <p>13 个预设：OpenAI、Google Gemini、Anthropic Claude、OpenRouter、DeepSeek、硅基流动、阿里云百炼 Qwen、Moonshot Kimi、智谱 GLM、Groq、Ollama、LM Studio、自定义服务。</p>
+      <p class="note">四种协议：OpenAI Responses、Chat Completions、Gemini REST、Claude Messages。GitHub Models 已于 2026-07-30 退役。</p>
+      <p class="note">项目自有代码采用 MIT，随附的 ChatGPT 登录组件保留原非商业许可。</p>
     </section>
 
-    <section class="section" aria-labelledby="data-heading">
-      <div class="wrap">
-        <div class="data-panel">
-          <h2 id="data-heading">数据归属、本机联动与可选 Google Drive 同步</h2>
-          <p>语境 Context Reader 采用本机优先架构，没有开发者运营的云端服务器，也不会收集、出售或向第三方广告方传输你的阅读记录。同机使用 Chrome 与 Zotero 时，可通过受随机配对令牌保护的 <code>127.0.0.1</code> 环回同步仅交换词库数据，不传输任何密钥或登录凭据。</p>
-          <p>如果你在设置中主动连接 Google Drive，应用仅申请 <code>https://www.googleapis.com/auth/drive.appdata</code> 权限，只用于在你的 Google 账号专属隐藏应用数据目录（<code>appDataFolder</code>）中同步你自己保存的表达、语境历史和句段笔记，不会访问你 Google Drive 中的任何其他文件。API Key、ChatGPT 登录凭据、站点开关与外观设置不参与同步。</p>
-          <p class="muted-note">模型连接支持你自行配置的 API Key，或通过浏览器内 OAuth 连接符合要求的 ChatGPT 订阅账号（内含的 ChatGPT 登录组件保留原有非商业许可，详见项目仓库 THIRD_PARTY_NOTICES.md）。</p>
-          <div class="data-links">
-            <a href="privacy.html">阅读完整隐私政策（含 Google API Limited Use 说明）</a>
-            <a href="https://github.com/Foolish-Han/ContextReader/issues">问题反馈与支持</a>
-          </div>
-        </div>
-      </div>
+    <section class="trust">
+      <h2>哪些内容会离开设备？</h2>
+      <p>只有主动请求解释或学习资料时，才把所需词句和有限上下文直发所选模型。扫描、悬停和翻历史不调用模型。没有开发者中转服务。</p>
+      <dl>
+        <div><dt>仅在本机</dt><dd>回看足迹、密钥、登录凭据、任务、阅读偏好和网站开关不随知识库同步。</dd></div>
+        <div><dt>同机 Zotero，可选</dt><dd>用随机令牌配对，经 127.0.0.1 双向交换词条、语境和笔记。</dd></div>
+        <div><dt>Google Drive，可选</dt><dd>只在授权后读写隐藏的 appDataFolder，同步知识库，不接触其他文件。</dd></div>
+      </dl>
+      <a href="privacy.html#zh">隐私政策与 Google Limited Use 声明 →</a>
     </section>
 
-    <section class="section" id="english" lang="en" aria-labelledby="en-heading">
-      <div class="wrap">
-        <div class="en-summary">
-          <h2 id="en-heading">About Context Reader</h2>
-          <p><strong>Context Reader</strong> (语境 Context Reader) is a local-first English reading companion for Chrome and Zotero (8–10) that helps readers understand words, phrases, and passages in context across web pages and academic PDFs. Users select text to request contextual explanations using their own configured AI model service or ChatGPT account, and save expressions, UK/US IPA pronunciations, word-by-word breakdowns, and reading history locally—with optional pairing-token loopback sync (<code>127.0.0.1</code>) between Chrome and Zotero.</p>
-          <p><strong>Why Context Reader requests Google Drive access:</strong> Google Drive integration is strictly optional and only initiated when the user explicitly clicks “Connect Google Drive” in the settings. Context Reader requests only the non-sensitive <code>https://www.googleapis.com/auth/drive.appdata</code> scope to store and synchronize the user's own vocabulary library and reading context snapshots inside the extension's private hidden application data folder. It cannot list, read, or modify any other files in Google Drive, and never transmits user data to developer-operated servers.</p>
-          <p><strong>Links:</strong> <a href="privacy.html#en">Privacy Policy (English)</a> &nbsp; <a href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">Chrome Web Store</a> &nbsp; <a href="https://github.com/Foolish-Han/ContextReader/releases/tag/v{{VERSION}}">Zotero Plugin &amp; Release v{{VERSION}}</a> &nbsp; <a href="https://github.com/Foolish-Han/ContextReader">Source Code on GitHub</a> &nbsp; <a href="https://github.com/Foolish-Han/ContextReader/issues">Support</a></p>
-        </div>
-      </div>
+    <section id="english" lang="en">
+      <h2>About Context Reader</h2>
+      <p>Context Reader is a local-first reading tool for Chrome and Zotero 8–10. Select a passage on the web, in captions or in a paper to ask your chosen model for an explanation. Revisit saved expressions without making another model request.</p>
+      <p>Google Drive sync is optional. When you choose “Connect Google Drive”, Context Reader requests only <code>https://www.googleapis.com/auth/drive.appdata</code> to sync vocabulary, contexts and notes in its private app data folder. It cannot browse your other Drive files. No developer server receives your library.</p>
+      <a href="privacy.html#en">Privacy Policy (English)</a> / <a href="en.html">Read in English</a>
     </section>
   </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-inner">
-      <span>语境 Context Reader</span>
-      <div class="footer-links">
-        <a href="https://foolish-han.cn/">foolish-han.cn</a>
-        <a href="privacy.html">隐私政策</a>
-        <a href="https://github.com/Foolish-Han/ContextReader">GitHub</a>
-        <a href="https://github.com/Foolish-Han/ContextReader/issues">反馈问题</a>
-      </div>
-    </div>
-  </footer>
+  <footer class="wrap"><a href="https://foolish-han.cn/">foolish-han.cn</a><a href="privacy.html">隐私政策</a><a href="https://github.com/Foolish-Han/ContextReader">GitHub</a><a href="https://github.com/Foolish-Han/ContextReader/issues">反馈问题</a></footer>
 </body>
 </html>

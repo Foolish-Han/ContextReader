@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Context Reader — Read in context, in Chrome and Zotero</title>
+  <meta name="description" content="Look up a phrase in an article, a caption or a paper. Recall where you saw it last and hide the highlight when you no longer need it. Local-first, with 11 study languages.">
+  <link rel="canonical" href="https://foolish-han.cn/products/contextreader/en.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://foolish-han.cn/products/contextreader/">
+  <link rel="alternate" hreflang="en" href="https://foolish-han.cn/products/contextreader/en.html">
+  <link rel="alternate" hreflang="x-default" href="https://foolish-han.cn/products/contextreader/">
+  <meta property="og:title" content="Context Reader — Read in context">
+  <meta property="og:description" content="Look up a word where you find it. Remember where you saw it last. Let the highlight fade when you’re ready.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://foolish-han.cn/products/contextreader/en.html">
+  <meta property="og:image" content="https://foolish-han.cn/products/contextreader/assets/og-contextreader.png">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body>
+  <header class="wrap masthead">
+    <a class="brand" href="en.html"><img src="icon.png" width="30" height="30" alt=""><span lang="zh-CN">语境</span> Context Reader</a>
+    <nav aria-label="Navigation">
+      <a href="#why">Why</a><a href="#where">Platforms</a><a href="#languages">Languages</a><a href="#models">Models</a><a href="privacy.html#en">Privacy</a>
+    </nav>
+    <div class="lang-switch"><a href="./" hreflang="zh-CN" lang="zh-CN">中文</a> / <a href="en.html" hreflang="en" aria-current="page">EN</a></div>
+  </header>
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <p class="kicker">Chrome extension &amp; Zotero 8–10 plugin</p>
+        <h1>Read in context.<br>Let marks fade.</h1>
+        <p class="lead">An airline can <i>hedge a risk</i>. Why would an author <i>hedge a claim</i>? Select the phrase to see the difference. Next time, try recalling it first.</p>
+        <div class="actions">
+          <a class="primary" href="https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp">Add to Chrome</a>
+          <a class="secondary" href="https://github.com/Foolish-Han/ContextReader/releases/download/v{{VERSION}}/context-reader-zotero-{{VERSION}}.xpi">Download Zotero plugin v{{VERSION}}</a>
+          <a href="https://github.com/Foolish-Han/ContextReader/releases/tag/v{{VERSION}}">GitHub Releases</a>
+        </div>
+        <p class="note">Local-first. Eleven study languages. Your choice of model.</p>
+      </div>
+      <div class="specimens story" data-label="One word in two contexts">
+        <details open name="story">
+          <summary>01 First look</summary>
+          <div id="first">
+            <blockquote>Before they <mark class="phrase">roll out</mark> a new fare, airlines often <mark>hedge</mark> against rising fuel costs.</blockquote>
+            <div class="entry">
+              <h2>hedge <span class="ipa">UK /hedʒ/ &nbsp; US /hedʒ/</span></h2>
+              <p class="meta">formal &nbsp; / &nbsp; hedge against a risk</p>
+              <p>To protect yourself against a possible loss.</p>
+              <p><strong>Common meanings</strong> A row of shrubs; a safeguard.</p>
+              <p><strong>Here</strong> The airline locks in a price to limit the impact of higher fuel costs.</p>
+              <p class="note">Think of a hedge as a barrier between you and a risk.</p>
+            </div>
+          </div>
+        </details>
+        <details name="story">
+          <summary>02 Recall</summary>
+          <div id="echo">
+            <blockquote>With only twelve observations, the authors <mark class="dimmed">hedge</mark> their claim about the effect.</blockquote>
+            <div class="entry">
+              <h2>Memory Echo</h2>
+              <p class="meta">3 sources / Last seen in The Cost of Flying</p>
+              <p>Airlines often _____ against rising fuel costs.</p>
+              <details class="reveal"><summary>Reveal the new meaning <kbd>Space</kbd></summary>
+                <p><strong>New sense</strong> The authors qualify their claim. The airline was guarding against a loss; the authors are guarding against saying too much.</p>
+              </details>
+            </div>
+          </div>
+        </details>
+        <details name="story">
+          <summary>03 Fade</summary>
+          <div id="fade">
+            <blockquote>The editors tacitly agreed to <mark>hedge</mark> their claims before they <mark class="phrase">roll out</mark> the guide.</blockquote>
+            <div class="entry">
+              <h2>Still need a reminder?</h2>
+              <fieldset><legend>Try the four stages</legend>
+                <label><input type="radio" name="stage" value="active">Active</label>
+                <label><input type="radio" name="stage" value="dimmed">Dimmed</label>
+                <label><input type="radio" name="stage" value="internalized" checked>Internalized</label>
+                <label><input type="radio" name="stage" value="paused">Paused</label>
+              </fieldset>
+              <p>Mark it as learned to hide the highlight, or pause it for now. Either way, your history stays in your library. You can bring the mark back at any time.</p>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="why">
+      <h2>What stays with you after the page closes?</h2>
+      <p>A parallel translation makes it easy to skip the original. A flashcard takes the word out of the story. Context Reader brings back the sentence you remember.</p>
+      <table aria-label="Compare reading tools">
+        <thead><tr><th>As you read</th><th>Parallel text</th><th>Flashcards</th><th>Context Reader</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Getting stuck</th><td data-label="Parallel text">Read the translation</td><td data-label="Flashcards">Switch to a card</td><td data-label="Context Reader">Ask about just the phrase in front of you</td></tr>
+          <tr><th scope="row">Recalling a word</th><td data-label="Parallel text">Reread the translation</td><td data-label="Flashcards">Review on schedule</td><td data-label="Context Reader">Compare this use with an earlier one</td></tr>
+          <tr><th scope="row">Over time</th><td data-label="Parallel text">Both lines stay</td><td data-label="Flashcards">Reviews accumulate</td><td data-label="Context Reader">Repeats grow fainter; hide familiar words</td></tr>
+          <tr><th scope="row">Who decides?</th><td data-label="Parallel text">No distinction</td><td data-label="Flashcards">Based on answers</td><td data-label="Context Reader">You do. Saving or hovering never counts as mastery.</td></tr>
+        </tbody>
+      </table>
+      <a href="https://github.com/Foolish-Han/ContextReader/blob/main/docs/philosophy.md">Five principles and the research behind them (Chinese) →</a>
+    </section>
+
+    <section id="where">
+      <h2>From an article to a caption</h2>
+      <p>Import a TXT, CSV, TSV, Anki text export or Markdown word list to spot familiar words on your first page, without a model request.</p>
+      <div class="bento-grid">
+        <div><h3>Web articles and technical docs</h3><p>On by default, with a switch for each site. Skip file trees and diffs on GitHub, formulas on arXiv HTML and navigation around Wikipedia, Substack and Hacker News discussions.</p></div>
+        <div><h3>Research in Zotero 8–10</h3><p>Rejoin words split across PDF lines, read ligatures and skip detected references. Hover for saved notes and follow a source back to the page.</p></div>
+        <div><h3>Captions and transcripts</h3><p>Read visible YouTube captions and transcripts or TikTok captions and descriptions. Hover on a marked caption to pause. Your playback controls take priority.</p></div>
+        <div><h3>WeRead on the web</h3><p>Marks follow text in two-page and scrolling layouts. Use WeRead’s own highlighting and notes without a reading card in the way.</p></div>
+        <div><h3>Feeds and conversations</h3><p>Reuse a lookup when the text in an X preview matches the full post. Follow Reddit threads, Facebook posts and Instagram comments without marking sidebars.</p></div>
+      </div>
+      <div class="gallery">
+        <figure><a href="assets/hero-reading-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/hero-reading-dark.png"><img loading="lazy" src="assets/hero-reading-light.png" width="1280" height="800" alt="Reading card with separate British and American pronunciations"></picture></a><figcaption>Compare the usual meaning with this sentence</figcaption></figure>
+        <figure><a href="assets/reencounter-memory-echo.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/reencounter-memory-echo-dark.png"><img loading="lazy" src="assets/reencounter-memory-echo.png" width="1280" height="800" alt="An earlier source and a concealed definition in the reading card"></picture></a><figcaption>Read the clue first, then press Space</figcaption></figure>
+        <figure><a href="assets/youtube-captions-hover.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/youtube-captions-hover-dark.png"><img loading="lazy" src="assets/youtube-captions-hover.png" width="1280" height="800" alt="A saved phrase in a sample caption and transcript"></picture></a><figcaption>Pause over a caption to look back</figcaption></figure>
+        <figure><a href="assets/library-reencounter-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/library-reencounter-dark.png"><img loading="lazy" src="assets/library-reencounter-light.png" width="1440" height="900" alt="Personal library showing earlier sentences grouped by meaning"></picture></a><figcaption>Trace different senses across sources</figcaption></figure>
+      </div>
+      <p class="note">Screenshots use sample articles and a synthetic library. Select an image to enlarge it.</p>
+    </section>
+
+    <section id="languages">
+      <h2>11 study languages × 12 explanation languages</h2>
+      <p>Read English, Japanese, Spanish, French, German, Korean, Russian, Portuguese, Italian, Chinese or Arabic. Get explanations in any of them, including both Simplified and Traditional Chinese. Detect the language as you go, or try English in English. The interface can follow your explanation language or stay in English or Simplified Chinese.</p>
+      <div class="specimens samples" data-label="Language and pronunciation examples">
+        <details open name="samples"><summary>English</summary><div id="english-sample"><strong>research</strong><span class="ipa">UK /rɪˈsɜːtʃ/ &nbsp; US /ˈriːsɝːtʃ/</span><p>English → English: A careful study to answer a question. Play each accent separately.</p></div></details>
+        <details name="samples"><summary lang="ja">日本語</summary><div id="japanese"><strong lang="ja">勉強する</strong><span lang="ja">べんきょうする / benkyō suru</span><p>Japanese → Chinese: <span lang="zh-CN">学习，用功。</span> Read kana alongside romanization.</p></div></details>
+        <details name="samples"><summary lang="fr">Français</summary><div id="french"><strong lang="fr">l’<mark>arbre</mark></strong><span class="ipa">/aʁbʁ/</span><p>French → English: the tree. Recognize <span lang="fr">arbre</span> even after an elision.</p></div></details>
+        <details name="samples"><summary lang="zh-CN">中文</summary><div id="chinese"><strong lang="zh-CN">重逢</strong><span>chóng féng</span><p>Chinese → Japanese: <span lang="ja">久しぶりに再会すること。</span> Read the tones in pinyin.</p></div></details>
+        <details name="samples"><summary lang="ar" dir="rtl">العربية</summary><div id="arabic"><strong><bdi lang="ar" dir="rtl">كتاب</bdi></strong><span>kitāb</span><p>Arabic → English: book. The original reads right to left, the transliteration left to right.</p></div></details>
+      </div>
+    </section>
+
+    <section id="models">
+      <h2>Choose how to connect</h2>
+      <div class="providers">
+        <div><h3>ChatGPT subscription</h3><p>Continue with ChatGPT to authorize an eligible account and choose from its models. An isolated vault encrypts sign-in credentials.</p></div>
+        <div><h3>OpenRouter</h3><p>Sign in with OpenRouter using PKCE. The verifier leaves session storage before the exchange for your own API key.</p></div>
+        <div><h3>Your API key</h3><p>Connect to a provider or custom endpoint. Check its catalog and latency, and pick separate models for quick answers and study notes.</p></div>
+        <div><h3>Local models</h3><p>Run Ollama (11434) or LM Studio (1234) over loopback without a key. A key saved for another origin stays there.</p></div>
+      </div>
+      <p>13 presets: OpenAI, Google Gemini, Anthropic Claude, OpenRouter, DeepSeek, SiliconFlow, Qwen, Moonshot Kimi, GLM, Groq, Ollama, LM Studio and Custom.</p>
+      <p class="note">Four protocols: OpenAI Responses, Chat Completions, Gemini REST and Claude Messages. GitHub Models retired on July 30, 2026.</p>
+      <p class="note">Project code is MIT licensed. The bundled ChatGPT sign-in DevKit retains its noncommercial license.</p>
+    </section>
+
+    <section class="trust">
+      <h2>What leaves your device?</h2>
+      <p>When you request an explanation or study notes, the relevant text and limited context go straight to your chosen model. Matching, hovering and reading history make no model calls. There is no developer relay.</p>
+      <dl>
+        <div><dt>On this device</dt><dd>Revisits, keys, credentials, jobs, reading preferences and site switches stay out of library sync.</dd></div>
+        <div><dt>Local Zotero pairing</dt><dd>Pair with a random token to share entries, contexts and notes on the same computer over 127.0.0.1.</dd></div>
+        <div><dt>Optional Google Drive</dt><dd>Authorize access to the private appDataFolder for library sync. Context Reader cannot browse your other files.</dd></div>
+      </dl>
+      <a href="privacy.html#en">Privacy Policy and Google Limited Use →</a>
+    </section>
+  </main>
+  <footer class="wrap"><a href="https://foolish-han.cn/">foolish-han.cn</a><a href="privacy.html#en">Privacy Policy</a><a href="https://github.com/Foolish-Han/ContextReader">GitHub</a><a href="https://github.com/Foolish-Han/ContextReader/issues">Support</a></footer>
+</body>
+</html>

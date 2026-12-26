@@ -53,7 +53,14 @@ npm run test:weread
 
 `extension/public-key.json` 和 `extension/google-oauth.json` 为需要随应用分发的公开配置。扩展 ID 固定为 `hndhiknbifkbmpebjflifdecfpcliddd`，不要随意重新生成。
 
-API Key、OAuth 凭据、`.local`、浏览器 profile、知识库备份和私人调研记录不得提交。公开截图从 `test:ui` 或 `test:marks` 新生成的合成数据回归中挑选，0.8 的批准截图放在 `docs/assets/v0.8/`，不收录浏览器资料、备份或整份测试产物。`npm run verify:repo` 检查受控文件、文档链接和构建版本；本地打包前需要已提交且干净的检出。
+API Key、OAuth 凭据、`.local`、浏览器 profile、知识库备份和私人调研记录不得提交。`npm run verify:repo` 检查受控文件、文档链接和构建版本；本地打包前需要已提交且干净的检出。
+
+### 更新公开截图与官网
+
+1. `npm run build:all` 后运行 `node site/contextreader/capture.mjs`。它使用全新 Chromium 资料和合成词库，截取扩展界面和分享图，不读取现有浏览器资料。不要在日常浏览器上执行回归。
+2. 在 `npm run test:weread`（不加 `--live`）本次生成的隔离结果目录内，截取双页画布，不带测试工具栏：`sips -c 600 1920 --cropOffset 832 0 before-scroll.png --out weread-canvas-highlights.png`。从 `npm run test:zotero` 本次结果中仅取 `zotero-hover-card.png` 和 `zotero-library-tab.png`。不要复制设置页、配对信息、日志或整个结果目录。
+3. 逐张检查后仅将公开 PNG 放到 `docs/assets/v0.9/preview/`，保留旧版归档。换版本目录时同步 `scripts/publication.mjs` 和 `test/publication.test.mjs` 的精确白名单及官网资源路径。
+4. `npm run build:site` 从三页静态 HTML 收集引用，检查本地文件和锚点，在 `dist-site/` 生成独立站点。预览参照[界面检查](ui-review.md)。构建不会部署。
 
 ## 第三方与界面
 

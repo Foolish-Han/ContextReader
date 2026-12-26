@@ -2,6 +2,14 @@
 
 版本按 SemVer 记录。尚未发布的工作以 Issue 和路线图为准，不把计划写成已完成。
 
+## 尚未发布
+
+- 阅读支持 11 种学习语言和 12 种解释语言，可自动识别或固定语言，中文和英文界面独立切换。新增非英语读音、跨来源回看、义项对照和读者控制的四态标记。
+- 增加直读进阶、同页重复减淡、本页定位、Anki Cloze TSV 与 Obsidian Markdown 导出。主动回看足迹留在本机，不同步、不导出。
+- 支持粘贴外部词单或导入 TXT、CSV、TSV（含 Anki 文本导出）和 Markdown，首次阅读即可匹配已有词条，导入不调用模型。
+- 新增 OpenRouter PKCE、Gemini 和 Claude 原生接口、本机免密钥连接与主解释和学习资料分流。记住的 API Key 加密保存并绑定服务源。
+- 扩展网页、视频字幕、微信读书和 Zotero 论文适配。提供中英文静态产品页、可交互阅读示例及与源码对应的数据和商店说明。
+
 ## 0.9.1 — 2026-12-20
 
 - **修复 Zotero 端 ChatGPT 登录回调报错与身份验签失败。** 将本机 OAuth 回调监听切换至 Gecko 内置 `HttpServer` 并增加短时平滑排空与 `state` 校验，消除真实 Chromium 重定向时的 `ERR_EMPTY_RESPONSE` / `ERR_CONNECTION_REFUSED` 以及旧回调误关监听问题；改用 `createLocalJWKSet` + 注入式 `AbortSignal` 超时控制，修复 `jose` 在 Zotero 系统 ESM 下调用 `AbortSignal.timeout()` 导致的验签失败。

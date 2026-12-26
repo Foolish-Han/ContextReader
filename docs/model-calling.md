@@ -1,10 +1,12 @@
 # 模型调用全链路
 
-本页对应 0.9.1。quick 负责解释选中的表达或句段，learn 单独补充词条的学习资料和缺失音标。Chrome 扩展与 Zotero 插件共用同一套后台调用与队列逻辑。
+quick 负责解释选中的表达或句段，learn 单独补充词条的学习资料和缺失读音。Chrome 扩展与 Zotero 插件共用同一套后台调用与队列逻辑。11 种学习语言和 12 种解释语言可以任意搭配。自动识别无法在本机判定时由同一解释请求返回具体语种，不额外调用一次模型。
 
 “划词与句段解释”使用主模型，后台学习资料可以指定第二个模型；留空即跟随主模型。订阅模式的两个模型从该账号目录中选择。阅读语言决定查词目标、读音和页面标记，解释语言决定模型用哪种语言讲解。切换语言不会改写已有笔记。界面语言偏好只保存在本机，不参与模型请求或缓存。
 
 ## 连接与认证
+
+[13 个预设](../src/shared/providers.mjs)包含 OpenRouter、本机服务和自定义入口。ChatGPT 订阅独立于预设。协议字段只有 `responses`、`chat`、`gemini`、`anthropic`；选择授权入口不等于选择了一种新协议。`learnModel` 或 `oauthLearnModel` 只决定后续学习任务的模型。
 
 **原生协议。** Gemini 用 `x-goog-api-key`，不把密钥放进 URL；调用 `models/{model}:streamGenerateContent?alt=sse`，以 `generationConfig.responseJsonSchema` 约束结果，流必须正常 `STOP`。Claude 用 `x-api-key`、`anthropic-version: 2023-06-01` 和 `anthropic-dangerous-direct-browser-access: true` 调用 `/messages`。指定 `tool_choice` 强制返回结构化参数，只拼接选中工具的 `input_json_delta`，不执行工具。两者在收到完整输出后都走同一套本地解释和学习资料校验，错误响应正文不回传到界面。
 
@@ -21,7 +23,9 @@
 
 OpenRouter 使用 S256，随机验证串只在受信任会话中保留最多 10 分钟。Chrome 由 `launchWebAuthFlow` 接收扩展专属回调，Zotero 仅监听随机空闲环回端口和本次随机路径。回调后先销毁会话中的验证串，再向 `/api/v1/auth/keys` 兑换（30 秒超时）；结果仅写入 OpenRouter 源绑定的 API Key 存储，不建立订阅档案。可在 [OpenRouter 管理密钥](https://openrouter.ai/settings/keys)。
 
-授权回执页不携带查询或片段。页面只向后台读取最近一次等待、成功、未授权订阅调用、取消或失败的脱敏结果；仅可信界面可读取，15 分钟后失效。开启新授权会替换旧结果，退出账号清除回执。关闭回执标签不会注销账号。
+Chrome 的 `oauth-result.html` 不携带查询或片段。仅可信界面可读取[八个回执字段](privacy.md)，区分等待、成功、未授权订阅调用、取消或失败，15 分钟后读取失效。成功时可能显示邮箱，不应公开截图。开启新授权替换旧结果，关闭回执标签不会注销账号。
+
+`apiKeyOrigin` 只绑定源，不区分同源不同路径。Chrome 新记住的密钥以 AES-GCM 密文保存在 `chrome.storage.local`，包装密钥位于 `context-reader-api`，独立于 ChatGPT 保险库。旧版明文密钥建议移除后重新保存。OpenRouter 兑换得到的 Key 遵循同样规则。
 
 扩展内完成独立 OAuth，无本机认证助手或推理转发服务：
 

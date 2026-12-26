@@ -1,49 +1,50 @@
 # 数据与权限
 
-## 保存在哪里
+[中文隐私政策](https://foolish-han.cn/products/contextreader/privacy.html#zh) / [Privacy Policy](https://foolish-han.cn/products/contextreader/privacy.html#en)。Chrome 与 Zotero 8–10 默认各自保存数据；模型、同机配对和 Drive 是三条独立的数据路径。没有开发者中转、产品遥测或广告服务。
 
-| 数据 | 位置 | Google 同步 |
+## 本机存储与知识交换
+
+| 数据 | 保存位置 | 进入知识库同步或导出？ |
 | --- | --- | --- |
-| 表达、IPA、资料、语境、句段、人工修订 | 当前 Chrome 扩展 IndexedDB | 连接后同步 |
-| 生成任务与进度 | 本机扩展存储 | 不同步 |
-| API Key | 本次浏览器会话，或用户选择的扩展本地存储；本地保存的 API Key 不由本扩展额外加密 | 不同步 |
-| ChatGPT access/refresh/ID token | 独立扩展 IndexedDB 中的 AES-GCM 密文；明文仅在后台内存中 | 不同步，不导出 |
-| 连接账号的显示名称、邮箱和服务账号标识 | 本机扩展存储，用于识别已连接账号 | 不随知识库同步或导出 |
-| 未完成的 ChatGPT 登录（state/nonce/PKCE） | TRUSTED_CONTEXTS 限制的 `chrome.storage.session`，浏览器退出时清除 | 不同步 |
-| 站点开关与外观 | 本机扩展存储 | 不同步 |
-| Zotero 词库与运行状态 | Zotero 数据目录 `context-reader/`（JSON，原子写入，不接触 `zotero.sqlite`） | 连接后同步（或经 `127.0.0.1` 与 Chrome 联动） |
-| Zotero 凭据（API Key / ChatGPT / Google 令牌） | Zotero 个人资料目录 `context-reader-vault.json`（Gecko NSS `nsISecretDecoderRing` 加密） | 不同步，不导出，不进入 Zotero 数据同步目录 |
+| 词条、语言对、读音、学习资料、句段、原句及附近文字、来源、人工修订、标记状态 | Chrome 扩展 IndexedDB；Zotero 数据目录 `context-reader/`，不写 `zotero.sqlite` | 可以。连接后同步；JSON 是完整知识备份，Anki Cloze TSV 和 Obsidian Markdown 是所选内容 |
+| `revisits` 主动回看记录 | 本机数据的独立顶层字段，不是语境列表 | 否，排除于 Drive、Zotero 环回和所有导出 |
+| `uiLocale`、`readingIntensity`、`readingScaffold`、同页减淡、外观、网站开关、任务、进度 | 本机扩展存储或 Zotero 运行状态 | 否 |
+| API Key（含 OpenRouter）、`apiKeyOrigin`、凭据引用、账号标识和邮箱 | 受限会话或本机凭据和设置存储 | 否 |
+| ChatGPT 令牌、未完成的登录、配对令牌 | 独立凭据库或受限本机会话、连接配置 | 否 |
 
-## 发送什么
+知识库双读 v1/v2，含新字段时按需写入 v2。`stage` 由读者指定：`active` 关注中、`dimmed` 眼熟渐淡、`internalized` 已内化、`paused` 暂隐。后两者隐藏标记，不清除历史。语言与读音包括 `targetLanguage`、`nativeLanguage`、英美 IPA 或 `reading`、`readingKind`、`romanization`；用法包括 `l2Gloss`、`register`、`collocationFrame`、`coreBridge`、`senseRelation`、`matchedSenseId` 和 `registerContrast`。
 
-只有用户明确请求解释、补充资料或重新生成时才调用模型。快速解释包含选区、当前段落内有限上下文、位置提示、页面标题和清理后的来源 URL，不发送整篇文章或完整知识库；学习请求只带表达及相关基础信息。部分不属于已知认证或跟踪参数的 URL 查询内容可能保留。模型服务将按其自身政策处理这些数据，提交前应自行判断是否适合发送。
+打开或悬停已收录词条卡，约 600 毫秒后卡片仍可见，才可将清理过的网址、来源、标题、短句提示和时间写入 `revisits`。按来源和规范网址去重，每词保留最近 20 处，删词级联清理。仅扫描不写入。**回看记录不上传；主动保存的语境及原句可以同步。**
 
-匹配、悬停与历史阅读不调用模型。应用没有单独的产品遥测服务器。
+同机 Chrome 与 Zotero 通过 `127.0.0.1`、随机配对令牌和来源校验交换知识库与删除标记。Google Drive 同步默认关闭；主动连接后仅申请 `https://www.googleapis.com/auth/drive.appdata`，只读写隐藏的 `appDataFolder`，不能列出、读取或更改其他文件。Google 数据的使用和传输遵循 [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy)（含 Limited Use）及 [Chrome 商店用户数据政策](https://developer.chrome.com/docs/webstore/program-policies/policies)，不出售、不用于广告、信用评估或训练通用 AI / ML 模型。
 
-微信读书适配只在阅读路径、网站启用时捕获页面本来正在排版的文字与段落，临时保存在当前页面内存；不请求整本书接口，不持久保存未提交的章节内容。原始段落用于选择有限语境，仍仅在本人点击解释时发送到所选模型。捕获桥不接触微信读书登录凭据或扩展密钥，原生划线与想法仍由微信读书处理。
+## 授权与模型
 
-## Chrome 权限
+- Chrome API Key 默认在 `chrome.storage.session`。新记住的 Key 以 AES-GCM 密文写入 `chrome.storage.local`，不可导出的包装密钥在独立 IndexedDB `context-reader-api`。旧版曾存明文，建议移除再保存。`apiKeyOrigin` 绑定协议、主机及端口；改源不发送旧密钥。仅严格 HTTP 环回可免 Key。
+- OpenRouter OAuth 2.0 PKCE 直接换取用户的 Key，不是 ChatGPT 订阅。一次性验证串仅存于受限会话（Zotero 内存），兑换前即移除。Chrome 使用 `launchWebAuthFlow` 和扩展专属 `chromiumapp.org/openrouter`，Zotero 使用本机随机端口和路径。
+- ChatGPT 令牌在 Chrome 独立 IndexedDB `context-reader-auth` 以 AES-GCM 保存，明文只驻留后台内存。未完成的授权状态只放在受限会话。主动退出移除本机凭据并尝试撤销远程授权。密钥和密文同属浏览器资料，不等于系统钥匙串，不能防御资料被攻陷。
+- Zotero 持久凭据在个人资料目录 `context-reader-vault.json`，由 Gecko NSS `nsISecretDecoderRing` 加密，不进入数据同步目录。
+- 主动查词、解析、收录候选、补资料或重新生成才可能调用模型。13 个预设及独立订阅直连，支持 Responses、Chat Completions、Gemini REST（`x-goog-api-key` 仅进请求头）、Claude Messages（浏览器直连头）。模型、目录和 OpenRouter 兑换拒绝重定向。检查连接只读目录。
+- 解释发送选区、所在句、有限附近文字、位置、标题及清理过的网址（移除已知认证、跟踪参数后，其他查询参数可能保留）。旧词可附至多 3 个义项的 `id`、`label`、`register`，不附历史文章原文。重新生成带待复核的旧解释；学习资料用表达、释义、拆解和相关说明。不自动上传整篇文章或整个知识库。详见[调用边界](model-calling.md)。外部服务按其条款处理数据，使用在线朗读时语音服务也可能处理朗读文字。
 
-- 普通 HTTP/HTTPS 主机权限：实现默认页面匹配、按站点关闭和访问用户配置的模型服务。
-- `storage`：本机偏好、任务与连接配置；受保护数据限制为可信扩展上下文。
-- `scripting`、`activeTab`：注入和检查阅读状态。
-- `contextMenus`：从选区菜单解释。
-- `alarms`：Chrome 运行时唤醒任务和云端同步。
-- `identity`：由 Chrome 发起 Google 授权。
-- `webRequest`：仅监听 `127.0.0.1` 主框架导航，在本次登录标签页中校验准确回调路径、端口和随机 state 后接收 OAuth 结果。不监听文章请求正文。
+## Chrome 权限与站点
 
-Google 仅申请 `drive.appdata`，使用该应用的隐藏数据空间，不提供一般 Drive 文件浏览权限。公开 Client ID 不赋予任何用户数据访问权，仍需本人授权。
+| 权限 | 用途与限制 |
+| --- | --- |
+| `http://*/*`、`https://*/*` | 声明式主机权限。普通网页默认启用，可逐站关闭。匹配已保存内容、响应划选并访问用户选定的服务 |
+| `activeTab`、`scripting`、`contextMenus` | 检查并启用当前页阅读界面，在选区右键菜单提供解释操作 |
+| `storage`、`alarms` | 设置、任务、会话和可选同步调度；local、session 限制为 `TRUSTED_CONTEXTS` |
+| `identity` | 用户发起的 Google Drive 与 OpenRouter 授权 |
+| `webRequest` | 只观察 `127.0.0.1` 主框架导航，接收 ChatGPT 本次授权标签的回调，核对端口、路径、随机 state，不读取文章网络正文 |
 
-本机 Chrome ↔ Zotero 联动同步仅监听 `127.0.0.1` 环回地址，通过随机配对令牌和来源校验保护，只交换知识库 CRDT 载荷，绝不传输 API Key、ChatGPT 或 Google 凭据、任务队列或阅读偏好。
+`oauth-result.html` 不携带查询或片段。只有可信界面可读 `provider`、`status`、`sharing`、`email`、`label`、`errorCode`、`errorMessage`、`completedAt` 八项；成功时可能显示账号邮箱，15 分钟后读取失效。不要公开回执截图。
 
-## Chrome 网上应用店数据使用
+微信读书 MAIN 桥只临时捕获当前排版的 Canvas 文字、坐标和段落，不接触登录凭据。YouTube 仅读页面可见字幕与转写稿，TikTok 仅读可见字幕和描述；悬停可暂停播放，手动操作优先。不调用整书、视频或隐藏字幕轨道接口。扫描、悬停、切换卡片和读取历史都不推理。
 
-扩展只为用户请求的阅读解释、知识保存和可选同步处理相关数据，不向项目开发者运营的服务器发送知识库，也不出售数据或将其用于个性化广告。选区和上下文会在用户明确请求解释时发送至用户选择的模型服务；连接 Google 后，知识库会同步至用户自己的 Drive 应用数据区。
+## 删除与撤销
 
-本扩展对从 Google API 获取的信息的使用和传输遵循 [Chrome Web Store 用户数据政策](https://developer.chrome.com/docs/webstore/program-policies/policies)，包括 Limited Use 要求。项目开发者不会通过本扩展主动读取用户的私人内容；如果用户主动寻求支持，应自行决定是否提供具体资料。
+可以分别删除词条、语境或句段，已连接时同步删除标记。移除本机 Key、[撤销 OpenRouter Key](https://openrouter.ai/settings/keys)、退出 ChatGPT、断开 Drive 互不替代。断开不删除本机或云端副本；可在 [Google 账号](https://myaccount.google.com/permissions)撤销访问，在 Drive 管理应用中删除隐藏应用数据。
 
-## 删除与退出
+卸载 Chrome 扩展或删除个人资料前先导出并确认同步，未确认的离线改动可能丢失。卸载 Zotero 插件后如需彻底清除，另行删除其数据目录中的 `context-reader/` 和个人资料目录中的 `context-reader-vault.json`。导出文件由用户自行保管。真实跨设备恢复仍需单独验收。
 
-在知识库删除表达会删除其语境，已连接时同步删除标记。断开 Google 保留本机知识，停止后续同步；重新连接同账号可继续。移除 API Key、退出 ChatGPT、删除知识库是不同操作。重启浏览器保留已完成的 ChatGPT 登录；主动退出清除对应账号的本机凭据。密钥和密文位于同一浏览器资料，不能把本机加密描述成系统钥匙串或对资料被攻陷的保护。
-
-卸载扩展或删除 Chrome 个人资料会移除本机数据。已确认同步的知识库可在同应用和同账号恢复；尚未确认的离线改动应先等待同步或导出。真实两设备恢复仍在路线图验证项中。
+问题请用 [Issues](https://github.com/Foolish-Han/ContextReader/issues)，漏洞请[私下报告](https://github.com/Foolish-Han/ContextReader/security/advisories/new)。不要公开配对令牌、密钥、账号信息、日志或私人原文。

@@ -15,6 +15,9 @@ flowchart LR
   Sync --> Drive[用户 Google Drive appDataFolder]
   Worker --> Auth[浏览器内 OAuth]
   Auth --> OpenAI[OpenAI 登录与刷新]
+  Worker --> Router[OpenRouter PKCE 换取源绑定密钥]
+  Knowledge <-->|配对后仅知识库| Zotero[同机 Zotero]
+  Card -->|已收录卡片驻留| Local[仅本机回看足迹]
 ```
 
 ## 代码边界
@@ -29,6 +32,7 @@ flowchart LR
 | `zotero` | Zotero 插件 bootstrap、首选项面板（`prefs.xhtml`）与 Fluent 多语言文案 |
 | `vendor/siwc-local` | 固定上游源码、测试、来源记录及原许可；产品的浏览器适配位于 `src/background/oauth.mjs` |
 | `extension` | Chrome manifest 构建输入、稳定公钥、公开 Google 应用 ID、图标和 HTML |
+| `site/contextreader` | 双语静态产品页与隐私页。`build:site` 内联版本、打包本地字体和 Radix 色阶，按页面引用复制审核过的图片，校验静态文件及跨页锚点。官网不连接扩展、账号或模型 |
 | `test` | 单测、PDF 布局与同步测试、模拟网络服务、隔离浏览器与 Zotero 集成验证；真人服务脚本单独使用 |
 
 ## 正文与语境定位
@@ -63,7 +67,7 @@ YouTube 新旧转写面板按句段查词，保存视频链接时附上可确认
 
 英语保留英美两套独立音标；其他语言使用单轨读音（日语假名、中文带调拼音或标准音标），可带拉丁转写。[语音选择](../src/shared/speech.mjs) 优先精确地区和自然语音，中文再考虑简繁分组，只回退到同一语言，没有合适声音则返回空。
 
-标记有关注、渐淡、内化、暂停四态，只有读者主动操作才能改变。后两态不参与正文匹配。扫描不计重逢；仅在读者主动打开或悬停卡片超过 600 毫秒后才可记录回看。记录按词条、来源和规范网址去重，每条保留最近 20 处，删除词条一并清理。来源数、语域数、义项数只在读取时统计。回看不触发同步，也不进入备份。
+`stage` 有 `active`（关注中）、`dimmed`（眼熟渐淡）、`internalized`（已内化）、`paused`（暂隐）四态，只有读者主动操作才能改变。后两态不参与正文匹配。扫描不计重逢；已收录卡片打开约 600 毫秒后仍可见，才通过 `CR_RECORD_REVISIT` 写入顶层 `revisits`。记录按词条、来源和规范网址去重，每词保留最近 20 处，删词一并清理。Memory Echo 在读取时结合已存语境和本机足迹计算来源数与上次来源。回看不触发同步，也不进入备份或学习导出。
 
 ## 知识库与重新生成
 

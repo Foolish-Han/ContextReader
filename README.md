@@ -3,154 +3,152 @@
 [![CI](https://github.com/Foolish-Han/ContextReader/actions/workflows/ci.yml/badge.svg)](https://github.com/Foolish-Han/ContextReader/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Foolish-Han/ContextReader)](https://github.com/Foolish-Han/ContextReader/releases/latest)
 
-在英文网页与 Zotero 学术论文中理解词句，保留属于自己的用法与语境积累。
+**在原文里理解词句，换个语境再遇见。熟了，让标记安静退场。**
 
-A local-first contextual English reading companion for Chrome and Zotero (8–10): asynchronous LLM explanations, a shared personal knowledge library, local Chrome ↔ Zotero sync, and Google Drive sync.
+A local-first reading companion for Chrome and Zotero 8–10. Look up a phrase where you find it, recall where you saw it last, and hide the highlight when you no longer need it.
 
-[Chrome 商店安装](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) | [GitHub 下载（Chrome + Zotero）](https://github.com/Foolish-Han/ContextReader/releases/latest) | [官网](https://foolish-han.cn/products/contextreader/) | [隐私政策](https://foolish-han.cn/products/contextreader/privacy.html) | [使用与排错](docs/troubleshooting.md) | [开发指南](docs/development.md) | [路线图](docs/roadmap.md) | [反馈问题](https://github.com/Foolish-Han/ContextReader/issues/new/choose)
+[Chrome 商店安装](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) | [下载 Chrome 与 Zotero](https://github.com/Foolish-Han/ContextReader/releases/latest) | [中文官网](https://foolish-han.cn/products/contextreader/) | [English](https://foolish-han.cn/products/contextreader/en.html) | [产品哲学](docs/philosophy.md) | [隐私](docs/privacy.md) | [排错](docs/troubleshooting.md) | [开发](docs/development.md) | [路线图](docs/roadmap.md)
 
-## 阅读流程
+![划词后在原文旁阅读常用义、此处含义和用法](docs/assets/v0.9/preview/hero-reading-light.png)
 
-1. 划选单词或短语，点“查词并收录”。先看到常用释义和此处含义，学习资料随后补齐。如果只想弄懂所在句，改点“解析所在整句”。
-2. 划选一段文字，点“解析所选句段”保存该范围的笔记；如果想读完整的一句，点“扩至所在整句”。句段中的候选表达可以逐项收录。关闭浮框或文章，已提交的任务仍会继续。
-3. 下次遇到标记，悬停即可查看已保存的解释。同一处命中多个表达或句段时，点击卡片顶部的标签切换。展开“用法与历史”可看例句和原文；遇到新的用法，用“解释此处”另存一条语境。
+## 为什么是「语境」
 
-单词、专名、短语与复合词分别显示英式和美式音标。点音标可听对应发音：浏览器优先选择自然的英文语音，跳过特效音，在线语音不可用时改用本机语音。多词表达可展开“逐词拆解”，表达和句段释义可以复制。
+上周读报道，航空公司用期货 **hedge against rising fuel costs**。今天读论文，作者却在 **hedge a claim**。前者对冲风险，后者给结论留余地。值得留下的，不只是 `hedge` 的两条译文，还有让你看懂区别的那两句话。
 
-在知识库可搜索释义、原句或拆解，按表达类型或缺音标状态筛选，按最近更新、语境数或字母排序。按 `/` 跳到搜索框，用方向键浏览列表。可手动修订释义和英美音标，单独删除一条历史语境或句段笔记，也可暂停标记、导入和导出备份。
+1. **读什么、问哪里，由你决定。** 不铺开全文对译，也不用通用词频猜生词。
+2. **在不同地方遇见，比在一页重复更有用。** 区分来源、语域和义项，不把出现次数换成熟练度分数。
+3. **把注意力还给正文。** 提示可以变淡、消失、再恢复。收藏和悬停都不等于掌握。
+4. **先回想，再揭晓。** 先给来源和原句线索，想不起来就看答案，不制造打卡和复习债。
+5. **保留完整搭配。** 把词形、读音、语域和原句放在一起，下一次能认出整个表达。
 
-工具栏弹窗实时显示本页识别数与进行中任务数，可暂隐或恢复本页标记，不影响网站启用状态。普通 HTTP / HTTPS 网页默认启用，可逐站停用。八种标记随网页的阅读底色切换浅深配色：单词是金黄实线，短语与复合词是靛蓝双线，重叠部分是金底靛蓝双线，已解句段是青色实线。任务状态见弹窗图例。扫描、悬停、切换标签和翻历史都不调用模型。
+[五条原则与研究出处](docs/philosophy.md)
 
-在 X（Twitter）上，从信息流预览打开帖子详情后，原文和选区位置能对上时会认出同一语境，不必再查一次。微信读书网页版支持在原阅读页划选、标记和悬停；使用原生划线或写想法时，语境卡片会让位。微信读书适配依赖可读取的 Canvas 文字和排版段落，图片、扫描页和不可读字形无法定位。
+## 从划词到退场
+
+**A / 第一次卡住。** 划选词或短语，点「查词并收录」。先看常用义和此处含义，学习资料随后补齐。也可以只解析选中的句段或扩至所在整句，候选表达要逐项确认才收录。普通划选不产生模型请求。
+
+**B / 换个语境重逢。** 已保存的表达自动标记，悬停时 Memory Echo 带回上次的来源。默认「理解优先」直接看释义；「直读进阶」先看目标语短释和原句，停在揭晓按钮上、点击或按空格再看答案。新用法点「解释此处」追加语境，旧义项仍在。匹配、悬停和翻历史不调用模型。
+
+**C / 不再需要提醒。** 三档强度控制整页标记，默认同页只在初次出现时完整标记。单个词条的 `stage` 只由你改，随时可逆：
+
+| 状态 | 原文效果 |
+| --- | --- |
+| `active` 关注中 | 单词金黄实线，短语与复合词靛蓝双线 |
+| `dimmed` 眼熟渐淡 | 只留微线，仍可悬停 |
+| `internalized` 已内化 | 不再标记，仍可主动划词或在库中查看 |
+| `paused` 暂隐 | 暂停提示，保留记录，不表示掌握 |
+
+已有词单可在「知识库 → 导入」粘贴，或选择 TXT、CSV、TSV（含 Anki 文本导出）和 Markdown（MD），导入、匹配和悬停都不调用模型，点「解释此处」才补上真实语境。
+
+在工具栏点词条定位本页各处复现；知识库可按语言、状态、来源或义项筛选，按 `/` 搜索，人工修订读音和释义。JSON 用于备份；Anki Cloze TSV 和 Obsidian Markdown 用于带走选中的语境。
+
+## 在哪里读
+
+| 场景 | 可以做什么 | 边界与降噪 |
+| --- | --- | --- |
+| 普通网页、技术文档 | HTTP / HTTPS 默认开启，支持逐站关闭 | 避开编辑区；Chrome 内部页与内置 PDF 不可注入 |
+| GitHub、arXiv HTML | 阅读标题、Markdown 和论文正文 | 避开文件树、Diff 代码、侧栏和数学公式 |
+| Wikipedia、Substack、Hacker News | 阅读条目、文章和评论 | 区分正文与导航、推荐和操作区 |
+| X、Reddit、Facebook、Instagram | 跟随虚拟列表、展开帖文和讨论串 | X 预览与详情能核对同一处原文才复用；跳过侧栏和读屏噪声 |
+| YouTube、TikTok | 可见字幕、YouTube 转写稿、TikTok 描述 | 悬停字幕暂停，移开只恢复本次暂停的视频；手动播放优先，不下载字幕轨 |
+| 微信读书网页版 | 横版双栏、竖版滚动，缩放后标记跟随画布 | 让位给原生划线和写想法；只用可读排版，不猜图片文字 |
+| Zotero 8–10 | PDF、EPUB、阅读模式与快照；从语境回跳原页 | 还原跨行断词和连字，跳过可识别的参考文献，不改写 PDF 文字层 |
+
+Quora 和 Medium 的自动验收受人机验证阻断，尚未完成真机全链路验证。
+
+## 11 种学习语言 × 12 种解释语言
+
+`targetLanguage` 可固定或自动识别。英语、日语、西班牙语、法语、德语、韩语、俄语、葡萄牙语、意大利语、中文、阿拉伯语都可作学习或解释语言；`nativeLanguage` 中中文分简体和繁体。支持英语解释英语等单语组合。`uiLocale` 默认随解释语言切换（中文用简中，其余用英文），也可手动固定。切界面不重做解释。
+
+- 英语分别显示英美 IPA；其他语言按需使用假名、带调拼音或单轨音标与转写。朗读取决于设备可用语音。
+- 中英混排按文字系统分界；匹配 `l’arbre` 中的 `arbre` 和 `dell’arte` 中的 `arte`。日文、中文单字另核对分词边界，阿拉伯语独立从右向左排版。
+
+## 连接自己的模型
+
+| 路径 | 使用方式 |
+| --- | --- |
+| ChatGPT 订阅 | 点 **Continue with ChatGPT**，在 OpenAI 页面授权。模型目录和推理资格取决于账号；失败不自动改走付费 API |
+| OpenRouter | **Sign in with OpenRouter** 通过 OAuth 2.0 PKCE 直接换取自己的 Key，使用 OpenRouter 额度 |
+| API Key | 选预设或自定义地址。支持 OpenAI Responses、Chat Completions、Gemini REST、Anthropic Claude Messages 四种协议 |
+| 本机模型 | Ollama 和 LM Studio 的 HTTP 环回地址可免 Key，不把其他源的密钥带到本机端口 |
+
+**13 个预设**（包含本机和自定义，不另计 ChatGPT）：OpenAI、Google Gemini、Anthropic Claude、OpenRouter、DeepSeek、硅基流动 SiliconFlow、阿里云百炼 Qwen、Moonshot Kimi、智谱 GLM、Groq、Ollama、LM Studio、自定义服务。GitHub Models 已于 2026-07-30 退役。
+
+`apiKeyOrigin` 把密钥绑定到协议、主机和端口。检查连接只读模型目录及耗时，不证明推理额度可用。`learnModel` 留空时跟随主模型，也可分开选择。新词一般先解释、再补资料；后台并发 2，学习请求最多占 1 个位置。关闭文章不取消任务，已发出却未确认的请求需明确重试。[请求内容、认证与缓存](docs/model-calling.md)
+
+## 安装与配对
+
+1. 用 [Chrome 商店](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) 安装，或从 [Releases](https://github.com/Foolish-Han/ContextReader/releases/latest) 下载 `context-reader-版本号.zip`，解压到固定目录，在 `chrome://extensions` 开启开发者模式并加载其中的 `dist`。在设置连接模型，刷新文章。
+2. 需要读论文时，在 Zotero「工具 → 插件 → 从文件安装插件」选择同一发行页的 `context-reader-zotero-版本号.xpi`。插件可单独使用；模型连接需在 Zotero 另行设置。
+3. 需要共享时，打开 Zotero 的语境设置，展开「本机 Chrome 扩展联动同步」，将地址和随机配对令牌填入 Chrome 设置的「本机 Zotero 联动同步」。不要公开配对令牌。跨设备 Drive 配置见 [Google 接入](docs/google-sync-setup.md)。
+
+**换安装渠道前先备份。** 商店版 `banjmjolcpgknnlnkkbghnegkenohofp` 与手动版 `hndhiknbifkbmpebjflifdecfpcliddd` 的存储和登录相互独立。保留旧版，在新版导入 JSON 并确认完整后再移除旧版。这里介绍的是当前源码；已发布功能以对应版本的更新记录为准。
+
+## 数据去向与许可
+
+| 仅本机 | 同机配对，可选 | Google Drive，可选 |
+| --- | --- | --- |
+| 回看足迹 `revisits`、密钥、登录、任务、外观、阅读和网站偏好 | `127.0.0.1` 双向交换词条、语境、笔记和删除标记 | 只申请 `drive.appdata`，在隐藏的 `appDataFolder` 同步知识库，不读其他文件 |
+
+主动请求时，选区、有限上下文和来源直发所选模型。已有表达最多附 3 条义项摘要，不附旧文章原文。没有开发者中转服务。[数据与权限](docs/privacy.md) / [Privacy Policy](https://foolish-han.cn/products/contextreader/privacy.html#en)
+
+[MIT](LICENSE) 仅覆盖项目自有代码。随附的 ChatGPT 登录 DevKit 与适配运行时保留[原非商业许可](vendor/siwc-local/LICENSE)，完整发行包不等于全部可商用。另见[第三方许可与来源](THIRD_PARTY_NOTICES.md)。
 
 ## 界面预览
 
-截图来自 0.8.0 的隔离浏览器回归，使用测试原文、模拟模型和示例账号。
+以下为隔离环境中的合成文章、示例词库和测试服务，不代表真实账号授权或模型效果。
 
-![知识库中的表达列表、音标和用法](docs/assets/v0.8/library-light.png)
+![直读进阶的来源与原句线索](docs/assets/v0.9/preview/reencounter-memory-echo.png)
 
 <details>
-<summary>划选、悬停与句段解析</summary>
+<summary>知识库、渐淡退场、日语读音和工具栏</summary>
 
-![划词后可查词或解析整句](docs/assets/v0.8/reading-selection.png)
-![阅读浮框的音标、此处含义和用法](docs/assets/v0.8/reading-expanded-light.png)
-![句段解析及候选表达](docs/assets/v0.8/reading-passage.png)
+![在历史中对照同一表达的不同义项](docs/assets/v0.9/preview/library-reencounter-light.png)
+![不同标记状态与同页重复减淡](docs/assets/v0.9/preview/fading-stages-comparison.png)
+![日语假名与罗马音](docs/assets/v0.9/preview/multilingual-ja-fr-card.png)
+![本页复现与定位](docs/assets/v0.9/preview/toolbar-popup-light.png)
 
 </details>
 
 <details>
-<summary>逐词拆解、深色模式、设置与工具栏</summary>
+<summary>字幕、微信读书画布与 Zotero 论文</summary>
 
-![知识库的逐词拆解](docs/assets/v0.8/library-breakdown-light.png)
-![深色知识库](docs/assets/v0.8/library-dark.png)
-![模型连接设置，显示模拟账号](docs/assets/v0.8/settings-connected-light.png)
-![工具栏弹窗的本页计数、标记开关和八种标记图例](docs/assets/v0.8/toolbar-popup-light.png)
+![合成播放器字幕与转写稿](docs/assets/v0.9/preview/youtube-captions-hover.png)
+![微信读书双页合成画布上的同词高亮](docs/assets/v0.9/preview/weread-canvas-highlights.png)
+![Zotero 论文悬停卡](docs/assets/v0.9/preview/zotero-hover-card.png)
+![Zotero 原生知识库标签页](docs/assets/v0.9/preview/zotero-library-tab.png)
 
 </details>
 
 <details>
-<summary>Zotero 论文阅读与跨端同步（0.9.0）</summary>
+<summary>模型预设、OpenRouter 登录、授权回执与深色模式</summary>
 
-截图来自 0.9.0 的 Zotero 10 隔离资料集成回归，使用合成论文、模拟模型与测试词库。
-
-![Zotero PDF 单词、短语、跨行断词高亮并跳过参考文献](docs/assets/v0.9/zotero-pdf-highlights.png)
-![Zotero 悬停浮框零模型调用展示释义与英美音标](docs/assets/v0.9/zotero-hover-card.png)
-![Zotero 原生知识库标签页与本机联动状态](docs/assets/v0.9/zotero-library-tab.png)
-![Zotero 阅读与同步设置标签页](docs/assets/v0.9/zotero-settings-tab.png)
+![直连模型设置](docs/assets/v0.9/preview/settings-providers-light.png)
+![OpenRouter 授权入口](docs/assets/v0.9/preview/settings-openrouter-light.png)
+![授权回执成功状态](docs/assets/v0.9/preview/oauth-result-complete-dark.png)
+![深色阅读卡](docs/assets/v0.9/preview/hero-reading-dark.png)
+![深色知识库](docs/assets/v0.9/preview/library-reencounter-dark.png)
 
 </details>
 
-## 安装
+## 架构、开发与验证
 
-推荐直接通过 [Chrome 网上应用店](https://chromewebstore.google.com/detail/banjmjolcpgknnlnkkbghnegkenohofp) 安装（扩展 ID：`banjmjolcpgknnlnkkbghnegkenohofp`），也可通过 GitHub Release 手动安装。两种模型连接方式均只需要 Chrome，无需运行认证脚本或本机服务。
+`src/content/` 匹配和定位原文，`src/ui/` 渲染跨端界面，`src/background/` 处理模型、任务与同步，`src/shared/` 管理知识、语言和合并，`src/zotero/` 连接论文阅读器，`site/contextreader/` 存放中英文静态官网。[架构与数据流](docs/architecture.md) / [界面与验证范围](docs/ui-review.md)
 
-1. 从 [Releases](https://github.com/Foolish-Han/ContextReader/releases/latest) 下载 `context-reader-版本号.zip`，解压到长期使用的目录。
-2. 打开 `chrome://extensions`，开启“开发者模式”，点击“加载已解压的扩展程序”，选择解压目录里的 `dist`。
-3. 打开扩展设置，选择下方一种模型连接方式。刷新英文文章，划选词句即可使用。
-
-升级时保留同一个安装目录与扩展 ID，在扩展管理页重新加载，再刷新文章。源码使用者按[开发指南](docs/development.md)构建主目录的 `dist`。Chrome 内部页、扩展页、内置 PDF 等受保护页面无法注入。
-
-GitHub 手动安装版与商店版的扩展 ID 不同，本机数据和登录不会自动共享。切换版本前，先从旧版知识库导出备份并保留旧版；在新版导入备份，按需重新连接账号，确认数据完整后再处理旧版。真实账号的跨版本 Drive 同步尚未完成验证。
-
-### Zotero 论文插件（Zotero 8–10）
-
-1. 从 [Releases](https://github.com/Foolish-Han/ContextReader/releases/latest) 下载 `context-reader-zotero-版本号.xpi`。
-2. 在 Zotero 中打开「工具 → 插件 → 齿轮图标 → 从文件安装插件」，选择下载的 `.xpi`。
-3. 通过「工具 → 语境 Context Reader → 模型与同步设置」配置 API Key 或 ChatGPT 订阅；在 PDF 阅读器划选词句即可查词并收录，悬停已标词句零调用回看语境，点击工具栏「语境高亮」随时开关高亮。
-4. **与同机 Chrome 共享词库：** 在 Zotero 语境设置页展开「本机 Chrome 扩展联动同步」复制配对令牌，粘贴到 Chrome 扩展「设置 → 云端同步 → 本机 Zotero 联动同步」，即可经由 `127.0.0.1` 双向同步（仅同步知识库，不传输任何凭据或任务）；也可在两端配置同一 Google Cloud 项目的 OAuth 客户端经 Google Drive 跨设备同步。
-
-### API Key
-
-填写 API Key、服务地址、模型名称和请求协议。支持 OpenAI Responses 和兼容的 Chat Completions。
-
-API Key 使用对应服务的 API 额度。默认只保存到浏览器退出；可选择保存在当前设备。检查连接读取服务目录，实际解释验证所选模型。
-
-### ChatGPT 订阅
-
-在设置点击 **Continue with ChatGPT**，本人在 OpenAI 页面完成登录和订阅授权。模型目录来自账号，默认优先 `gpt-6-luna`；不会自动升级到强模型。
-
-扩展后台处理 OAuth 回调、身份验证和凭据刷新，模型请求直接发送到 OpenAI。登录凭据以 AES-GCM 密文保存在扩展独立数据库中，重启浏览器后自动恢复；访问凭据过期后自动刷新，只有授权失效或上次刷新结果不确定时才需重新登录。明文凭据只在后台内存中，不进入页面消息、知识库导出或 Drive。主动退出会移除本机凭据并尝试撤销远程会话。
-
-浏览器内回调接收使用 Chrome `webRequest`，已通过隔离 Chrome 与模拟 OpenAI 服务验证。真实 OpenAI 登录和订阅额度仍需本人手动验收，不能由模拟结果推断。
-
-**许可边界：** 项目自有代码使用 MIT；ChatGPT 登录使用的 DevKit 及其适配运行时保留原有[非商业许可](vendor/siwc-local/LICENSE)。完整发行包包含该组件，不能把 MIT 理解成对 DevKit 的商用授权。详见[第三方许可](THIRD_PARTY_NOTICES.md)。订阅调用是否可用仍取决于账号与服务授权。
-
-## Google Drive 自动同步
-
-首次在设置点击“连接 Google Drive”，本人登录并授权。此后新增、修订和删除约 2 秒后自动提交；Chrome 运行期间每分钟检查云端，启动时恢复检查。
-
-- 同步表达、英美音标、逐词拆解、学习资料、语境历史和句段笔记，存放在自己的 Drive `appDataFolder`。
-- 本机保留离线缓存。断网或上传失败时改动继续保留，未确认写入不会显示已同步。
-- API Key、ChatGPT 凭据、网站偏好、外观和生成队列不参与同步。
-- 应用已包含公开 OAuth Client ID。普通用户无需创建开发者项目；维护者的配置与 Google Testing/Production 限制见[Google 接入](docs/google-sync-setup.md)。
-
-## 调用和任务边界
-
-解释和学习资料是两个独立的单轮请求，不是不断追加的长对话。模型获得选区、有限的附近原文和来源；不会收到整篇文章或整个知识库。完整请求与提示词见[调用链路](docs/model-calling.md)。
-
-后台最多并发 2 个请求，优先短解释，学习资料最多占 1 个位置。完全退出 Chrome 会停止运行；未发送任务下次恢复，已发送但结果未确认的任务需要明确重试，避免静默重复消耗额度。
-
-## 开发与验证
-
-源码开发需要 Node.js 22.22.2+（22.x）、24.15.0+（24.x）或 26+。使用已构建的浏览器扩展无需 Node.js。
+使用 Node.js 22.22.2+（22.x）、24.15.0+（24.x）或 26+。安装发行包不需要 Node.js。
 
 ```sh
 git clone https://github.com/Foolish-Han/ContextReader.git
 cd ContextReader
-npm ci
-npm run build:all
-npm test
-npm run test:auth
-npm run verify:repo
-```
-
-`npm run build` 构建 Chrome 扩展到根目录 `dist`，`npm run build:zotero` 构建 Zotero 插件到 `dist-zotero/context-reader-zotero-版本号.xpi`（带 `.sha256`）。已安装 Zotero 10 的本机还可运行 `npm run test:zotero` 进行隔离资料端到端集成测试。
-
-浏览器回归在隔离 Chrome 中运行，使用模拟模型和 Google 服务，不使用真人账号或额度：
-
-```sh
+npm ci && npm run build:all && npm test && npm run test:auth && npm run verify:repo
 npx playwright install chromium
-npm run test:ui
-npm run test:marks
-npm run test:cloud
-npm run test:async
-npm run test:auto
-npm run test:oauth
-npm run test:weread
+npm run test:ui && npm run test:marks && npm run test:weread
+npm run test:cloud && npm run test:async && npm run test:oauth && npm run test:auto
+npm run test:zotero  # 需本机安装 Zotero
+npm run build:site   # 只生成 dist-site/，不部署
+npm run package:store  # 从干净提交生成商店 ZIP，不上传
 ```
 
-CI 在 Linux、macOS、Windows 的 Node.js 22/24 上执行同一套构建、单测和打包检查，并在三个系统上运行七套浏览器回归。[验证范围](docs/ui-review.md)区分浏览器模拟服务验收与真人服务验收。
+浏览器回归使用隔离资料和模拟服务，不能代替真人授权或跨设备恢复验收。`npm run deploy:site` 会写入生产站点，只在明确获准发布时执行。详见[开发指南](docs/development.md)、[商店资料](CHROMEWEBSTORE.md)和[发布指南](docs/releases.md)。
 
-## 项目管理
-
-[工作看板](https://github.com/users/Foolish-Han/projects/1/views/2) 维护 Todo / In Progress / Done；已建立真实跨设备同步、公开安装与浏览器内 ChatGPT 授权三项后续验收任务。
-
-- [路线图与验收条件](docs/roadmap.md)：已交付能力、待验证项和后续边界。
-- [Issues](https://github.com/Foolish-Han/ContextReader/issues)：用 Bug / 功能模板反馈，附复现步骤并移除凭据与私人原文。
-- [贡献指南](CONTRIBUTING.md)：分支、PR、测试与代码约定。
-- [更新记录](CHANGELOG.md)和[发布指南](docs/releases.md)：标签发布、构建与校验。
-- [安全政策](SECURITY.md)和[数据说明](docs/privacy.md)：数据流、权限、报告方式。
-
-## 许可证
-
-[MIT](LICENSE) 适用于项目自有代码。第三方 DevKit、字体、图标、技能和品牌资产分别保留原许可，范围与例外以 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 为准。
+[工作看板](https://github.com/users/Foolish-Han/projects/1/views/2) | [Issues](https://github.com/Foolish-Han/ContextReader/issues) | [贡献指南](CONTRIBUTING.md) | [更新记录](CHANGELOG.md) | [安全报告](SECURITY.md)
