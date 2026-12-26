@@ -1,8 +1,8 @@
 import {norm, safeUrl, locateOccurrence, extractSentence, selectionKind} from '../shared/core.mjs';
 import {normalizeMap,literalRanges} from '../shared/text.mjs';
 
-// All coordinates entering this module are canvas bitmap coordinates. Returned
-// rectangles use viewport CSS pixels, like WeRead's native .wr_selection boxes.
+// Captured glyphs use canvas bitmap coordinates. Selection rectangles use
+// viewport CSS pixels, like WeRead's native .wr_selection boxes.
 const LIMIT = 16000;
 const finite = Number.isFinite;
 const median = values => { const sorted = [...values].sort((a,b)=>a-b); return sorted[Math.floor(sorted.length/2)] || 0; };
@@ -164,12 +164,28 @@ function validRange(scope, start, end) {
   return !!scope&&typeof scope.text==='string'&&Number.isInteger(start)&&Number.isInteger(end)&&start>=0&&end>start&&end<=scope.text.length;
 }
 
-/** Measured Latin runs have character boundaries. Other runs remain indivisible. */
-export function rectsForWeReadRange(scope, start, end) {
+/** Native selection uses viewport boxes; paint stays in the bitmap's coordinate system. */
+export function rectsForWeReadRange(scope, start, end, {bitmap=false}={}) {
   if(!validRange(scope,start,end))return [];
-  const glyphs=scope.glyphs.filter(g=>g.start<end&&g.end>start);
-  if(glyphs.some(g=>g.clipped||g.start<start||g.end>end))return [];
-  return scope.lines.map(line=>union(glyphs.filter(g=>line.glyphs.includes(g)).map(g=>g.rect))).filter(Boolean);
+  const rows=[];
+  for(const line of scope.lines){
+    if(line.end<=start)continue;
+    if(line.start>=end)break;
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+    for(const glyph of line.glyphs){
+      if(glyph.end<=start)continue;
+      if(glyph.start>=end)break;
+      // Measured Latin runs have character boundaries. Other runs remain indivisible.
+      if(glyph.clipped||glyph.start<start||glyph.end>end)return [];
+      const {x,y,width,height}=bitmap?glyph:glyph.rect;
+      left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,x+width);bottom=Math.max(bottom,y+height);
+    }
+    if(left===Infinity)continue;
+    const rect=rectangle({left,top,width:right-left,height:bottom-top});
+    if(bitmap){rect.start=Math.max(start,line.start);rect.end=Math.min(end,line.end);}
+    rows.push(rect);
+  }
+  return rows;
 }
 
 function compositeScope(scopes) {

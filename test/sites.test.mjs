@@ -179,7 +179,10 @@ test('Reddit list URLs come from the owning post and cannot point to another ori
 
 test('site noise selectors leave article prose and comments available',()=>{
   for(const [host,content,noise] of [
-    ['reddit.com','<div slot="comment">Reply</div>','<aside>Rail</aside><faceplate-screen-reader-content>Vote</faceplate-screen-reader-content><div slot="credit-bar">Author</div>'],
+    ['reddit.com','<p slot="comment" class="text-neutral-content-weak">Reply</p>',`<aside>Rail</aside>
+      <faceplate-screen-reader-content>Vote</faceplate-screen-reader-content><div slot="credit-bar">Author</div>
+      <time>2 days ago</time><faceplate-timeago>Yesterday</faceplate-timeago>
+      <p class="text-caption-1 text-neutral-content-weak">Promoted summary</p>`],
     ['github.com','<p class="markdown-body">README</p>','<div class="react-directory-row">File</div><span class="blob-code-inner">Diff</span><span class="react-code-text">Source</span><a class="btn">Edit</a>'],
     ['arxiv.org','<p class="ltx_para">Paper</p>','<span class="ltx_cite">Ref</span><div class="ltx_bibliography">References</div>'],
     ['en.wikipedia.org','<p>Article</p>','<ol class="references">References</ol><div class="infobox">Info</div><span class="mw-editsection">Edit</span>'],

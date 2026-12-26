@@ -7,6 +7,7 @@ import {join,resolve} from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import {extensionId} from '../src/shared/extension-id.mjs';
+import {markPalette} from '../src/shared/marks.mjs';
 import {clickCardControl} from './card-pointer.mjs';
 
 const live=process.argv.includes('--live');
@@ -26,12 +27,14 @@ const report={productionAdapter:true,realWeRead:live,realLlm:false,personalProfi
 const pass=name=>{report.checks.push(name);console.log('PASS '+name);};
 const submitted=[];let calls=0,quickCalls=0,learningCalls=0,context,page,library,learningObserved;
 const learningRequest=new Promise(resolve=>{learningObserved=resolve;});
+const quickResponse=Promise.withResolvers();
 const fixture=`<!doctype html><meta charset="utf-8"><title>WeRead native-selection fixture</title>
 <style>
 body{margin:0;background:#fafafa;color:#242424;font:16px system-ui}header{padding:14px 24px;display:flex;gap:16px;align-items:center}button,a,textarea{font:inherit}button{padding:8px}main.readerChapterContent{margin:8px 24px}.renderTargetCanvasContainer{display:flex;gap:32px;flex-wrap:wrap}canvas{width:440px;height:570px;max-width:calc(100vw - 48px);background:#fff;border-radius:8px}#preRenderContainer{position:absolute;left:-10000px;top:0;width:440px}.wr-translation{display:none}.reader_toolbar_container{position:fixed;display:flex;width:330px;height:56px;z-index:30;background:#303236;color:white;border-radius:10px;box-shadow:0 3px 14px #0003}.reader_toolbar_container button{width:110px;border:0;background:none;color:inherit}.wr_selection{position:fixed;pointer-events:none;background:#478ce84a;z-index:12}.fixture-native-saved-mark{position:fixed;pointer-events:none;border-bottom:2px solid #d7a000;z-index:11}.reader_float_review_writer{position:fixed;inset:180px 24px auto;z-index:40;background:#fff;color:#242424;padding:20px;box-shadow:0 0 0 9999px #0005}.reader_float_review_writer[hidden]{display:none}.reader_float_review_writer textarea{display:block;width:calc(100% - 20px);min-height:100px;margin:12px 0}.dark{background:#17191b;color:#eceef0}.dark canvas{background:#111315}.dark .reader_float_review_writer{background:#272a2d;color:#eceef0}
 </style>
 <header><button id="next">Next page</button><button id="redraw">Redraw</button><button id="reset">Reset bitmap</button><a id="fixture-link" href="#native-link">Native link</a><span id="native-count">Native marks: 0</span></header>
 <main class="readerChapterContent"><div class="renderTargetCanvasContainer"><canvas width="880" height="1140"></canvas><canvas width="880" height="1140"></canvas></div></main>
+<div class="reader_float_search_panel_wrapper" style="position:fixed;inset:0;pointer-events:none"><div class="wr_mask" hidden></div></div>
 <div id="preRenderContainer" class="preRenderContainer"><div id="preRenderContent" class="preRenderContent"></div></div><div id="native-selection"></div>
 <div class="reader_float_review_writer" hidden><label>Native thought draft<textarea class="reader_float_review_writer_editor_textarea" placeholder="写下这一刻的想法"></textarea></label><button id="close-native-writer">Close native draft</button></div>
 <script>
@@ -62,7 +65,7 @@ const server=http.createServer(async(req,res)=>{
  try{
   const input=JSON.parse(body),learning=input.text?.format?.type==='json_object';
   const payload=JSON.parse(input.input.slice(input.input.indexOf('{')));calls++;
-  if(learning){learningCalls++;learningObserved();}else{quickCalls++;submitted.push(payload);}
+  if(learning){learningCalls++;learningObserved();}else{quickCalls++;submitted.push(payload);if(!live)await quickResponse.promise;}
   const selected=payload.selected||'fortune';
   const data=learning?{usage:'仅用于验证的学习资料',memory:'合成记忆',etymology:'',etymologySource:'',examples:[{english:'A small fortune.',chinese:'一笔财富。'},{english:'Good fortune.',chinese:'好运。'}]}:{kind:payload.kind,expression:{canonical:selected,surface:selected,kind:selected.includes(' ')?'phrase':'word',ipaUK:'',ipaUS:'',partOfSpeech:'名词',baseMeanings:['合成测试释义'],meaning:'合成测试语境义',note:'本地模拟响应。'},meaning:'用于验证划词流程的合成解释。',explanation:'这是本地测试服务的响应。',uncertainty:'',candidates:[]};
   res.writeHead(200,{'Content-Type':'text/event-stream','Access-Control-Allow-Origin':'*'});res.end('data: '+JSON.stringify({type:'response.output_text.delta',delta:JSON.stringify(data)})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:1,output_tokens:1}}})+'\n\n');
@@ -70,7 +73,15 @@ const server=http.createServer(async(req,res)=>{
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const api='http://127.0.0.1:'+server.address().port;
 const rpc=(type,payload={})=>library.evaluate(async({type,payload})=>{const r=await chrome.runtime.sendMessage({type,payload});if(!r?.ok)throw new Error(r?.error||'No extension response');return r.data;},{type,payload});
-const mirrorMarks=()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.startContainer.parentElement.closest('#context-reader-weread-text')).map(r=>({text:r.toString(),rect:r.getBoundingClientRect().toJSON()}));
+const mirrorMarks=()=>[...document.querySelectorAll('[data-cr-weread-mark="known"]')].map(row=>({
+ text:[...row.children].map(run=>run.dataset.crInk).join(''),rect:row.getBoundingClientRect().toJSON()
+}));
+const fortuneMarked=count=>{
+ const rows=[...document.querySelectorAll('[data-cr-weread-mark="known"]')];
+ const hits=rows.filter(row=>[...row.children].map(run=>run.dataset.crInk).join('')==='fortune');
+ return count?hits.length===count:hits.length>0;
+};
+const rgb=hex=>'rgb('+hex.slice(1).match(/../gu).map(c=>parseInt(c,16)).join(', ')+')';
 async function card(){await page.locator('#context-reader-host').waitFor({timeout:5000});for(let attempt=0;attempt<150;attempt++){const frame=page.frames().find(f=>f.url().startsWith(origin+'/card.html'));if(frame&&await frame.locator('#close').count()){await frame.locator('.loading-text').waitFor({state:'detached'});await frame.evaluate(()=>document.fonts.ready);await settledCard();return frame;}await page.waitForTimeout(25);}throw new Error('Card iframe did not load');}
 async function closeCard(){
  const frame=page.frames().filter(f=>!f.isDetached()&&f.url().startsWith(origin+'/card.html')).at(-1);assert.ok(frame,'a current annotation frame must exist before dismissal');const button=frame.locator('#close');await button.waitFor({state:'visible'});await frame.evaluate(()=>document.fonts.ready);
@@ -95,28 +106,67 @@ async function snapshot(name){const path=join(out,name+'.png');await page.screen
 async function noToolbarOverlap(){const [a,b]=await Promise.all([page.locator('#context-reader-host').boundingBox(),page.locator('[data-wr-role="selectionToolbar"]').boundingBox()]);assert.ok(a&&b);assert.ok(a.x+a.width<=b.x||b.x+b.width<=a.x||a.y+a.height<=b.y||b.y+b.height<=a.y,'ContextReader must leave the native toolbar uncovered');}
 async function settledCard(){await page.locator('#context-reader-host').evaluate(async host=>{let last='',stable=0;for(let n=0;n<120;n++){await new Promise(requestAnimationFrame);const r=host.getBoundingClientRect(),next=[r.x,r.y,r.width,r.height].join(',');stable=next===last?stable+1:0;last=next;if(stable>=6)return;}throw new Error('Reader card geometry did not settle');});}
 async function notifyPage(){await library.evaluate(async()=>{const tabs=await chrome.tabs.query({url:'https://weread.qq.com/*'});await Promise.all(tabs.map(t=>chrome.tabs.sendMessage(t.id,{type:'CR_INDEX_CHANGED'})));chrome.runtime.sendMessage({type:'CR_LIBRARY_CHANGED'}).catch(()=>{});});}
+// A DOMRect alone passed even when the compositor kept the old pixels on screen.
+async function checkPixels(name,rect,previous){
+ const path=join(out,name+'.png'),png=await page.screenshot({path});report.screenshots.push(path);
+ const result=await page.evaluate(async({png,rect,previous,palette})=>{
+  const image=new Image();image.src='data:image/png;base64,'+png;await image.decode();
+  const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
+  const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
+  const scale=image.width/innerWidth;
+  function sample(box){
+   const x=Math.ceil((box.left+1)*scale),y=Math.floor(box.top*scale);
+   const w=Math.floor((box.right-1)*scale)-x,h=Math.ceil(box.bottom*scale)-y;
+   const {data}=ctx.getImageData(x,y,w,h);
+   const columns={background:0,ink:0,underline:0};
+   for(let i=0;i<w;i++){
+    const colors=new Set();
+    for(let j=0;j<h;j++){
+     const index=4*(i+w*j);colors.add((data[index]<<16)|(data[index+1]<<8)|data[index+2]);
+    }
+    for(const key of Object.keys(columns))if(colors.has(parseInt(palette[key].slice(1),16)))columns[key]++;
+   }
+   return {width:w,...columns};
+  }
+  return {now:sample(rect),old:previous&&sample(previous)};
+ },{png:png.toString('base64'),rect,previous,palette:markPalette('known',false)});
+ assert.equal(result.now.background,result.now.width,name+': continuous background across every glyph');
+ assert.equal(result.now.underline,result.now.width,name+': uninterrupted underline');
+ assert.ok(result.now.ink>0,name+': highlighted text must remain legible');
+ if(previous)assert.equal(result.old.background,0,'no frozen highlight at the old viewport position');
+}
 async function verifyLayout(){
  await page.evaluate(()=>{
-  document.body.style.minHeight='2100px';
-  const ranges=[...CSS.highlights.get('context-reader-known')].filter(r=>r.toString()==='fortune');
-  window.originalWords=ranges.map(r=>({range:r,node:r.startContainer}));
+  document.body.style.minHeight='2100px';document.querySelector('main').style.paddingTop='370px';
+  window.originalWords=[...document.querySelectorAll('[data-cr-weread-glyph]')].filter(el=>el.textContent==='fortune').map(el=>el.firstChild);
  });
- const check=async()=>page.evaluate(async()=>{
-  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  const ranges=[...CSS.highlights.get('context-reader-known')].filter(r=>r.toString()==='fortune');
-  return originalWords.map(({node,range},i)=>{
-   const canvas=document.querySelectorAll('canvas')[i],rect=canvas.getBoundingClientRect();
-   return {stable:node===ranges[i]?.startContainer&&node.isConnected&&range.toString()==='fortune',
-    aligned:Math.abs(ranges[i].getBoundingClientRect().top-rect.top-(i?60:136)+10)<6,
-    heights:[...ranges[i].getClientRects()].map(r=>Math.round(r.height))};
+ const check=async()=>{
+  const words=await page.evaluate(async()=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const rows=[...document.querySelectorAll('[data-cr-weread-mark="known"]')];
+   return rows.map((row,i)=>{
+    const canvas=document.querySelectorAll('canvas')[i],rect=canvas.getBoundingClientRect(),box=row.getBoundingClientRect();
+    const node=originalWords[i];
+    return {stable:node?.isConnected&&node.data==='fortune',rect:box.toJSON(),
+     aligned:Math.abs(box.top-rect.top-(i?60:136)+10)<6&&Math.abs(box.left-node.parentElement.getBoundingClientRect().left)<1,
+     native:document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)===canvas};
+   });
   });
- });
+  assert.equal(words.length,2);
+  for(const word of words)assert.ok(word.stable&&word.aligned,JSON.stringify(word));
+  return words[0];
+ };
+ const before=await check();assert.ok(before.native);await checkPixels('before-scroll',before.rect);
  await page.evaluate(()=>scrollBy(0,350));
- for(const word of await check()){assert.ok(word.stable&&word.aligned);assert.equal(word.heights.length,1);}
- await page.setViewportSize({width:960,height:720});
- for(const word of await check())assert.ok(word.stable&&word.aligned);
- await page.evaluate(()=>scrollTo(0,0));await page.setViewportSize({width:1480,height:1000});
- for(const word of await check())assert.ok(word.stable&&word.aligned);
+ const after=await check();assert.ok(after.native);assert.equal(before.rect.top-after.rect.top,350);
+ await checkPixels('after-scroll',after.rect,before.rect);
+ assert.equal(await page.evaluate(()=>[...CSS.highlights.values()].some(h=>[...h].some(r=>r.startContainer.parentElement.closest('[data-cr-weread-scope]')))),false);
+ await page.mouse.move(after.rect.left+after.rect.width/2,after.rect.top+after.rect.height/2);
+ const hover=await card();await hover.locator('.term-title').filter({hasText:'fortune'}).waitFor();await closeCard();
+ pass('350px scroll moves actual highlight pixels with the canvas, leaves no ghost and preserves native targeting and hover');
+ await page.setViewportSize({width:960,height:720});await check();
+ await page.evaluate(()=>{scrollTo(0,0);document.querySelector('main').style.removeProperty('padding-top');});
+ await page.setViewportSize({width:1480,height:1000});await check();
  await nativeDrag('fortune');await card();
  const side=await page.locator('#context-reader-host').boundingBox(),last=await page.locator('canvas').last().boundingBox();
  assert.ok(side.x>=last.x+last.width,'the empty right margin is preferred over the next lines');
@@ -137,7 +187,7 @@ async function verifyHorizontal(){
   });
  },origin);
  await page.goto(fixtureUrl);
- await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);
+ await page.waitForFunction(fortuneMarked,2);
  await page.evaluate(()=>{
   document.querySelector('#preRenderContainer').remove();
   document.body.classList.add('wr_horizontalReader','wr_whiteTheme');
@@ -152,7 +202,8 @@ async function verifyHorizontal(){
    }
    let x=28;
    for(const text of ['A',' ','littl','e',' ','fi','e','l','d',' ','f','o','r','t','u','n','e','.']){
-    ctx.fillText(text,x,60);const width=ctx.measureText(text).width;fixture.glyphs.push({canvas,text,x,y:60,width});x+=width;
+    ctx.fillText(text,x,60);const width=ctx.measureText(text).width;fixture.glyphs.push({canvas,text,x,y:60,width});
+    x+=width+.375; // Fractional tracking forces separate glyph runs at DPR two.
    }
   }
   for(let i=0;i<24;i++){
@@ -161,10 +212,10 @@ async function verifyHorizontal(){
  });
  await page.waitForFunction(()=>!document.querySelector('[data-cr-weread-glyph]'));
  await page.evaluate(()=>document.querySelectorAll('canvas').forEach(c=>c.style.removeProperty('display')));
- await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);
+ await page.waitForFunction(fortuneMarked,2);
  assert.equal(await page.locator('[data-cr-weread-canvas]').count(),2);
  const widths=await page.evaluate(()=>{
-  const marks=[...CSS.highlights.get('context-reader-known')].filter(r=>r.toString()==='fortune');
+  const marks=[...document.querySelectorAll('[data-cr-weread-mark="known"]')];
   return [...document.querySelectorAll('canvas')].map(canvas=>{
    const run=fixture.glyphs.filter(g=>g.canvas===canvas).slice(-8,-1).map(nativeRect);
    const mirror=marks.map(r=>r.getBoundingClientRect()).find(r=>Math.abs(r.left-run[0].left)<1);
@@ -172,6 +223,9 @@ async function verifyHorizontal(){
   });
  });
  for(const [mirror,native] of widths)assert.ok(Math.abs(mirror-native)<1,`word width ${mirror} must match canvas ${native} even with a missing font`);
+ const rows=await page.evaluate(mirrorMarks);assert.equal(rows.length,2);
+ await checkPixels('fractional-runs',rows[0].rect);
+ pass('fractionally spaced runs paint as a single solid word with an unbroken underline');
  const selectRun=async()=>{
   const box=await page.evaluate(()=>nativeRect(fixture.glyphs.find(g=>g.text==='littl')));
   await page.mouse.move(box.left+1,box.top+10);await page.mouse.down();
@@ -183,9 +237,18 @@ async function verifyHorizontal(){
  const first=await selectRun();assert.match(first.source.title,/Chapter One/);assert.equal(first.context,'A little field fortune.');
  await page.evaluate(()=>document.querySelector('.readerCatalog_list_item_selected').textContent='Chapter Two');
  const second=await selectRun();assert.notEqual(first.source.url,second.source.url);assert.equal(page.url(),fixtureUrl);
- const color=await page.evaluate(()=>getComputedStyle(document.body,'::highlight(context-reader-known)').backgroundColor);
+ const palette=async dark=>{
+  const {background,ink,underline}=markPalette('known',dark);
+  await page.waitForFunction(expected=>{
+   const row=document.querySelector('[data-cr-weread-mark="known"]');if(!row)return false;
+   const style=getComputedStyle(row);
+   return style.backgroundColor===expected.background&&style.borderBottomColor===expected.underline&&
+    getComputedStyle(row.firstElementChild,'::before').color===expected.ink;
+  },{background:rgb(background),ink:rgb(ink),underline:rgb(underline)});
+ };
+ await palette(false);
  await page.evaluate(()=>{document.body.classList.remove('wr_whiteTheme');document.querySelector('main').style.backgroundColor='rgb(16,17,18)';});
- await page.waitForFunction(light=>getComputedStyle(document.body,'::highlight(context-reader-known)').backgroundColor!==light,color);
+ await palette(true);
  await page.evaluate(()=>{
   const panel=document.createElement('div');panel.className='wr_float_panel_container';
   panel.innerHTML='<div class="reader_float_panel_reviewDetail" style="position:fixed;top:380px;left:30px;background:white;color:black;font:24px Georgia"><span id="review-word">fortune</span></div>';
@@ -202,7 +265,7 @@ async function waitSaved(){
  // Await each RPC before testing its result, rather than a truthy Promise.
  const deadline=Date.now()+30000;let ready=false;
  while(Date.now()<deadline){ready=(await rpc('CR_SNAPSHOT')).entries.some(e=>e.canonical==='fortune'&&e.learning.status==='ready');if(ready)break;await new Promise(resolve=>setTimeout(resolve,25));}
- assert.ok(ready,'the saved fortune entry must finish its learning request');await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.toString()==='fortune'));assert.equal(quickCalls,1);assert.equal(learningCalls,1);
+ assert.ok(ready,'the saved fortune entry must finish its learning request');await page.waitForFunction(fortuneMarked);assert.equal(quickCalls,1);assert.equal(learningCalls,1);
 }
 
 try{
@@ -232,23 +295,46 @@ try{
  if(!live){
   const button=frame.locator('#run');await frame.evaluate(()=>window.__pressedControl=document.querySelector('#run'));const box=await button.boundingBox();await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await notifyPage();await page.waitForTimeout(180);assert.equal(await frame.evaluate(()=>window.__pressedControl===document.querySelector('#run')),true);await page.mouse.up();
   pass('background notifications preserve a pressed explain control and its click');
+  try{
+   await page.waitForFunction(()=>document.querySelector('[data-cr-weread-mark="pending"]'));
+   assert.equal(await page.locator('[data-cr-weread-mark="pending"]').count(),1,'only the submitted occurrence is pending');
+  }finally{quickResponse.resolve();}
  }else await frame.locator('#run').click();
  await waitSaved();assert.equal(calls,2);assert.equal(submitted[0].selected,'fortune');assert.equal(new URL(submitted[0].source.url).hostname,'weread.qq.com');
  if(!live){assert.equal(submitted[0].context,paragraph);assert.equal(submitted[0].sentence,paragraph.slice(0,paragraph.indexOf('. The whole')+1));assert.equal(submitted[0].context.includes('NATIVE_HIDDEN_TRANSLATION'),false);assert.ok(submitted[0].context.includes('original ending.'));}
  const saved=await rpc('CR_SNAPSHOT'),savedContext=saved.contexts.find(c=>c.surface==='fortune');assert.equal(savedContext.source.url,live?previewUrl:fixtureUrl);
  report.explanation={selected:submitted[0].selected,context:submitted[0].context,source:submitted[0].source};pass('explicit explanation stores original source and full original paragraph beyond visible lines, excluding hidden translations');
- await closeCard();await dismissNative();let marks=await page.evaluate(mirrorMarks);assert.ok(marks.length>=1);if(!live)assert.equal(marks.length,2);report.markCount=marks.length;
+ await closeCard();await dismissNative();const marks=await page.evaluate(mirrorMarks);assert.ok(marks.length>=1);
+ if(!live){
+  assert.deepEqual(marks.map(m=>m.text),['fortune','fortune']);
+  assert.equal(await page.locator('[data-cr-weread-mark="pending"]').count(),0);
+  pass('the submitted occurrence alone receives a task row and completion replaces it with known words');
+ }
+ report.markCount=marks.length;
  const r=marks[0].rect;await page.mouse.move(r.x+r.width/2,r.y+r.height/2);frame=await card();await frame.locator('.term-title').filter({hasText:'fortune'}).waitFor();assert.equal(calls,2);pass('saved words highlight and hover reads the existing card with zero inference');await snapshot('saved-hover');await closeCard();
  if(!live){
   await verifyLayout();
   await nativeDrag('fortune');await card();await page.locator('[data-wr-role="selectionToolbar"] .underlineBg').click();assert.equal(await page.evaluate(()=>window.fixture.nativeMarks),1);await page.locator('#context-reader-host').waitFor({state:'detached'});assert.equal(calls,2);pass('native marker handler runs unchanged and dismisses the ContextReader card');
   await nativeDrag('fortune');await card();await page.locator('[data-wr-role="selectionToolbar"] .review').click();await page.locator('#context-reader-host').waitFor({state:'detached'});const editor=page.locator('.reader_float_review_writer_editor_textarea');await editor.fill('Native draft survives background updates');await notifyPage();assert.equal(await editor.inputValue(),'Native draft survives background updates');assert.equal(await page.evaluate(()=>window.fixture.nativeThoughts),1);await page.locator('#close-native-writer').click();assert.equal(calls,2);pass('native thought editor keeps focus and draft through background updates without any note submission');
-  await rpc('CR_IMPORT',{version:1,entries:[{id:'phrase-fixture',canonical:'follow a phrase',aliases:[],kind:'phrase',baseMeanings:['合成短语']}],contexts:[],snippets:[]});
-  await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-phrase')||[]].some(r=>/follow\s+a phrase/.test(r.toString())));await nativeDrag('follow a phrase');frame=await card();assert.equal(await frame.locator('.selection-preview').innerText(),'follow a phrase');assert.equal(await frame.locator('#run').innerText(),'解释此处');assert.equal(calls,2);await closeCard();await dismissNative();pass('saved phrases and native selection remain exact across visual line wrapping');
+  const sentence=paragraph.slice(0,paragraph.indexOf('. The whole')+1);
+  await rpc('CR_IMPORT',{version:1,entries:[
+   {id:'phrase-fixture',canonical:'follow a phrase',aliases:[],kind:'phrase',baseMeanings:['合成短语']},
+   {id:'nested-fixture',canonical:'a phrase',aliases:[],kind:'phrase',baseMeanings:['嵌套短语']}],contexts:[],
+   snippets:[{hash:'wr-sentence',text:sentence,context:paragraph,sentence,before:'',after:paragraph.slice(sentence.length).trim(),meaning:'合成句段',source:{url:fixtureUrl,title:'WeRead'}}]});
+  await page.waitForFunction(()=>document.querySelectorAll('[data-cr-weread-mark="passage"]').length===3);
+  const contents=kind=>page.locator(`[data-cr-weread-mark="${kind}"]`).evaluateAll(rows=>rows.map(row=>[...row.children].map(el=>el.dataset.crInk).join('')));
+  assert.deepEqual(await contents('phrase'),['follow','a phrase','a phrase']);
+  assert.deepEqual(await contents('overlap'),['a phrase']);
+  await nativeDrag('follow a phrase');frame=await card();assert.equal(await frame.locator('.selection-preview').innerText(),'follow a phrase');assert.equal(await frame.locator('#run').innerText(),'解释此处');assert.equal(calls,2);await closeCard();await dismissNative();pass('saved passages and phrases have one box per line and native selection remains exact across wrapping');
   await page.locator('#fixture-link').click();assert.ok(page.url().endsWith('#native-link'));pass('pointer-transparent mirror preserves native links');
-  await page.locator('#next').click();await page.waitForFunction(()=>[...document.querySelectorAll('[data-cr-weread-scope]')].some(p=>p.textContent.includes('different page')));await page.waitForFunction(()=>!CSS.highlights.get('context-reader-known')?.size);await page.locator('#next').click();await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);pass('canvas page reuse removes stale text and restores saved marks on return');
-  await page.locator('#reset').click();await page.waitForFunction(()=>!document.querySelector('[data-cr-weread-glyph]')&&!CSS.highlights.get('context-reader-known')?.size);await page.locator('#redraw').click();await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);pass('equal-size bitmap resets clear stale text before redraw');
-  const tabId=await library.evaluate(async()=>{const tabs=await chrome.tabs.query({url:'https://weread.qq.com/*'});return tabs[0].id;});await rpc('CR_SET_SITE_ENABLED',{tabId,enabled:false});await page.waitForFunction(()=>!document.querySelector('[data-cr-weread-glyph]')&&!CSS.highlights.get('context-reader-known')?.size);await page.locator('#redraw').click();assert.equal(await page.locator('[data-cr-weread-glyph]').count(),0);await rpc('CR_SET_SITE_ENABLED',{tabId,enabled:true});await page.locator('#redraw').click();await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);assert.equal(calls,2);pass('origin opt-out stops capture and re-enable restores marks without model requests');
+  await page.locator('#next').click();await page.waitForFunction(()=>[...document.querySelectorAll('[data-cr-weread-scope]')].some(p=>p.textContent.includes('different page')));await page.waitForFunction(()=>!document.querySelector('[data-cr-weread-mark]'));await page.locator('#next').click();await page.waitForFunction(fortuneMarked,2);pass('canvas page reuse removes stale text and restores saved marks on return');
+  const noMirror=()=>!document.querySelector('[data-cr-weread-glyph],[data-cr-weread-mark]')&&!CSS.highlights.get('context-reader-known')?.size;
+  await page.locator('#reset').click();await page.waitForFunction(noMirror);await page.locator('#redraw').click();await page.waitForFunction(fortuneMarked,2);pass('equal-size bitmap resets clear stale text before redraw');
+  const tabId=await library.evaluate(async()=>{const tabs=await chrome.tabs.query({url:'https://weread.qq.com/*'});return tabs[0].id;});
+  const toggle=()=>library.evaluate(id=>chrome.tabs.sendMessage(id,{type:'CR_TOGGLE_MARKS'}),tabId);
+  await toggle();assert.equal(await page.locator('[data-cr-weread-mark]').count(),0);
+  await toggle();await page.waitForFunction(fortuneMarked,2);
+  await rpc('CR_SET_SITE_ENABLED',{tabId,enabled:false});await page.waitForFunction(noMirror);await page.locator('#redraw').click();assert.equal(await page.locator('[data-cr-weread-glyph]').count(),0);await rpc('CR_SET_SITE_ENABLED',{tabId,enabled:true});await page.locator('#redraw').click();await page.waitForFunction(fortuneMarked,2);assert.equal(calls,2);pass('mark toggle and origin opt-out remove overlays and re-enable restores marks without model requests');
   const beforeTasks=(await rpc('CR_TASK_LIST')).length;await page.evaluate(()=>{const forged={kind:'term',selected:'malicious bridge request',sentence:'untrusted page',context:'untrusted page',source:{url:location.href,title:document.title}};window.postMessage({type:'CR_SUBMIT',payload:forged},location.origin);window.postMessage({channel:'context-reader-weread',type:'snapshot',page:location.pathname,revision:999999999,canvases:[{fontFamily:'invalid',glyphs:[{text:'forged',font:'20px Georgia',scaleX:NaN,scaleY:1}]}],request:forged},location.origin);window.postMessage({channel:'context-reader-weread',type:'submit',request:forged},location.origin);});await notifyPage();assert.equal((await rpc('CR_TASK_LIST')).length,beforeTasks);assert.equal(calls,2);pass('malformed page bridge messages cannot submit model tasks');
   // A fresh navigation per viewport/theme tests the real reading path without
   // changing DevTools device metrics on a previously active cross-process card.
@@ -260,7 +346,7 @@ try{
     if(page.viewportSize().width!==width)await page.setViewportSize({width,height:1000});
     await page.emulateMedia({colorScheme});
     await page.goto(fixtureUrl,{waitUntil:'domcontentloaded'});
-    await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);
+    await page.waitForFunction(fortuneMarked,2);
     await page.waitForFunction(()=>{const c=document.querySelector('canvas'),g=document.querySelector('[data-cr-weread-glyph]');if(!c||!g)return false;const r=c.getBoundingClientRect();return Math.abs(g.getBoundingClientRect().left-r.left-28*r.width/440)<1.5;});
     const target=await wordRange('fortune'),expected=await page.locator('canvas').first().evaluate(c=>{const r=c.getBoundingClientRect();return{x:r.left+28*r.width/440,y:r.top+136*r.height/570};});
     assert.ok(Math.abs(target.first.x-expected.x)<1.5);
@@ -277,7 +363,7 @@ try{
   await nativeDrag('fortune');frame=await card();await frame.evaluate(()=>{window.__wereadExpandClicks=0;document.addEventListener('click',event=>{if(event.target.closest('#expand'))window.__wereadExpandClicks++;},true);});await frame.locator('#expand').click();assert.equal(await frame.evaluate(()=>window.__wereadExpandClicks),1,'the native mouse click must reach the settled expand control');await frame.locator('.reading-card.is-expanded').waitFor();await settledCard();await noToolbarOverlap();assert.equal(await frame.locator('#close').isVisible(),true);await notifyPage();assert.equal(await frame.locator('.reading-card.is-expanded').count(),1);await closeCard();await dismissNative();
   assert.equal(calls,2);pass('DPR-two geometry, light/dark themes and narrow native toolbar coexistence remain aligned');pass('expanded narrow cards settle beside native actions and preserve their state on background updates');
  }
- await page.reload({waitUntil:'domcontentloaded'});await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].some(r=>r.toString()==='fortune'),null,{timeout:45000});assert.equal(calls,2);pass('reload restores shipped capture and saved highlights without inference');
+ await page.reload({waitUntil:'domcontentloaded'});await page.waitForFunction(fortuneMarked,null,{timeout:45000});assert.equal(calls,2);pass('reload restores shipped capture and saved highlights without inference');
  if(!live){await page.evaluate(()=>{history.pushState({},'', '/web/shelf');document.querySelector('.readerChapterContent').remove();});await page.waitForFunction(()=>!document.querySelector('#context-reader-weread-text')&&!CSS.highlights.get('context-reader-known')?.size);assert.equal(calls,2);pass('SPA navigation away from the reader clears captured text and all stale highlights');}
  if(!live)assert.deepEqual(report.errors,[]);report.passed=true;
 }catch(error){report.passed=false;report.failure=error.stack;console.error(error.stack);if(page){await snapshot('failure').catch(()=>{});report.adapter=await page.locator('#context-reader-weread-text').evaluate(e=>({status:{...e.dataset},text:e.textContent.slice(0,1200)})).catch(()=>null);report.native=await page.locator('.wr_selection').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().toJSON())).catch(()=>null);if(!live)report.captureSnapshot=await page.evaluate(()=>window.__wereadValidationSnapshot).catch(()=>null);}process.exitCode=1;
