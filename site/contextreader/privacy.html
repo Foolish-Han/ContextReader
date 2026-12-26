@@ -4,114 +4,102 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="语境 Context Reader 隐私政策与数据使用说明，包括本机存储、模型请求边界、Chrome 权限与 Google API Services User Data Policy (Limited Use) 声明。">
-  <title>隐私政策 | 语境 Context Reader</title>
-  <link rel="icon" href="icon.png" type="image/png">
+  <title>隐私政策 / Privacy Policy | 语境 Context Reader</title>
+  <meta name="description" content="Context Reader Chrome 扩展与 Zotero 插件如何保存、发送、同步和删除阅读数据。Local storage, model requests, permissions and Google Limited Use.">
+  <link rel="canonical" href="https://foolish-han.cn/products/contextreader/privacy.html">
+  <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="site-header">
-    <div class="wrap header-inner">
-      <a class="brand" href="./">
-        <img src="icon.png" alt="语境 Context Reader 图标" width="30" height="30">
-        <span>语境</span>
-        <span class="brand-en" lang="en">Context Reader</span>
-      </a>
-      <nav class="site-nav" aria-label="站点导航">
-        <a href="./">产品主页</a>
-        <a href="privacy.html" aria-current="page">隐私政策</a>
-        <a href="#en" lang="en">English Version</a>
-        <a href="https://github.com/Foolish-Han/ContextReader">GitHub</a>
-      </nav>
-    </div>
+  <header class="wrap masthead">
+    <a class="brand" href="./"><img src="icon.png" width="30" height="30" alt="">语境 <span lang="en">Context Reader</span></a>
+    <div class="lang-switch"><a href="#zh" hreflang="zh-CN">中文</a> / <a href="#en" hreflang="en" lang="en">EN</a></div>
   </header>
+  <main class="wrap policy">
+    <section id="zh" aria-labelledby="title-zh">
+      <h1 id="title-zh">隐私政策</h1>
+      <p class="meta">语境 Context Reader v{{VERSION}} / Chrome 扩展与 Zotero 8–10 插件 / 更新于 2026-12-27</p>
+      <p>知识库默认保存在设备上。项目没有阅读数据中转服务、产品遥测或广告。使用外部模型和同步服务时，数据直接发给你选择的服务。</p>
 
-  <main class="wrap">
-    <article class="policy-article">
-      <h1>隐私政策与数据说明</h1>
-      <p class="policy-meta">适用产品：语境 Context Reader（Context Reader）Chrome 扩展与 Zotero 插件 v{{VERSION}}，最后更新：2026 年 12 月 20 日</p>
-      <p class="policy-lead">语境 Context Reader 采用本机优先设计，没有开发者运营的产品服务器或遥测收集服务。本页面说明 Chrome 扩展与 Zotero 插件在你的设备上保存哪些数据、在你主动请求时向哪些外部服务发送什么内容，以及你如何管理、导出和删除这些数据。</p>
-
-      <h2>1. 在你的设备上保存什么</h2>
+      <h2>1. 本机保存什么</h2>
       <ul>
-        <li><strong>个人知识库（Chrome 扩展本机 IndexedDB）</strong>：你收藏的表达、常用释义、英美音标、多词拆解、学习资料、语境历史、句段笔记及人工修订。</li>
-        <li><strong>扩展偏好与任务状态（Chrome 扩展本地存储）</strong>：站点启用开关、浅深外观偏好、生成队列任务状态，以及已连接账号的显示名称、邮箱和服务账号标识（仅用于界面识别当前连接账号，不随知识库同步或导出）。</li>
-        <li><strong>模型访问凭据</strong>：API Key 默认仅保存在当前浏览器会话（<code>chrome.storage.session</code>）；仅当你主动选择“记住”时保存在扩展本地存储（本扩展不对该本地副本额外加密）。ChatGPT 登录的 access/refresh/ID token 以 AES-GCM 密文保存在独立扩展 IndexedDB 中，明文仅驻留后台内存；未完成的 OAuth 状态保存在受 <code>TRUSTED_CONTEXTS</code> 限制的 <code>chrome.storage.session</code>，浏览器退出时清除。API Key 与 ChatGPT 凭据均不同步至 Google Drive，也不随知识库导出。</li>
-        <li><strong>Zotero 插件本机数据与本机联动</strong>：Zotero 端词库与运行状态以原子 JSON 保存在 Zotero 数据目录的 <code>context-reader/</code>（不写入 <code>zotero.sqlite</code>）；API Key、ChatGPT 与 Google 令牌隔离存于 Zotero 个人资料目录的 <code>context-reader-vault.json</code> 并经 Gecko NSS <code>nsISecretDecoderRing</code> 加密，不随 Zotero 数据目录同步。可选的同机 Chrome 与 Zotero 联动同步仅经由 <code>127.0.0.1</code> 环回地址与随机配对令牌交换知识库 CRDT 载荷，绝不传输凭据或任务队列。</li>
+        <li><strong>知识库。</strong>Chrome 将词条、句段、所选原文及附近文字、标题、来源网址或论文定位、解释、读音、学习资料和人工修订保存在 IndexedDB。知识库兼容 v1 和 v2。<code>stage</code> 由你决定：关注中（active）、眼熟渐淡（dimmed）、已内化（internalized）、暂隐（paused）。</li>
+        <li><strong>语言与用法。</strong>记录学习和解释语言（targetLanguage、nativeLanguage）、英美音标或单轨读音与转写（reading、readingKind、romanization），以及目标语短释、语域、搭配、本义关联、义项关系和语域对比（l2Gloss、register、collocationFrame、coreBridge、senseRelation、matchedSenseId、registerContrast）。</li>
+        <li><strong>回看足迹。</strong>主动打开或悬停已收录词条的卡片，约 600 毫秒后卡片仍可见，才在本机记录来源、标题、短句提示和时间。扫描不记录。按来源及规范网址去重，每词保留最近 20 处。独立的 <code>revisits</code> 不进入 Drive、Zotero 环回同步或导出，删词时一并删除。主动保存的语境则属于知识库。</li>
+        <li><strong>设置与任务。</strong>网站开关、外观、界面语言（uiLocale）、标记强度（readingIntensity）、阅读方式（readingScaffold）、连接配置、账号标识、生成任务及进度仅留在本机。</li>
+        <li><strong>API Key。</strong>包括 OpenRouter 授权换得的密钥。默认存在受限的 chrome.storage.session；新勾选「记住」时，Chrome 将 AES-GCM 密文写入 chrome.storage.local，不可导出的加密密钥另存于 IndexedDB。旧版保存的密钥可能仍为明文，可移除后重新保存。密钥绑定保存时的协议、主机和端口（apiKeyOrigin），不会随地址切换发给其他源。</li>
+        <li><strong>登录。</strong>Chrome 把 ChatGPT 令牌加密保存在独立的 AES-GCM 保险库，明文只在后台内存中。未完成的授权仅保存在受限会话内。OpenRouter 使用 OAuth 2.0 PKCE，兑换前从会话移除一次性验证串。加密密钥与密文同属浏览器资料，不能防护已被攻陷的资料。</li>
+        <li><strong>Zotero。</strong>数据目录的 <code>context-reader/</code> 保存词库和运行状态；个人资料目录的 <code>context-reader-vault.json</code> 由 Gecko NSS 加密保存持久凭据。可选同机联动用随机令牌和来源检查保护 127.0.0.1 环回连接，只交换知识库，不传模型或 Google 凭据、任务和回看足迹。</li>
       </ul>
 
-      <h2>2. 主动请求解释时发送什么</h2>
-      <p>只有当你明确点击查词、解析句段、解析整句、补充资料或重新生成时，扩展才会向你自行选择的模型服务（自定义 OpenAI 兼容服务或你授权的 ChatGPT 账号）发起请求。</p>
-      <p>快速解释请求仅包含你选中的词句、当前段落内有限上下文、位置提示、页面标题与移除已知认证/跟踪参数后的来源网址，不发送整篇文章或你的整个知识库。学习资料请求仅包含对应表达及基础释义信息。页面匹配、悬停回看、切换叠层与浏览历史全部读取本机数据，不调用模型。</p>
-      <p>所选模型服务会按照其自身隐私政策与服务条款处理请求，请在提交前自行判断相关原文是否适合发送。</p>
+      <h2>2. 何时向模型发送内容</h2>
+      <p>扫描、悬停、切换卡片、翻历史不调用模型。主动查词、解析、收录候选、补充资料或重新生成时，设备直连你选择的服务。新词的解释和学习资料是两个请求。连接检查读取模型目录，不发送阅读原文。</p>
+      <p>解释带选区、所在句、有限附近文字、定位、标题和清理过的网址。移除已知认证和跟踪参数后，其他查询参数可能保留。已有词条可附最多 3 条义项摘要（标识、短义、语域），不附历史文章原文。重新生成另带待复核的旧解释；学习资料使用表达、释义、拆解和相关说明。不自动上传全文或整个词库。</p>
+      <p>ChatGPT 订阅独立授权。13 个预设覆盖 OpenAI Responses、Chat Completions、Gemini REST、Claude Messages、OpenRouter、自定义服务及本机 Ollama、LM Studio。Gemini 密钥只放在 x-goog-api-key 请求头，不进网址；Anthropic 使用浏览器直连请求头。模型、目录与 OpenRouter 兑换请求拒绝重定向。外部服务按各自条款处理数据，请勿提交敏感内容。朗读使用系统或浏览器语音，在线语音可能由相应服务处理朗读文字。</p>
 
-      <h2>3. Google Drive 同步与 Google 用户数据政策</h2>
-      <p>Google Drive 同步默认关闭，仅在你于设置页主动点击“连接 Google Drive”并完成本人 Google 账号授权后启用。</p>
+      <h2>3. 可选 Google Drive 同步与 Limited Use</h2>
+      <p>仅在你选择「连接 Google Drive」并授权后启用。只申请 <code>https://www.googleapis.com/auth/drive.appdata</code>，在隐藏的 appDataFolder 读写个人知识库快照及删除标记，不能浏览、读取或更改其他文件。按内容需要从 v1 升到 v2。回看足迹、偏好、网站开关、密钥及其绑定源、登录凭据、任务均不同步。</p>
+      <p>从 Google API 获得的信息的使用和传输遵循 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>，包括 Limited Use 要求。不出售数据，不用于广告、信用评估或训练通用 AI / ML 模型。</p>
+
+      <h2>4. Chrome 权限与特定站点</h2>
       <ul>
-        <li><strong>最小权限范围</strong>：扩展仅请求 <code>https://www.googleapis.com/auth/drive.appdata</code> 范围，只读写你个人 Google Drive 中专属于本应用的隐藏应用数据文件夹（<code>appDataFolder</code>），不会访问、列举、读取或修改你 Google Drive 中的任何普通文件或文件夹。</li>
-        <li><strong>同步内容边界</strong>：仅同步你的知识库数据（表达、英美音标、逐词拆解、学习资料、语境历史、句段笔记和删除标记）。API Key、ChatGPT 凭据、未完成任务、站点开关和外观设置不会上传至 Google Drive。</li>
-        <li><strong>Limited Use 承诺</strong>：语境 Context Reader 对从 Google API 获取的信息的使用与传输完全遵守 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>（包括 Limited Use 要求）以及 <a href="https://developer.chrome.com/docs/webstore/program-policies/policies">Chrome Web Store 用户数据政策</a>。本扩展不会将 Google 用户数据出售给第三方、不会用于广告或个性化推荐、不会用于训练通用 AI/ML 模型，项目开发者也不会访问你的私人数据。</li>
+        <li><code>http://*/*</code>、<code>https://*/*</code>：普通网页默认匹配已收录表达，响应划选，直连所选端点。可逐站关闭。activeTab 和 scripting 用于检查和启用当前页；contextMenus 提供选区操作。</li>
+        <li>storage：保存本机设置、任务和受限会话，local 和 session 只允许可信扩展上下文访问。alarms 唤醒已提交的任务和可选同步。</li>
+        <li>identity：你发起的 Google Drive 授权和 OpenRouter 登录。后者通过 launchWebAuthFlow 返回扩展专属的 chromiumapp.org/openrouter 地址。</li>
+        <li>webRequest：只观察 127.0.0.1 主框架导航。ChatGPT 登录时核对本次标签、端口、路径及随机 state，不读取阅读网页的网络正文。oauth-result.html 地址不含查询或片段。只有可信界面能读取 8 个限定回执字段，含服务、状态、时间及登录成功时可能显示的邮箱，15 分钟后失效。</li>
+        <li>站点启用时，微信读书仅临时读取当前排版的 Canvas 文字、坐标和段落；YouTube 读取页面可见字幕与转写稿，TikTok 读取可见字幕与描述。悬停字幕可暂停视频。不会请求整书、视频或隐藏字幕轨道，也不接触站点登录凭据。</li>
       </ul>
 
-      <h2>4. Chrome 权限与特定站点适配</h2>
+      <h2>5. 管理、删除和撤销</h2>
+      <p>可修订或删除词条、单条语境和句段，已连接时同步删除标记。可导出 JSON 备份、Anki Cloze TSV 或 Obsidian Markdown，请妥善保存。卸载 Chrome 扩展前，先导出或确认同步完成。卸载 Zotero 插件后若需彻底清理，再删除上面两处插件数据。</p>
+      <p>移除本机 API Key、到 <a href="https://openrouter.ai/settings/keys">OpenRouter 撤销密钥</a>、退出 ChatGPT 和断开 Drive 是不同操作。断开不删除本机知识或云端副本。可在 <a href="https://myaccount.google.com/permissions">Google 账号</a>撤销访问，并在 Drive 的应用管理中删除隐藏应用数据。</p>
+      <h2>6. 联系与安全报告</h2>
+      <p>使用 <a href="https://github.com/Foolish-Han/ContextReader/issues">GitHub Issues</a> 反馈或<a href="https://github.com/Foolish-Han/ContextReader/security/advisories/new">私下报告漏洞</a>。不要公开密钥、配对令牌、账号信息或私人原文。</p>
+      <p><a href="./">返回产品主页</a> / <a href="#en" lang="en">English</a></p>
+    </section>
+
+    <section id="en" lang="en" aria-labelledby="title-en">
+      <h1 id="title-en">Privacy Policy</h1>
+      <p class="meta">Context Reader v{{VERSION}} / Chrome extension and Zotero 8–10 plugin / Updated December 27, 2026</p>
+      <p>Your library stays on your device by default. There is no developer relay, product telemetry or advertising. If you use external models or sync, your device connects directly to the service you choose.</p>
+
+      <h2>1. What stays on your device</h2>
       <ul>
-        <li><strong>HTTP / HTTPS 网页主机权限</strong>：用于在普通英文网页匹配已保存标记、响应划选操作，以及直连你配置的模型服务接口。你可以随时在扩展弹窗中停用指定网站。</li>
-        <li><strong>storage、activeTab、scripting、contextMenus、alarms</strong>：分别用于本机保存设置与状态、注入阅读浮框与检查页面状态、提供右键查词菜单，以及定时唤醒异步队列和 Drive 同步。</li>
-        <li><strong>identity</strong>：通过 Chrome 原生 Identity API 发起你本人触发的 Google 授权。</li>
-        <li><strong>webRequest</strong>：仅在 ChatGPT 登录流程中监听本次登录标签页对本机回环地址 <code>127.0.0.1</code> 的回调导航，校验路径、端口和随机 state 后接收授权结果，不监听任何文章页面请求正文。</li>
-        <li><strong>微信读书网页版适配</strong>：仅在微信读书阅读页面且站点启用时临时读取页面正在排版的文字与段落，以便定位选区与有限上下文；不请求整本书接口，不持久保存未提交的章节内容。</li>
+        <li><strong>Library.</strong> Chrome stores entries, passages, selected text and nearby context, titles, source URLs or paper locations, explanations, pronunciation, study notes and edits in IndexedDB. The library supports v1 and v2. You control each entry’s <code>stage</code>: active, dimmed, internalized or paused.</li>
+        <li><strong>Language and usage.</strong> Records can include the study and explanation languages (targetLanguage, nativeLanguage), UK and US IPA or a single reading and transliteration (reading, readingKind, romanization), a short gloss, register, collocation, links between meanings and register contrasts (l2Gloss, register, collocationFrame, coreBridge, senseRelation, matchedSenseId, registerContrast).</li>
+        <li><strong>Revisits.</strong> When you open or hover over a saved entry and the card remains visible after about 600 ms, the app can record its source, title, short sentence hint and time. Scanning alone never counts. The last 20 records per entry are deduplicated by source and canonical URL. These separate <code>revisits</code> never enter Drive, local Zotero sync or exports. Deleting the entry removes them. Contexts you explicitly save are part of your library.</li>
+        <li><strong>Preferences and jobs.</strong> Site switches, appearance, interface language (uiLocale), mark intensity (readingIntensity), reading mode (readingScaffold), connection settings, account identifiers, jobs and progress remain local.</li>
+        <li><strong>API keys.</strong> This includes keys obtained through OpenRouter. By default Chrome uses restricted chrome.storage.session. When you choose to remember a new key, Chrome saves AES-GCM ciphertext in chrome.storage.local and a nonextractable wrapping key in a separate IndexedDB database. Older keys may still be in plain text; remove and save them again. Each key is bound to the scheme, host and port where you saved it (apiKeyOrigin). Changing origins does not forward that key.</li>
+        <li><strong>Sign-in.</strong> Chrome keeps ChatGPT tokens in an isolated AES-GCM vault. Plaintext tokens exist only in background memory. Pending authorization is session-only. OpenRouter uses OAuth 2.0 PKCE; the one-time verifier is removed from the session before exchange. Encryption does not protect a compromised browser profile.</li>
+        <li><strong>Zotero.</strong> Library and runtime data live under <code>context-reader/</code> in the Zotero data directory. Gecko NSS encrypts persistent credentials in <code>context-reader-vault.json</code> in the profile directory. Optional local pairing uses a random token and origin checks over 127.0.0.1. It exchanges only library data, not provider or Google credentials, jobs or revisits.</li>
       </ul>
 
-      <h2>5. 数据管理、删除与撤销授权</h2>
-      <p>你可以随时在知识库中编辑、删除单条表达、历史语境或句段笔记，并导出 JSON 备份。在设置中点击“断开 Google Drive”会立即停止后续同步并保留本机数据；你也可以随时前往 <a href="https://myaccount.google.com/permissions">Google 账号第三方应用权限管理页</a>撤销本应用的访问授权。卸载 Chrome 扩展或清理浏览器个人资料会移除浏览器端所有本机数据；在 Zotero 端卸载插件后，如需彻底清理，可手动删除 Zotero 数据目录中的 <code>context-reader/</code> 与个人资料目录中的 <code>context-reader-vault.json</code>。</p>
+      <h2>2. What goes to a model</h2>
+      <p>Matching, hovering, switching cards and reading history do not call a model. Lookups, passage analysis, saving candidates, requesting study notes and regeneration can do so. A new word can trigger two requests: an explanation and study notes. Connection checks read a model catalog without sending reading material.</p>
+      <p>Explanations use your selection, sentence, limited nearby text, position, title and a cleaned source URL. Other query parameters may remain after known tracking and authentication parameters are removed. An existing entry may contribute up to three sense summaries (ID, short label and register), not passages from old articles. Regeneration includes the explanation under review. Study notes use the expression, definitions, components and relevant notes. The app does not automatically upload whole articles or your entire library.</p>
+      <p>ChatGPT subscription access requires separate authorization. The 13 presets cover OpenAI Responses, Chat Completions, Gemini REST, Claude Messages, OpenRouter, custom services and local Ollama or LM Studio. Gemini receives the key only in the x-goog-api-key header, never in a URL. Anthropic uses direct browser request headers. Model, catalog and OpenRouter exchange requests reject redirects. Check your provider’s terms before submitting sensitive text. Online system or browser voices may process the text you ask them to read aloud.</p>
 
-      <h2>6. 支持与联系方式</h2>
-      <p>如对本隐私政策或数据处理有疑问，请通过 <a href="https://github.com/Foolish-Han/ContextReader/issues">GitHub Issues</a> 联系维护者（请勿在公开反馈中包含密钥、凭据或私人文章内容）；涉及安全或隐私漏洞请通过 <a href="https://github.com/Foolish-Han/ContextReader/security/advisories/new">GitHub 私有安全报告入口</a>提交。</p>
+      <h2>3. Optional Google Drive sync and Limited Use</h2>
+      <p>Sync starts only after you choose “Connect Google Drive” and authorize access. The sole scope, <code>https://www.googleapis.com/auth/drive.appdata</code>, allows library snapshots and deletion records in the hidden appDataFolder. Context Reader cannot list, read or modify other Drive files. Documents upgrade from v1 to v2 as needed. Revisits, preferences, site switches, keys and their bound origins, credentials and jobs are excluded.</p>
+      <p>Context Reader’s use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Data is not sold or used for advertising, credit assessment or training general-purpose AI or ML models.</p>
 
-      <hr class="policy-divider">
+      <h2>4. Chrome permissions and site access</h2>
+      <ul>
+        <li><code>http://*/*</code> and <code>https://*/*</code> enable matching saved words, responding to selections and connecting to your chosen endpoints. Ordinary sites are enabled by default; disable them individually. activeTab and scripting check and enable the current tab. contextMenus provides selection actions.</li>
+        <li>storage holds local settings, jobs and session state. Only trusted extension contexts can access local and session storage. alarms wakes submitted jobs and optional sync.</li>
+        <li>identity supports user-initiated Google Drive authorization and OpenRouter sign-in. The latter uses launchWebAuthFlow and the extension’s own chromiumapp.org/openrouter callback.</li>
+        <li>webRequest observes only main-frame navigation to 127.0.0.1. ChatGPT sign-in checks the initiating tab, port, path and random state, never article request bodies. The oauth-result.html URL has no query or fragment. Only trusted interfaces can read eight allowlisted receipt fields, including provider, status, time and possibly a signed-in email. The receipt expires after 15 minutes.</li>
+        <li>On enabled sites, WeRead temporarily supplies currently rendered canvas text, positions and paragraphs. YouTube support reads visible captions and transcripts; TikTok support reads visible captions and descriptions. Hovering over captions can pause playback. The app does not fetch whole books, videos or hidden caption tracks, or access site credentials.</li>
+      </ul>
 
-      <section id="en" class="policy-en" lang="en" aria-labelledby="privacy-en-heading">
-        <h2 id="privacy-en-heading">Privacy Policy (English)</h2>
-        <p class="policy-meta">Product: Context Reader (语境 Context Reader) Chrome Extension &amp; Zotero Plugin v{{VERSION}} — Last updated: December 20, 2026</p>
-        <p><strong>Context Reader</strong> is a local-first reading extension for Chrome and Zotero (8–10). We do not operate any backend product server, analytics server, or telemetry service, and we never collect, sell, rent, or transfer user data for advertising or unrelated purposes.</p>
-
-        <h3>1. Data Stored Locally on Your Device</h3>
-        <ul>
-          <li><strong>Personal Knowledge Library:</strong> Saved English expressions, definitions, UK/US IPA pronunciations, word-by-word breakdowns, study notes, contextual history, passage notes, and manual edits are stored locally in Chrome IndexedDB (or in Zotero's <code>context-reader/</code> data folder without touching <code>zotero.sqlite</code>).</li>
-          <li><strong>Settings and Connection State:</strong> Site enable/disable preferences, appearance theme, background task queue state, and basic connected account identifiers (display name, email, and service account ID used solely to identify the connected account in the UI) are stored locally.</li>
-          <li><strong>Credentials &amp; Optional Local Loopback Sync:</strong> User-provided API keys are stored in <code>chrome.storage.session</code> by default, or in local extension storage only if the user opts in. Optional ChatGPT OAuth tokens are encrypted at rest with AES-GCM in Chrome's dedicated IndexedDB vault (and Zotero credentials are encrypted via Gecko NSS <code>nsISecretDecoderRing</code> in the isolated Zotero profile directory). Neither API keys nor OAuth credentials are exported, synced to Google Drive, or transmitted over the optional <code>127.0.0.1</code> pairing-token Chrome ↔ Zotero local library sync.</li>
-        </ul>
-
-        <h3>2. Data Sent When You Request an Explanation</h3>
-        <p>Context Reader never calls any AI model automatically while browsing, matching highlights, hovering over saved marks, or reviewing history. Only when you explicitly trigger an explanation or regeneration does the extension send the selected text, limited surrounding paragraph context, page title, and sanitized source URL directly from your browser to the model provider you configured (your custom OpenAI-compatible API endpoint or your authorized ChatGPT account). Those providers process requests under their own privacy policies.</p>
-
-        <h3>3. Google Drive Sync &amp; Google API Services User Data Policy</h3>
-        <p>Google Drive synchronization is disabled by default and is activated only when you explicitly connect your Google account in the extension settings.</p>
-        <ul>
-          <li><strong>Scope Requested:</strong> Context Reader requests only <code>https://www.googleapis.com/auth/drive.appdata</code>. This non-sensitive scope grants access exclusively to the extension's private, hidden application data folder (<code>appDataFolder</code>) in your own Google Drive. Context Reader cannot view, list, read, or modify any other files or folders in your Google Drive.</li>
-          <li><strong>Data Synced:</strong> Only your personal vocabulary library snapshots (expressions, IPA, breakdowns, study notes, contextual history, passage notes, and deletion tombstones) are synced to your own Drive <code>appDataFolder</code>. API keys, ChatGPT tokens, task queues, site preferences, and appearance settings are excluded from Google Drive sync.</li>
-          <li><strong>Limited Use Disclosure:</strong> Context Reader's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements, as well as the <a href="https://developer.chrome.com/docs/webstore/program-policies/policies">Chrome Web Store User Data Policy</a>. Google user data is never transferred to developer servers, never shared with third parties, never used for advertising, and never used to develop, improve, or train generalized AI or machine learning models.</li>
-        </ul>
-
-        <h3>4. Data Retention, Deletion, and Revocation</h3>
-        <p>You retain full control of your data. You can edit, export, or delete any saved expression, context record, or passage note inside the library. You can disconnect Google Drive sync at any time in settings, and you can revoke Google account access at any time via <a href="https://myaccount.google.com/permissions">Google Account Third-Party Access</a>. Uninstalling the Chrome extension removes all locally stored data from your Chrome profile; in Zotero, uninstalling the plugin and deleting <code>context-reader/</code> from your Zotero data directory along with <code>context-reader-vault.json</code> from your Zotero profile directory removes all local files.</p>
-
-        <h3>5. Contact</h3>
-        <p>For questions about this privacy policy or user data handling, please open an issue at <a href="https://github.com/Foolish-Han/ContextReader/issues">github.com/Foolish-Han/ContextReader/issues</a> (do not post API keys, credentials, or private content publicly), or submit a private report via <a href="https://github.com/Foolish-Han/ContextReader/security/advisories/new">GitHub Security Advisories</a>.</p>
-      </section>
-    </article>
+      <h2>5. Control, deletion and revocation</h2>
+      <p>Edit or delete entries, individual contexts and passage notes. Deletion records sync when connected. Protect exported JSON backups, Anki Cloze TSV and Obsidian Markdown files. Export or confirm sync before removing the Chrome extension. After uninstalling the Zotero plugin, remove both plugin data locations above if you want to erase local data.</p>
+      <p>Removing a local API key, <a href="https://openrouter.ai/settings/keys">revoking an OpenRouter key</a>, signing out of ChatGPT and disconnecting Drive are separate actions. Disconnecting leaves both your local library and cloud copy intact. Revoke access in your <a href="https://myaccount.google.com/permissions">Google Account</a> and delete hidden app data in Drive’s Manage Apps settings.</p>
+      <h2>6. Contact and security</h2>
+      <p>Use <a href="https://github.com/Foolish-Han/ContextReader/issues">GitHub Issues</a> or <a href="https://github.com/Foolish-Han/ContextReader/security/advisories/new">report a vulnerability privately</a>. Never post keys, pairing tokens, account details or private text in public.</p>
+      <p><a href="en.html">Back to Context Reader</a> / <a href="#zh" lang="zh-CN">中文</a></p>
+    </section>
   </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-inner">
-      <span>语境 Context Reader v{{VERSION}}</span>
-      <div class="footer-links">
-        <a href="./">产品主页</a>
-        <a href="https://foolish-han.cn/">foolish-han.cn</a>
-        <a href="https://github.com/Foolish-Han/ContextReader">GitHub</a>
-        <a href="https://github.com/Foolish-Han/ContextReader/issues">反馈问题</a>
-      </div>
-    </div>
-  </footer>
+  <footer class="wrap"><a href="https://foolish-han.cn/">foolish-han.cn</a><a href="./">中文主页</a><a href="en.html" lang="en">English</a><a href="https://github.com/Foolish-Han/ContextReader">GitHub</a></footer>
 </body>
 </html>

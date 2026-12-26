@@ -14,6 +14,7 @@
    ```sh
    npm ci
    npm run build:all
+   npm run build:site
    npm test
    npm run test:auth
    npm run verify:repo
@@ -33,7 +34,7 @@
 5. 检查 Release 的 tag、提交、ZIP 内容、校验值与下载结果。安装说明应让普通用户选择 `dist`，而不是配置开发者 OAuth 项目。
 6. 同步更新 Chrome 网上应用店与官网：
    - 运行 `npm run package:store`，生成 `release/context-reader-store-X.Y.Z.zip`（移除手动版 `key`，写入 `extension/google-oauth-store.json` 对应的商店 OAuth Client ID，`manifest.json` 位于 ZIP 根目录），上传到同一 [Chrome 网上应用店条目](https://chrome.google.com/webstore/devconsole)并按 [商店资料](../CHROMEWEBSTORE.md) 更新简介、截图与隐私政策链接。提交后核对审核状态，审核通过并在公开详情页看到新版本才算上线。
-   - 同步更新 `site/contextreader/` 页面内容与截图，运行 `npm run deploy:site`（经阿里云 Workbench CLI 原子部署至 `https://foolish-han.cn/products/contextreader/`），并确认主页、`privacy.html` 与引用的静态资源正常，主页上的 GitHub 下载版本与标签一致。
+   - 同步更新 `site/contextreader/` 双语页面与截图。先本地[验证静态站点](ui-review.md)，核对下载版本与真实标签。仅获明确生产授权后运行 `npm run deploy:site`（经阿里云 Workbench CLI 替换站点），确认 `/products/contextreader/`、`en.html`、`site.js`、`privacy.html#en`、社交分享图和已有 `google*.html` 验证文件正常。
 
 ### 官网回退
 

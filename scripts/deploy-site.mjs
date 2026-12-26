@@ -53,8 +53,11 @@ try {
     `tar -xzf "${remoteTar}" -C "$STAGE"`,
     `rm -f "${remoteTar}"`,
     'test -s "$STAGE/index.html"',
+    'test -s "$STAGE/en.html"',
     'test -s "$STAGE/privacy.html"',
     'test -s "$STAGE/style.css"',
+    'test -s "$STAGE/site.js"',
+    'test -s "$STAGE/assets/og-contextreader.png"',
     // Keep existing Search Console verification pages at their current URLs.
     'for verification in "$LIVE"/google*.html; do [ ! -f "$verification" ] || cp -p -- "$verification" "$STAGE/"; done',
     'chown -R root:root "$STAGE"',

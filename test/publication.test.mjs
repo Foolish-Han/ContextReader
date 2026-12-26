@@ -6,9 +6,18 @@ test('publication accepts public source, stable application identifiers and cura
  const files=['src/background/main.mjs','src/zotero/plugin.mjs','zotero/bootstrap.js','extension/public-key.json','extension/google-oauth.json','extension/google-oauth-store.json','site/contextreader/index.html','docs/development.md','docs/philosophy.md','docs/assets/v0.7/library-light.png','.env.example'];
  assert.deepEqual(validatePublishedPaths(files),files);
 });
-test('publication admits the v0.8 and v0.9 screenshots without admitting other docs or asset directories',()=>{
- const screenshots=['docs/assets/v0.8/library-light.png','docs/assets/v0.9/zotero-hover-card.png'];
+test('publication keeps historical screenshots and admits only curated preview images',()=>{
+ const screenshots=[
+  'docs/assets/v0.7/queue/reading-pending.png','docs/assets/v0.8/library-light.png','docs/assets/v0.9/zotero-hover-card.png',
+  'docs/assets/v0.9/preview/hero-reading-dark.png','docs/assets/v0.9/preview/og-contextreader.png',
+  'docs/assets/v0.9/preview/reencounter-memory-echo-dark.png','docs/assets/v0.9/preview/youtube-captions-hover-dark.png',
+ ];
  assert.deepEqual(validatePublishedPaths(screenshots),screenshots);
- for(const path of ['docs/reading-notes.md','docs/assets/v0.80/library-light.png','docs/assets/v0.90/zotero-hover-card.png','docs/assets/private/library-light.png'])assert.throws(()=>validatePublishedPaths([path]),/outside the public allowlist/);
+ for(const path of [
+  'docs/reading-notes.md','docs/assets/v0.80/library-light.png','docs/assets/v0.90/zotero-hover-card.png',
+  'docs/assets/private/library-light.png','docs/assets/v0.9/preview/private.png','docs/assets/v0.9/preview/hero-reading-dark.png.json',
+  'docs/assets/v0.9/preview/profile/hero-reading-dark.png','docs/assets/v0.9/preview-old/hero-reading-dark.png',
+  'docs/assets/v0.90/preview/hero-reading-dark.png','docs/assets/v0.9/export.json',
+ ])assert.throws(()=>validatePublishedPaths([path]),/outside the public allowlist/);
 });
 test('secret scan rejects credentials without echoing their value and permits public OAuth identifiers',()=>{const secret='ghp_'+'A'.repeat(40);assert.throws(()=>assertNoSecrets('file.txt',secret),error=>error.message.includes('file.txt')&&!error.message.includes(secret));assert.doesNotThrow(()=>assertNoSecrets('extension/google-oauth.json','123456789-public.apps.googleusercontent.com'));assert.throws(()=>assertNoSecrets('secret.txt','-----BEGIN '+'PRIVATE KEY-----'));});

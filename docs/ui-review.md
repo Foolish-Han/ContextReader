@@ -1,6 +1,6 @@
 # 界面与验证
 
-0.8.0 的 Ink & Vellum 界面以纸色承载正文，以青色区分语境和选中状态。使用原生 HTML 组件、Radix Colors、Lucide，字号为 14/16/20/44px。英文词头用 Literata，中文释义与学习资料用 Noto Serif SC，IPA 用 Inter，控件用 Geist/Noto Sans SC。配色、字体定义和组件样式合并到一份 `ui.css`，减少打开浮框时的样式请求。
+Ink & Vellum 以纸色承载正文，以青色区分语境和选中状态。使用原生 HTML 组件、Radix Colors、Lucide，字号为 14/16/20/44px。英文词头用 Literata，中文释义与学习资料用 Noto Serif SC，IPA 用 Inter，控件用 Geist/Noto Sans SC。配色、字体和组件合并到 `ui.css`。界面语言与内容语言分开验证：中英文控件、英语双音标、非英语单轨读音、阿拉伯语方向隔离、中文输入法组词时不抢键。
 
 浮框只有一个正文滚动区。知识库采用导航、列表和详情分区，窄屏在列表与详情间切换。设置按模型、云端、外观和数据分节；低频技术说明折叠。主题切换取消颜色过渡，避免瞬间对比不足；后台更新保留修订草稿、焦点和滚动位置。按钮按下到点击完成期间，内容替换及父浮层的位置/尺寸更新一起延后，避免后台结果改变鼠标命中位置。
 
@@ -18,7 +18,7 @@
 
 ## 验证口径
 
-本页截图取自 0.8.0 的 `test:ui`，在隔离 Chromium 中用测试原文、模拟知识库与账号、模拟模型和语音播放。真实模型输出、系统语音和真实设备间的 Drive 恢复需分别验收。每个 PR 和主分支构建的结果见 [CI](https://github.com/Foolish-Han/ContextReader/actions/workflows/ci.yml)；`docs/verification` 只保留 0.7 的历史报告。
+[当前源码预览](../README.md#界面预览)使用隔离资料、合成文章、示例词库与模拟服务，不覆盖旧版本归档。真实模型输出、系统语音和真实设备间的 Drive 恢复需分别验收。[CI](https://github.com/Foolish-Han/ContextReader/actions/workflows/ci.yml) 记录各次检查；`docs/verification` 只保留 0.7 的历史报告。
 
 | 套件 | 覆盖 |
 | --- | --- |
@@ -29,15 +29,14 @@
 | `test:async` | A/B 并发、C 排队、重入去重、关闭页面继续、worker 中断、明确重试与边界确认 |
 | `test:oauth` | 无本机服务的浏览器 OAuth 回调、身份校验、浏览器完全退出及扩展更新后恢复、过期刷新、退出及取消，全部使用合成授权 |
 | `test:auto` | 普通网页默认开启、同站点停用、刷新/重启恢复和零模型调用 |
+| `test:zotero` | 独立资料安装真实 XPI、PDF 与快照、分屏定位、标记与回跳、环回配对、原生库和卸载清理 |
 
-响应式检查覆盖 320/390/768/1024/1440px，阅读卡另检查短视口。
+扩展响应式检查覆盖 320/390/768/1024/1440px，阅读卡另检查短视口。`test:marks` 还覆盖多语种、YouTube 转写、字幕暂停与手动接管、TikTok、GitHub 和 arXiv。`test:oauth` 另查 OpenRouter PKCE、五态回执和访问隔离。
 
-![深色知识库](assets/v0.8/library-dark.png)
+官网先执行 `npm run build:site`，在本机预览 `dist-site/`。分别用 390×844、768×1024、1280×800、1440×900 浅深主题检查两版首页和双语隐私页。用方向键、Home、End 切换阅读和语言示例，确认两组独立，空格能揭晓解释。禁用脚本时原生折叠仍可用，`#english`、`privacy.html#zh`、`privacy.html#en` 和中英文切换均可直接访问。
 
-![句段选区的原范围与整句操作](assets/v0.8/reading-selection-passage.png)
+![直读进阶的回忆线索](assets/v0.9/preview/reencounter-memory-echo.png)
 
-![深色阅读浮框](assets/v0.8/reading-expanded-dark.png)
+![深色知识库](assets/v0.9/preview/library-reencounter-dark.png)
 
-![窄屏短视口的阅读浮框](assets/v0.8/reading-short-dark.png)
-
-![工具栏弹窗](assets/v0.8/toolbar-popup-light.png)
+![工具栏弹窗](assets/v0.9/preview/toolbar-popup-light.png)
