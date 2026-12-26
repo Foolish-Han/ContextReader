@@ -1,6 +1,16 @@
 import {entryIdentityKey,matchesTargetScript,norm,TARGET_LANGUAGES} from './languages.mjs';
 import {ENTRY_STAGES} from './text.mjs';
 
+export const MAX_LIBRARY_ENTRIES=30_000;
+export const MAX_IMPORT_BYTES=25*1024*1024;
+export const WORD_LIST_TOO_LARGE='词单超过 25 MB，请拆分后导入。';
+
+export function exceedsImportBytes(text){
+  // A UTF-16 code unit needs at most three UTF-8 bytes. Only encode large
+  // inputs whose size cannot already be decided from their length.
+  return text.length>MAX_IMPORT_BYTES||text.length*3>MAX_IMPORT_BYTES&&new TextEncoder().encode(text).byteLength>MAX_IMPORT_BYTES;
+}
+
 // Read one logical record at a time. A quoted CSV/TSV field may contain
 // delimiters, doubled quotes and newlines; a plain phrase needs no quoting.
 function* records(text){
@@ -57,17 +67,21 @@ function* records(text){
 
 export function parseWordList({text,targetLanguage,stage='active'}){
   if(!TARGET_LANGUAGES.includes(targetLanguage)||!ENTRY_STAGES.includes(stage))throw new Error('请选择词单语言和初始阶段。');
-  if(typeof text!=='string'||!text.trim())throw new Error('请先选择文件或粘贴词单。');
+  if(typeof text!=='string')throw new Error('请先选择文件或粘贴词单。');
+  if(exceedsImportBytes(text))throw new Error(WORD_LIST_TOO_LARGE);
   const rows=new Map();let count=0;
   for(const fields of records(text.replace(/^\ufeff/u,'').replace(/\r\n?/gu,'\n'))){
     const [canonical,meaning='',sentence='']=fields.map(norm);
     if(!count&&/^(?:word|term|front|expression|单词|词条|表达)$/iu.test(canonical)&&/^(?:meaning|definition|back|translation|释义|简明释义|翻译)$/iu.test(meaning))continue;
     if(!canonical||!matchesTargetScript(canonical,targetLanguage))throw new Error('词条为空或与所选语言不符，请检查词单。');
     if(canonical.length>160||meaning.length>400||sentence.length>2200)throw new Error('词条、释义和原句分别最多为 160、400 和 2200 个字符。');
-    if(++count>5000)throw new Error('一次最多导入 5,000 条，请拆分词单。');
+    count++;
     const key=entryIdentityKey(canonical,targetLanguage),existing=rows.get(key);
     if(existing){existing.meaning||=meaning;existing.sentence||=sentence;}
-    else rows.set(key,{canonical,meaning,sentence});
+    else{
+      if(rows.size>=MAX_LIBRARY_ENTRIES)throw new Error('词单去重后超过 30,000 条，请减少词条。');
+      rows.set(key,{canonical,meaning,sentence});
+    }
   }
   if(!count)throw new Error('请先选择文件或粘贴词单。');
   return {rows,count,stage};

@@ -5,6 +5,7 @@ import {onPlatformMessage} from './platform.mjs';
 import {escapeHtml as e,keyOf,norm,expressionKind,canonicalizeSourceUrl,passageCandidateRequest,entryStage,displayReading,entryTargetLang,entryNativeLang} from '../shared/core.mjs';
 import {entryIdentityKey,TARGET_LANGUAGES,isRtl} from '../shared/languages.mjs';
 import {ENTRY_STAGES} from '../shared/text.mjs';
+import {exceedsImportBytes,MAX_IMPORT_BYTES,WORD_LIST_TOO_LARGE} from '../shared/word-list.mjs';
 import {ui,initLocale,localizeError} from './locale.mjs';
 import {t} from './library-messages.mjs';
 import {studyExport} from './export.mjs';
@@ -622,7 +623,7 @@ for(const stage of ENTRY_STAGES)seedStage.add(new Option('',stage));
 let seedMessage='',seedCounts;
 function renderSeedStatus(message=seedMessage,counts=seedCounts){
   seedMessage=message;seedCounts=counts;
-  seedStatus.classList.toggle('error',!!message&&!['importing','seedsImported'].includes(message));
+  seedStatus.classList.toggle('error',!!message&&!['seedSelected','importing','seedsImported'].includes(message));
   seedStatus.textContent=message?localizeError(t(message,counts)):'';
 }
 function importTab(name){
@@ -644,21 +645,19 @@ for(const button of importDialog.querySelectorAll('[data-close-import]'))button.
 $('#choose-backup').onclick=()=>$('#import-file').click();
 $('#choose-seeds').onclick=()=>seedFile.click();
 seedText.oninput=()=>{seedFile.value='';renderSeedStatus('');};
-seedFile.onchange=async()=>{
+seedFile.onchange=()=>{
   const file=seedFile.files[0];if(!file)return;
+  if(file.size>MAX_IMPORT_BYTES){seedFile.value='';renderSeedStatus(WORD_LIST_TOO_LARGE);return;}
   seedText.value='';
-  if(file.size>25*1024*1024){renderSeedStatus('seedTooLarge');return;}
-  try{
-    const text=await file.text();
-    if(seedFile.files[0]!==file)return;
-    seedText.value=text;renderSeedStatus('');seedText.focus();
-  }catch{if(seedFile.files[0]===file)renderSeedStatus('seedReadFailed');}
+  renderSeedStatus('seedSelected',{name:file.name});
 };
 $('#seed-form').onsubmit=async event=>{
   event.preventDefault();
   if(seedSubmit.getAttribute('aria-disabled')==='true')return;
-  const text=seedText.value;
-  if(!text.trim()){renderSeedStatus('请先选择文件或粘贴词单。');seedText.focus();return;}
+  const file=seedFile.files[0];
+  let text=seedText.value;
+  if(exceedsImportBytes(text)){renderSeedStatus(WORD_LIST_TOO_LARGE);return;}
+  if(!file&&!text.trim()){renderSeedStatus('请先选择文件或粘贴词单。');seedText.focus();return;}
   const busy=value=>{
     seedSubmit.setAttribute('aria-disabled',String(value));
     seedText.readOnly=value;
@@ -666,6 +665,10 @@ $('#seed-form').onsubmit=async event=>{
   };
   busy(true);renderSeedStatus('importing');
   try{
+    if(file){
+      try{text=await file.text();}
+      catch{seedFile.value='';renderSeedStatus('seedReadFailed');return;}
+    }
     const result=await rpc('CR_IMPORT_SEEDS',{text,targetLanguage:seedLanguage.value,stage:seedStage.value});
     renderSeedStatus('seedsImported',result);
     seedText.value='';seedFile.value='';
@@ -679,7 +682,7 @@ $('#import-file').addEventListener('change',async event=>{
   if(!file)return;
   importDialog.close();
   try{
-    if(file.size>25*1024*1024)return await confirm('importFailed','tooLarge','gotIt');
+    if(file.size>MAX_IMPORT_BYTES)return await confirm('importFailed','tooLarge','gotIt');
     const data=JSON.parse(await file.text());
     if(!Array.isArray(data?.entries)||!Array.isArray(data.contexts))return await confirm('importFailed','invalid','gotIt');
     if(await confirm('importBackup',()=>t('importCopy',{expressions:ui.formatPlural(data.entries.length,'expressions'),contexts:ui.formatPlural(data.contexts.length,'contexts')}),'import')){

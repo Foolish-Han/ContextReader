@@ -73,15 +73,50 @@ test('seeds round-trip through backup and cloud; first explicit explanation atta
     assert.equal((await store.snapshot()).entries.length,2);
   }
 });
-test('invalid, oversized and 5,001-row lists fail atomically with localized errors',async()=>{
+test('a missing meaning adopts its explanation language without changing pronunciation, stage or history',async()=>{
+  const db=repository();
+  await db.import({version:2,entries:[{id:'cat',canonical:'猫',targetLanguage:'ja',nativeLanguage:'en',reading:'ねこ',readingKind:'kana',stage:'dimmed',baseMeanings:[]}],contexts:[],snippets:[]});
+  const {entries:[cat]}=await db.snapshot();
+  assert.deepEqual(await db.importSeeds({text:'猫,猫咪,猫が走る。',targetLanguage:'ja',nativeLanguage:'zh-CN'}),{added:0,merged:1,filled:1});
+  const {entry,contexts}=await db.get(cat.id);
+  assert.deepEqual([entry.baseMeanings,entry.nativeLanguage,entry.reading,entry.stage,contexts],[['猫咪'],'zh-CN','ねこ','dimmed',[]]);
+  await db.importSeeds({text:'猫,cat',targetLanguage:'ja',nativeLanguage:'en'});
+  assert.deepEqual((await db.get(cat.id)).entry,entry);
+});
+
+const wordLines=n=>Array.from({length:n},(_,i)=>`term${i}`).join('\n');
+test('only unique words consume capacity, including across concurrently queued imports',async()=>{
+  const db=repository();
+  assert.deepEqual(await db.importSeeds(words('first\n'+'duplicate\n'.repeat(5000))),{added:2,merged:4999,filled:0});
+  for(const size of [6000,15000,30000]){
+    const {rows}=parseWordList(words(wordLines(size)+'\nTERM0,first'));
+    assert.equal(rows.size,size);assert.equal(rows.get('term0').meaning,'first');
+  }
+  const list=wordLines(29998);
+  const [saved,rejected]=await Promise.allSettled([db.importSeeds(words('FIRST\n'+list)),db.importSeeds(words('first,changed\nnew'))]);
+  assert.deepEqual(saved.value,{added:29998,merged:1,filled:0});
+  assert.equal(rejected.status,'rejected');
+  assert.match(englishError(rejected.reason.message),/library limit of 30,000/);
+  assert.deepEqual(await db.importSeeds(words('first,filled\nFIRST')), {added:0,merged:2,filled:1});
+});
+
+test('the 25 MB limit measures UTF-8 bytes, including skipped input',()=>{
+  const prefix='# '+'猫'.repeat(Math.floor((25*1024*1024-7)/3));
+  const text=prefix.padEnd(prefix.length+(25*1024*1024-7)%3)+'\nword';
+  assert.equal(Buffer.byteLength(text),25*1024*1024);
+  assert.deepEqual(parsed(text),[['word','','']]);
+  assert.throws(()=>parsed(text+'s'),error=>/25 MB/.test(englishError(error.message)));
+});
+
+test('invalid and oversized lists fail atomically with localized errors',async()=>{
   const db=repository();await db.importSeeds(words('safe'));
   const before=await db.snapshot();
   for(const input of [words(''),words('# List\n \n'),words('word',{stage:'other'}),words('word',{targetLanguage:'auto'}),words('a\n猫'),
     words('valid\n"bad'),words('new\n,missing'),words('a'.repeat(161)),words('ok,'+'b'.repeat(401)),words('ok,short,'+'c'.repeat(2201)),
-    words('first\n'+'duplicate\n'.repeat(5000))]){
+    words(wordLines(30001))]){
     await assert.rejects(db.importSeeds(input),error=>{
       assert.doesNotMatch(englishError(error.message),/\p{Script=Han}/u);
-      if(input.text.startsWith('first'))assert.match(error.message,/5,000/);
+      if(input.text.startsWith('term0'))assert.match(englishError(error.message),/30,000 unique entries/);
       return true;
     });
   }

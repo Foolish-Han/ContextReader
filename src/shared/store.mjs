@@ -2,7 +2,7 @@ import {emptyLibrary,keyOf,norm,safeUrl,surroundings,expressionKind,canonicalize
   ENTRY_STAGES,entryStage,metadata,GLOSS_FIELDS,SENSE_FIELDS,singleReading,senseId} from './core.mjs';
 import {entryIdentityKey,entryTargetLang,entryNativeLang,languagePair,normalizeTargetLanguage} from './languages.mjs';
 import {formKey} from './text.mjs';
-import {parseWordList} from './word-list.mjs';
+import {MAX_LIBRARY_ENTRIES,parseWordList} from './word-list.mjs';
 import {collapsedPhrase,lexicalEntry,paintForms,phraseIndex,restoredTermOccurrence} from './lexical-identity.mjs';
 import {captureCloud,cloudEnvelope,mergeCloud,cloudContextKey,cloudSnippetKey,recordSnippetDeletion,
   backupSnapshot,knowledgeVersion,knowledgeExtras,learningFields,candidateFields,checkedComponents} from './cloud.mjs';
@@ -389,12 +389,20 @@ export function createRepository(adapter) {
       const {rows,count,stage}=parseWordList(input),pair=languagePair(input);
       return mutate(async d=>{
         const byCanonical=new Map(d.entries.map(e=>[identity(e),e])),now=new Date().toISOString();
+        // Check the committed library inside the write queue, before hashing
+        // examples. Existing terms can still receive a gloss at capacity.
+        if(d.entries.length+rows.size>MAX_LIBRARY_ENTRIES){
+          let total=d.entries.length;
+          for(const key of rows.keys())if(!byCanonical.has(key)&&++total>MAX_LIBRARY_ENTRIES){
+            throw new Error('导入后知识库将超过 30,000 条，请减少新增词条。');
+          }
+        }
         let added=0,filled=0;
         for(const [key,{canonical,meaning,sentence}] of rows){
           const existing=byCanonical.get(key);
           if(existing){
             if(meaning&&!existing.edited&&!existing.baseMeanings.length){
-              existing.baseMeanings=[meaning];existing.updatedAt=now;filled++;
+              existing.baseMeanings=[meaning];existing.nativeLanguage=pair.nativeLanguage;existing.updatedAt=now;filled++;
             }
             continue;
           }
@@ -414,7 +422,7 @@ export function createRepository(adapter) {
     },
     import:incoming=>mutate(d=>{
       if(!incoming||![1,2].includes(incoming.version)||!Array.isArray(incoming.entries)||!Array.isArray(incoming.contexts)||!Array.isArray(incoming.snippets))throw new Error('这不是受支持的语境备份。');
-      if(incoming.entries.length>30000||incoming.contexts.length>120000||incoming.snippets.length>30000)throw new Error('备份规模超出当前导入限制。');
+      if(incoming.entries.length>MAX_LIBRARY_ENTRIES||incoming.contexts.length>120000||incoming.snippets.length>30000)throw new Error('备份规模超出当前导入限制。');
       const {version}=incoming,ids=new Map(),byCanonical=new Map(d.entries.map(e=>[identity(e),e]));let added=0;
       for(const raw of incoming.entries){
         if(typeof raw?.canonical!=='string'||!raw.canonical.trim()||raw.canonical.length>160)throw new Error('备份中有无效表达。');

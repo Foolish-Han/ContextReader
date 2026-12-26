@@ -1,7 +1,7 @@
 import {chromium} from 'playwright';
 import {inspectOAuthVault} from './oauth-fixture.mjs';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
-import {readFile,writeFile,mkdir,cp} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,cp,truncate} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
@@ -593,16 +593,29 @@ try{
  await library.keyboard.press('End');await dialog.locator('#backup-panel').waitFor();await library.keyboard.press('Home');
  await screen(library,'library-seeds-en.png');
  const seedInput=dialog.locator('#seed-text'),seedResult=dialog.locator('#seed-status[role=status][aria-live=polite]');
- await seedInput.fill('one\n'.repeat(5001));
- await dialog.locator('#seed-import').click();await seedResult.filter({hasText:'5,000'}).waitFor();
+ await seedInput.fill('tacitly\n'.repeat(5001));
+ await dialog.locator('#seed-import').click();await seedResult.filter({hasText:'Added: 0. Merged: 5001. Missing meanings filled: 0.'}).waitFor();
  assert.deepEqual((await rpc(options,'CR_SNAPSHOT')).entries.map(entry=>entry.id),beforeImport);
  await seedInput.fill('hypotheses\n- tacitly: should not replace an edit');
  await dialog.locator('#seed-import').click();await seedResult.filter({hasText:'Added: 1. Merged: 1. Missing meanings filled: 0.'}).waitFor();
- const [files]=await Promise.all([library.waitForEvent('filechooser'),dialog.locator('#choose-seeds').click()]);
- await files.setFiles({name:'notes.tsv',mimeType:'text/tab-separated-values',buffer:Buffer.from('#separator:tab\nhypotheses\thipótesis\nsignal\tseñal\tA clear signal.')});
- await library.waitForFunction(()=>document.querySelector('#seed-text').value.includes('hipótesis'));
+ const notes=join(out,'notes.tsv');
+ const chooseNotes=async()=>{
+  const [files]=await Promise.all([library.waitForEvent('filechooser'),dialog.locator('#choose-seeds').click()]);
+  await files.setFiles(notes);
+ };
+ await writeFile(notes,'');await truncate(notes,25*1024*1024+1);await chooseNotes();
+ await seedResult.filter({hasText:'25 MB or less'}).waitFor();
+ assert.equal(await dialog.locator('#seed-file').inputValue(),'');
+ const repeated='hypotheses\thipótesis\tThe hypotheses must be tested against observations before the result can be interpreted as evidence for the proposed explanation.\n';
+ await writeFile(notes,'#separator:tab\n'+repeated.repeat(15000)+'signal\tseñal\tA clear signal.');
+ await chooseNotes();await seedResult.filter({hasText:'Selected notes.tsv'}).waitFor();
+ assert.equal(await seedInput.inputValue(),'','file content stays out of the editable DOM');
+ await screen(library,'library-seeds-file-en.png');
+ await seedInput.fill('tacitly');
+ assert.equal(await dialog.locator('#seed-file').inputValue(),'','typing replaces the selected file');
+ await chooseNotes();await seedResult.filter({hasText:'Selected notes.tsv'}).waitFor();
  await dialog.locator('#seed-stage').selectOption('dimmed');
- await dialog.locator('#seed-import').click();await seedResult.filter({hasText:'Added: 1. Merged: 1. Missing meanings filled: 1.'}).waitFor();
+ await dialog.locator('#seed-import').click();await seedResult.filter({hasText:'Added: 1. Merged: 15000. Missing meanings filled: 1.'}).waitFor();
  const seeded=await rpc(options,'CR_SNAPSHOT'),seed=seeded.entries.find(item=>item.canonical==='hypotheses');
  assert.deepEqual([seed.stage,seed.contextCount,seed.baseMeanings],['active',0,['hipótesis']]);
  assert.equal(seeded.entries.find(item=>item.canonical==='signal').stage,'dimmed');
@@ -617,7 +630,7 @@ try{
  await card.getByRole('button',{name:'Explain here',exact:true}).waitFor();await settleCard(card);
  await screen(page,'reading-seed-en.png',{card:true});await closeCard();
  assert.equal(modelCalls,savedBefore);
- pass('keyboard-trapped import, batch rejection, paste, Anki file, missing-only merge and English seed hover work without inference');
+ pass('keyboard-trapped import, duplicate paste, oversized file retry, large Anki file and seed hover work without inference');
  for(const width of widths){
   await options.setViewportSize({width,height:900});await assertFit(options,'English settings '+width);
   await library.setViewportSize({width,height:900});await assertFit(library,'English library '+width);
