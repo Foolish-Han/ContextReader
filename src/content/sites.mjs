@@ -130,9 +130,44 @@ const TT_DESCRIPTION = '[data-e2e="video-desc"],[data-e2e="browse-video-desc"]';
 const FB_MESSAGE = '[data-ad-preview="message"],[data-ad-comet-preview="message"]';
 const GITHUB_BODY = '.markdown-body,[data-testid="markdown-body"],[data-testid="issue-title"],.gh-header-title,.js-issue-title';
 const REDDIT_POST = 'shreddit-post[permalink]';
+const DOCS_FRAMEWORK = [
+  'meta[name="generator" i]:is([content^="Sphinx" i],[content^="mdBook" i],[content^="Docusaurus" i],[content^="VitePress" i],[content^="Mintlify" i],[content^="Nextra" i])',
+  '.sphinxsidebar,.wy-nav-content,.bd-sidebar-primary,.rustdoc,#mdbook-body,#mdbook-sidebar,.sidebar-scrollbox,.book #sidebar',
+  '#docusaurus,.theme-doc-markdown,.VPDoc,.vp-doc,.VPSidebar,.nextra-content,.nextra-sidebar-container,.nextra-toc',
+  '#mintlify-content,#sidebar-content #navigation-items,#content-area .mdx-content',
+].join(',');
+const DOCS_OUTSIDE = [
+  'aside,[role="complementary"],[role="tree"],[role="doc-toc"],[aria-label="Breadcrumb" i],[aria-label="Table of contents" i]',
+  '#sidebar,.sidebar,.sidebar-container,#toc,.toc,.table-of-contents,.breadcrumb,.breadcrumbs,.pagination,.pagination-nav,[rel~="prev"],[rel~="next"]',
+  'code,pre,kbd,samp,.signature,.sig,.api-signature,.line-numbers,.linenos,.lineno,.headerlink,.header-anchor,.copy-button',
+  '.left-sidebar,.right-sidebar,.document-toc,.article-footer,.prev-next,.prevnext,.bc-table,.page-footer',
+  '.rustdoc-breadcrumbs,.item-decl,.item-info,.item-table .item-name,.code-header,.src-line-numbers,.nav-chapters,.nav-wrapper,.menu-bar,.sidebar-scrollbox,#mdbook-sidebar',
+  '.sphinxsidebar,.wy-nav-side,.wy-breadcrumbs,.rst-footer-buttons,.related,.toctree-wrapper,.bd-sidebar-primary,.bd-sidebar-secondary,.prev-next-area,.viewcode-link',
+  '.theme-doc-sidebar-container,.theme-doc-toc-desktop,.theme-doc-toc-mobile,.theme-doc-breadcrumbs,.theme-doc-footer,.theme-code-block',
+  '.VPSidebar,.VPDocAside,.VPDocFooter,.VPLocalNav,.VPNav,.line-numbers-wrapper',
+  '#sidebar-content,#navigation-items,#table-of-contents,#pagination,#footer,.nextra-sidebar-container,.nextra-toc,.nextra-breadcrumb,.nextra-nav-container,.nextra-pagination',
+].join(',');
+const QA_BODY='.s-prose,.js-post-body,.post-text,.comment-copy,.js-comment-copy';
+const ARTICLE_OUTSIDE = [
+  'aside,[role="complementary"],figcaption,.image-credit,.photo-credit,.caption-credit,.copyright,.byline,.author-info',
+  '.related,.related-articles,.related-content,.recommendations,.recommended,.more-on-this,.share-tools,.newsletter-signup',
+  '[data-testid*="related" i],[data-testid*="recommend" i],[data-testid*="credit" i],[data-testid="byline"],[data-testid="recirculation"]',
+  '[data-component="related-content-block"],[data-component="links-block"],[data-component="image-block"],[data-component="byline-block"]',
+  '[data-module="RelatedLinks"],[data-module="Recirculation"],[data-testid="story-ad"],[data-testid="postSidebar"],[data-testid="moreFromAuthor"]',
+  '.c-article-references,.c-article-author-list,.c-article-related-content,.c-article-metrics-bar,.c-article-section__figure-description,.c-figure__credit',
+  '.article__references,.article__author,.article__affiliations,.article__related,.article__copyright,.article-tools,.ref-list,.fig-caption',
+].join(',');
 
 function rulesFor(host, document) {
   if (X_HOSTS.has(host)) return {outside:X_OUTSIDE, blocks:`${TWEET_READING},div[role="article"]`};
+  if(/(?:^|\.)(?:stackoverflow\.com|stackexchange\.com|superuser\.com|serverfault\.com|askubuntu\.com|mathoverflow\.net)$/u.test(host))return {
+    within:QA_BODY,blocks:QA_BODY,
+    outside:'#sidebar,.post-signature,.post-menu,.js-post-menu,.post-taglist,.js-voting-container,.comment-user,.comment-date,.comment-actions,.s-notice,.js-post-notice,.hljs-ln-numbers,pre,code',
+  };
+  if(/(?:^|\.)(?:economist\.com|bbc\.com|bbc\.co\.uk|nytimes\.com|nature\.com|science\.org|medium\.com)$/u.test(host))return {
+    within:'article,[itemprop="articleBody"],.article-body,.article__body,.article__content,.c-article-body,.c-article-section__content,[data-testid="article-body"],[data-testid="articlebody"],[data-component="text-block"],[data-testid="storyContent"]',
+    outside:ARTICLE_OUTSIDE,
+  };
   switch (host) {
     case 'weread.qq.com': return {
       outside:'#preRenderContent,.wr-translation,.reader_float_review_writer,.readerWriteReviewPanel,.reader_toolbar_container,.review_section_toolbar_wrapper,.readerControls,.readerTopBar',
@@ -156,7 +191,7 @@ function rulesFor(host, document) {
       outside:'time,faceplate-timeago,p.text-caption-1.text-neutral-content-weak,faceplate-screen-reader-content,#right-sidebar-contents,#right-sidebar-container,aside,reddit-sidebar-nav,left-nav-top-section,flex-left-nav-container,reddit-header-large,shreddit-header,[slot="credit-bar"],shreddit-comment-action-row,shreddit-distinguished-post-tags,author-flair-event-handler,faceplate-hovercard',
     };
     case 'github.com': return {
-      blocks:GITHUB_BODY,
+      blocks:GITHUB_BODY,within:GITHUB_BODY,
       outside:'.react-directory-row,table.files,[aria-labelledby="folders-and-files"],[class*="blob-code"],.react-code-text,.diff-text-inner,.diff-table,.file-header,#partial-discussion-sidebar,.Layout-sidebar,.BorderGrid,[data-testid="issue-viewer-metadata-pane"],[data-testid="sticky-sidebar"],[data-testid="issue-viewer-metadata-container"],[data-testid="comment-header"],[data-testid="issue-metadata-fixed"],[data-testid="issue-metadata-sticky"],.gh-header-meta,a.btn,[class*="prc-Button-ButtonBase-"],math-renderer,.js-inline-math,.js-display-math',
     };
     case 'arxiv.org': return {
@@ -180,6 +215,11 @@ function rulesFor(host, document) {
   if (host==='substack.com'||host.endsWith('.substack.com')||host==='astralcodexten.com'||document.querySelector('meta[property="og:site_name"][content="Substack"]')) return {
     blocks:'.footnote,.comments-section .comment-body,.body.markup',
     outside:'.subscribe-widget,.subscription-widget-wrap,.paywall,.post-ufi,.pencraft [role="dialog"]',
+  };
+  if(['developer.mozilla.org','docs.rs','doc.rust-lang.org','docs.python.org'].includes(host)||
+    /(?:^|\.)readthedocs\.(?:io|org)$/u.test(host)||document.querySelector(DOCS_FRAMEWORK))return {
+    outside:DOCS_OUTSIDE,
+    within:'p,li,dd,blockquote,h1,h2,h3,h4,h5,h6,td,th,.docblock,.section-content,.theme-doc-markdown,.vp-doc,.mdx-content,.nextra-content',
   };
   return {};
 }
@@ -283,7 +323,7 @@ export function createSiteAdapter(document, location) {
         if(element.closest('#secondary'))return false;
         if(location.pathname==='/watch'&&!element.closest(`${YT_CAPTION},ytd-watch-metadata #title h1,#description-inline-expander,#content-text`))return false;
       }
-      if(host==='github.com'&&!element.closest(GITHUB_BODY))return false;
+      if(rules.within&&!element.closest(rules.within))return false;
       return !button;
     },
     readingBlock(node, fallbackBlock) {

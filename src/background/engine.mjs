@@ -149,13 +149,6 @@ export function createEngine({
     return listOAuthModels(()=>authorize(cfg),{signal:AbortSignalCtor.timeout(20000),fetcher});
   }
 
-  async function requestHash(request){
-    const cfg=await settings();
-    // A candidate saved from an older passage keeps that passage's language pair.
-    if(request.targetLanguage)Object.assign(cfg,languagePair(request));
-    return contextKey(request,providerIdentity(cfg));
-  }
-
   const tasks=createTaskQueue({
     repository,
     getSettings:settings,
@@ -177,11 +170,12 @@ export function createEngine({
     const req=request?sanitizeRequest(request):null,id=(typeof entryId==='string'?entryId.slice(0,80):'')||req?.entryId;
     if(req?.kind==='term'&&id)req.entryId=id;
     if(mode==='passage'&&snippetId){
-      const [receipt,data]=await Promise.all([savedOnly!==true&&req?.kind==='passage'?tasks.lookup(req,{pendingOnly:true}):null,repository.getSnippet(snippetId)]);
+      const [receipt,data]=await Promise.all([savedOnly!==true&&req?.kind==='passage'?tasks.lookup(req,{pendingOnly:true,contextId:snippetId}):null,repository.getSnippet(snippetId)]);
       return {task:cardTask(receipt?.task),data};
     }
-    const hash=req?await requestHash(req):'';
-    const receipt=req&&!(savedOnly===true&&mode==='known')?await tasks.lookup(req,{hash}):null;
+    const config=req&&await tasks.requestConfig(req);
+    const hash=req?await contextKey(req,providerIdentity(config)):'';
+    const receipt=req&&!(savedOnly===true&&mode==='known')?await tasks.lookup(req,{hash,config}):null;
     const task=cardTask(receipt?.task);
     const data=receipt?.data||task?.data||((mode==='known'||id)?await repository.get(id,hash,req):null);
     if(mode!=='known'||!data?.entry)return {task,data};
@@ -195,7 +189,10 @@ export function createEngine({
       extraUrls:pageUrls(payload.urls),includeOrigin:payload.includeOrigin===true,targetLanguage:(await settings()).targetLanguage,
     });
     if(type==='CR_GET_PASSAGE')return repository.getSnippet(payload.id);
-    if(type==='CR_GET_ENTRY'){const req=payload.request?sanitizeRequest(payload.request):null;return repository.get(payload.id,req?await requestHash(req):'',req);}
+    if(type==='CR_GET_ENTRY'){
+      const req=payload.request?sanitizeRequest({...payload.request,entryId:payload.id}):null;
+      return repository.get(payload.id,req?await contextKey(req,providerIdentity(await tasks.requestConfig(req))):'',req);
+    }
     if(type==='CR_CARD_LOAD')return loadCard(payload);
     if(type==='CR_PAGE_TASKS')return tasks.pageTasks(safeUrl(payload.url||sender.url),pageUrls(payload.urls));
     if(type==='CR_TASK_ANCHORS')return tasks.observeAnchors(safeUrl(payload.url||sender.url),payload.found,pageUrls(payload.urls));
@@ -203,7 +200,8 @@ export function createEngine({
     if(type==='CR_READING_LOCALE'){
       const [cfg,value]=await Promise.all([settings(),readingStore.get()]);
       const {dimRepeats,...reading}=readingPreferences(value);
-      return {targetLanguage:cfg.targetLanguage,uiLocale:cfg.uiLocale,...reading,...(isPrivateSender(sender)?{dimRepeats}:{})};
+      const {targetLanguage,nativeLanguage,uiLocale}=cfg;
+      return {targetLanguage,uiLocale,...(targetLanguage==='auto'?{nativeLanguage}:{}),...reading,...(isPrivateSender(sender)?{dimRepeats}:{})};
     }
     if(type==='CR_PLATFORM_INFO')return platformInfo();
     if(extraDispatch){
@@ -241,7 +239,7 @@ export function createEngine({
       let refresh;
       await updateSettings(cfg=>{
         const next=providerSettings({...cfg,nativeLanguage,targetLanguage,uiLocale});
-        refresh=next.targetLanguage!==cfg.targetLanguage;
+        refresh=next.targetLanguage!==cfg.targetLanguage||next.targetLanguage==='auto'&&next.nativeLanguage!==cfg.nativeLanguage;
         return next;
       });
       if(refresh)await publish();
@@ -337,8 +335,9 @@ export function createEngine({
       if(!candidate)throw new Error('候选表达已不存在。');
       const request=passageCandidateRequest(snippet,candidate);
       if(!request)throw new Error('这条候选无法在所选句段中定位。请回原文划选要收录的那一处。');
-      const hash=await requestHash(request);
-      return commitCandidate({expression:termIdentity(candidate,request.selected),meaning:candidate.meaning,explanation:candidate.note,uncertainty:snippet.uncertainty},request,hash,snippet.provider);
+      // A candidate keeps the originating passage's pair, not today's preference.
+      const hash=await contextKey(request,providerIdentity({...await settings(),...languagePair(request)}));
+      return commitCandidate({expression:termIdentity(candidate,request.selected,request),meaning:candidate.meaning,explanation:candidate.note,uncertainty:snippet.uncertainty},request,hash,snippet.provider);
     }
     if(type==='CR_OPEN_LIBRARY')return openLibrary(payload);
     if(type==='CR_OPEN_SETTINGS')return openSettings(payload);
