@@ -26,7 +26,7 @@ export function createZoteroVault({profileDir=Zotero.Profile.dir,sdr=getSecretDe
 
   async function readAll(){
     const raw=await file.read();
-    if(!raw)return {};
+    if(raw===null)return {};
     if(raw.version!==1||typeof raw.ciphertext!=='string')throw unavailable();
     if(!sdr)throw unavailable();
     try{
@@ -58,8 +58,7 @@ export function createZoteroVault({profileDir=Zotero.Profile.dir,sdr=getSecretDe
 
   async function setBucket(name,value){
     return serial(async()=>{
-      let all={};
-      try{all=await readAll();}catch(e){if(await IOUtils.exists(filePath))throw e;}
+      const all=await readAll();
       all[name]=structuredClone(value);
       await writeAll(all);
     });

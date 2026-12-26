@@ -2,124 +2,80 @@ import {errorText} from '../shared/core.mjs';
 
 const RPC_CHANNEL='cr-zotero-rpc';
 const RESOURCE_PREFIX='resource://context-reader/';
+const TOPIC='content-document-global-created';
 
-// Central least-privilege bridge between privileged Zotero chrome code and
-// resource://context-reader/ UI iframes (card, library, options).
-// Uses Gecko's content-document-global-created observer + Cu.exportFunction
-// with a JSON string boundary so:
-//   1. UI pages run under non-system resource:// principal (no Firefox chrome
-//      innerHTML button/form stripping and no XPCOM exposure).
-//   2. __crPostToHost is guaranteed to exist before <script type="module"> runs.
-//   3. Zero cross-compartment Xray wrapper issues.
+// WindowProxy survives iframe navigation. Bind the exported RPC function and
+// every queued reply to the particular trusted document, not just its window.
 export function createUiBridgeHub({bridge}){
-  const frames=new Map(); // iframeElement -> { onCardMessage }
-  const windows=new Map(); // contentWindow -> { frame, onCardMessage, unsubscribe }
-
-  function dispatchToWindow(contentWin,payload){
-    if(!contentWin||contentWin.closed)return;
-    try{
-      const detail=JSON.stringify(payload);
-      const init=Components.utils.cloneInto({detail},contentWin);
-      contentWin.dispatchEvent(new contentWin.CustomEvent('cr-from-host',init));
-    }catch(err){
-      Zotero.logError?.(err);
-    }
-  }
-
-  // Always deliver on a fresh main-thread task (matching window.postMessage
-  // semantics) so chrome replies never re-enter content JS mid-module or
-  // mid-handler.
-  function sendToWindow(contentWin,payload){
-    if(!contentWin||contentWin.closed)return;
-    Services.tm.dispatchToMainThread(()=>dispatchToWindow(contentWin,payload));
-  }
-
-  function handleFromWindow(contentWin,rawJson){
-    let data;
-    try{data=JSON.parse(String(rawJson||''));}catch{return;}
-    if(!data||typeof data!=='object')return;
-    const entry=windows.get(contentWin);
-    if(data.channel===RPC_CHANNEL&&data.kind==='rpc'){
-      const {id,type,payload}=data;
-      if(type==='__CR_DIAGNOSTICS__'){
-        sendToWindow(contentWin,{channel:RPC_CHANNEL,kind:'rpc-reply',id,ok:true,data:bridge.info()});
-        return;
+  const frames=new Map();
+  function observe(win){
+    if(!String(win?.location?.href||'').startsWith(RESOURCE_PREFIX))return;
+    for(const [frame,meta] of frames){
+      if(frame.contentWindow!==win)continue;
+      meta.unbind?.();
+      const doc=win.document;
+      const current=()=>meta.unbind===unbind&&!win.closed&&frame.contentWindow===win&&win.document===doc;
+      function post(payload){
+        // Avoid synchronous re-entry into the receiving module/handler.
+        Services.tm.dispatchToMainThread(()=>{
+          if(!current())return;
+          const init=Components.utils.cloneInto({detail:JSON.stringify(payload)},win);
+          win.dispatchEvent(new win.CustomEvent('cr-from-host',init));
+        });
       }
-      Promise.resolve()
-        .then(()=>bridge.rpc(type,payload||{}))
-        .then(result=>sendToWindow(contentWin,{channel:RPC_CHANNEL,kind:'rpc-reply',id,ok:true,data:result}))
-        .catch(error=>sendToWindow(contentWin,{channel:RPC_CHANNEL,kind:'rpc-reply',id,ok:false,error:errorText(error)}));
-      return;
-    }
-    entry?.onCardMessage?.(data);
-  }
-
-  const observer={
-    observe(subject,topic){
-      if(topic!=='content-document-global-created')return;
-      let href='';
-      try{href=String(subject?.location?.href||'');}catch{return;}
-      if(!href.startsWith(RESOURCE_PREFIX))return;
-
-      let matchedFrame=null,matchedMeta=null;
-      for(const [frame,meta] of frames){
-        try{
-          if(frame.contentWindow===subject){matchedFrame=frame;matchedMeta=meta;break;}
-        }catch{}
-      }
-      if(!matchedFrame)return;
-
-      const unsubscribe=bridge.subscribe(event=>{
-        sendToWindow(subject,{channel:RPC_CHANNEL,kind:'event',event});
-      });
-      const rec={frame:matchedFrame,onCardMessage:matchedMeta.onCardMessage,unsubscribe};
-      windows.set(subject,rec);
-      matchedMeta.contentWin=subject;
-
-      Components.utils.exportFunction(
-        rawJson=>handleFromWindow(subject,rawJson),
-        subject,
-        {defineAs:'__crPostToHost'}
-      );
-      if(matchedMeta.queued?.length){
-        const pending=matchedMeta.queued;matchedMeta.queued=[];
-        for(const msg of pending)sendToWindow(subject,msg);
-      }
-      subject.addEventListener('unload',()=>{
+      const unsubscribe=bridge.subscribe(event=>post({channel:RPC_CHANNEL,kind:'event',event}));
+      function unbind(){
+        if(meta.unbind!==unbind)return;
+        meta.unbind=null;
+        meta.post=null;
         unsubscribe();
-        windows.delete(subject);
-        if(matchedMeta.contentWin===subject)matchedMeta.contentWin=null;
-      },{once:true});
-    },
-  };
-
-  Services.obs.addObserver(observer,'content-document-global-created');
-
+        win.removeEventListener('unload',unbind);
+      }
+      meta.unbind=unbind;
+      meta.post=post;
+      win.addEventListener('unload',unbind);
+      Components.utils.exportFunction(raw=>{
+        if(!current())return;
+        let data;
+        try{data=JSON.parse(raw);}catch{return;}
+        if(!data||typeof data!=='object')return;
+        if(data.channel!==RPC_CHANNEL||data.kind!=='rpc'){
+          meta.onCardMessage?.(data);
+          return;
+        }
+        const {id,type,payload}=data;
+        const reply={channel:RPC_CHANNEL,kind:'rpc-reply',id};
+        Promise.resolve().then(()=>{
+          if(!current())return;
+          return type==='__CR_DIAGNOSTICS__'?bridge.info():bridge.rpc(type,payload||{});
+        }).then(result=>post({...reply,ok:true,data:result}),error=>post({...reply,ok:false,error:errorText(error)}));
+      },win,{defineAs:'__crPostToHost'});
+      for(const msg of meta.queued)post(msg);
+      meta.queued.length=0;
+      break;
+    }
+  }
+  const observer={observe};
+  Services.obs.addObserver(observer,TOPIC);
   return {
     attachFrame(frame,{onCardMessage=null}={}){
-      const meta={onCardMessage,contentWin:null,queued:[]};
+      const meta={onCardMessage,queued:[]};
       frames.set(frame,meta);
       return {
         post(payload){
-          if(meta.contentWin)sendToWindow(meta.contentWin,payload);
-          else meta.queued.push(payload);
+          if(meta.post)meta.post(payload);
+          else if(frames.get(frame)===meta)meta.queued.push(payload);
         },
         detach(){
           frames.delete(frame);
-          if(meta.contentWin){
-            const rec=windows.get(meta.contentWin);
-            rec?.unsubscribe?.();
-            windows.delete(meta.contentWin);
-            meta.contentWin=null;
-          }
-          meta.queued=[];
+          meta.unbind?.();
+          meta.queued.length=0;
         },
       };
     },
     destroy(){
-      try{Services.obs.removeObserver(observer,'content-document-global-created');}catch{}
-      for(const rec of windows.values()){try{rec.unsubscribe?.();}catch{}}
-      windows.clear();
+      Services.obs.removeObserver(observer,TOPIC);
+      for(const meta of frames.values())meta.unbind?.();
       frames.clear();
     },
   };

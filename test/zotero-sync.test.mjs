@@ -9,7 +9,7 @@ import {createRepository} from '../src/shared/store.mjs';
 import {createLocalSync} from '../src/background/local-sync.mjs';
 import {createZoteroSyncServer} from '../src/zotero/sync-server.mjs';
 import {createZoteroGoogleIdentity} from '../src/zotero/google-auth.mjs';
-import {createAtomicJsonFile,createZoteroStateStore} from '../src/zotero/runtime.mjs';
+import {createAtomicJsonFile,createZoteroStateStore,resolveRuntimeApis} from '../src/zotero/runtime.mjs';
 
 function memoryAdapter(){
   let saved;
@@ -307,4 +307,216 @@ test('Zotero atomic file storage propagates read/parse errors for existing files
   failReads=false;
   const recovered=await store.get('zoteroConfig');
   assert.deepEqual(recovered.zoteroConfig,{marksEnabled:true});
+});
+
+test('unreadable documents cannot be reset by a write or expose their contents through errors',async()=>{
+  let writes=0;
+  const secret=crypto.randomUUID();
+  for(const raw of ['null','[]','',secret]){
+    const store=createZoteroStateStore('/profile',{
+      io:{exists:async()=>true,readUTF8:async()=>raw,writeUTF8:async()=>{writes++;},makeDirectory:async()=>{}},
+      pathUtils:{parent:()=>'/profile',join:(...parts)=>parts.join('/')},
+    });
+    await assert.rejects(store.set({zoteroConfig:{}}),err=>err.code==='storage_read_failed'&&!String(err.cause||err).includes(secret));
+  }
+  assert.equal(writes,0);
+});
+
+test('host shutdown cancels pending and late deadlines without changing completed timeout reasons',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const host=resolveRuntimeApis(),expired=host.AbortSignal.timeout(5),active=host.AbortSignal.timeout(30000);
+  t.mock.timers.tick(5);
+  assert.equal(expired.reason.name,'TimeoutError');
+  assert.equal(active.aborted,false);
+  host.dispose();
+  assert.equal(active.reason.name,'AbortError');
+  assert.equal(host.AbortSignal.timeout(1).aborted,true);
+  assert.equal(expired.reason.name,'TimeoutError');
+});
+
+const relay=server=>async(_url,options)=>{
+  const {body,status}=await server.handleRequest(options);
+  return new Response(body,{status});
+};
+async function addTerm(repo,word,context=word,provider={}){
+  const req=sanitizeRequest({kind:'term',selected:word,context,sentence:context,source:{url:'https://example.com/academic',title:'Example'}});
+  return repo.saveTerm({canonical:word,surface:word,kind:'word',baseMeanings:['例'],meaning:'例',note:''},req,context,provider);
+}
+function peers(){
+  const a=createRepository(memoryAdapter()),b=createRepository(memoryAdapter());
+  const token=crypto.randomUUID(),storage=memoryStorage();
+  const server=createZoteroSyncServer({repository:b,getToken:async()=>token});
+  return {a,b,token,storage,server,fetcher:relay(server)};
+}
+
+test('offline startup persists exponential backoff across worker restart, coalesces wakes and reconnects after sleep',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+  const {token,storage,a,b,fetcher}=peers();
+  let online=false,calls=0;
+  const make=()=>createLocalSync({repository:a,storage,fetcher:async(...args)=>{
+    calls++;
+    if(!online)throw new TypeError('offline');
+    return fetcher(...args);
+  }});
+  const first=make();
+  await assert.rejects(first.configure({enabled:true,token}),/自动重试/);
+  const {retryDelay,nextAttemptAt}=(await storage.get('localSync')).localSync;
+  assert.ok(retryDelay>0);
+  await Promise.all(Array.from({length:20},()=>first.schedule()));
+  await first.sync();
+  assert.equal(calls,1);
+  // A suspended worker loses JS timers, not storage or the Chrome alarm.
+  t.mock.timers.reset();
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:nextAttemptAt-1});
+  const restarted=make();
+  await restarted.initialize();
+  assert.equal(calls,1);
+  t.mock.timers.tick(1);
+  await restarted.sync();
+  assert.equal(calls,2);
+  assert.equal((await storage.get('localSync')).localSync.retryDelay,retryDelay*2);
+  online=true;
+  await addTerm(b,'salient');
+  t.mock.timers.tick(3600000);
+  await Promise.all([restarted.sync(),restarted.sync(),restarted.sync()]);
+  assert.equal(calls,3);
+  assert.equal((await restarted.state()).status,'synced');
+  assert.deepEqual((await a.index()).map(e=>e.canonical),['salient']);
+  assert.equal((await storage.get('localSync')).localSync.retryDelay,0);
+  online=false;
+  await restarted.sync();
+  await restarted.disconnect();
+  t.mock.timers.tick(3600000);
+  await restarted.sync();
+  assert.equal(calls,4);
+});
+
+test('local edits during exchange drain once after completion; remote knowledge changes never echo',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {token,storage,a,b,fetcher}=peers();
+  const entered=Promise.withResolvers(),release=Promise.withResolvers(),delivered=Promise.withResolvers();
+  let calls=0,retained=0;
+  await addTerm(b,'remote');
+  const local=createLocalSync({repository:a,storage,debounceMs:10,
+    retainWorker:()=>{retained++;return ()=>retained--;},
+    fetcher:async(...args)=>{
+      calls++;
+      if(calls===1){entered.resolve();await release.promise;}
+      const response=await fetcher(...args);
+      if(calls===2)delivered.resolve();
+      return response;
+    },
+  });
+  a.onKnowledgeChange(local.schedule);
+  const pending=local.configure({enabled:true,token});
+  await entered.promise;
+  await addTerm(a,'concurrent');
+  await addTerm(a,'another');
+  t.mock.timers.tick(30);
+  assert.equal(calls,1);
+  release.resolve();
+  await pending;
+  t.mock.timers.tick(10);
+  await delivered.promise;
+  await local.sync();
+  assert.equal(retained,0);
+  assert.deepEqual((await b.index()).map(x=>x.canonical).sort(),['another','concurrent','remote']);
+  t.mock.timers.tick(1000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,2);
+});
+
+test('concurrent revisions, new contexts, context and entry deletions converge despite stale deliveries',async()=>{
+  const {token,storage,a,b,server,fetcher}=peers();
+  const local=createLocalSync({repository:a,storage,fetcher});
+  await Promise.all([addTerm(a,'study','First study.'),addTerm(b,'study','Second study.'),addTerm(a,'obsolete')]);
+  await local.configure({enabled:true,token});
+  const stale=(await b.cloudPayload()).envelope;
+  const left=await a.snapshot(),right=await b.snapshot();
+  const id=(snapshot,word)=>snapshot.entries.find(e=>e.canonical===word).id;
+  await Promise.all([
+    a.edit(id(left,'study'),{base:'人工释义'}),
+    b.edit(id(right,'study'),{ipaUK:'/ˈstʌdi/'}),
+    a.deleteContext(left.contexts.find(c=>c.sentence==='First study.').id),
+    addTerm(b,'study','Third study.'),
+    b.deleteEntry(id(right,'obsolete')),
+    a.edit(id(left,'obsolete'),{note:'concurrent'}),
+  ]);
+  await local.sync();
+  const send=()=>server.handleRequest({method:'POST',headers:{'X-Context-Reader-Token':token},body:{envelope:stale}});
+  await Promise.all([send(),send(),local.sync()]);
+  for(const repo of [a,b]){
+    const {entries,contexts}=await repo.snapshot();
+    assert.deepEqual(entries.map(e=>e.canonical),['study']);
+    assert.deepEqual(entries[0].baseMeanings,['人工释义']);
+    assert.equal(entries[0].ipaUK,'/ˈstʌdi/');
+    assert.deepEqual(contexts.map(c=>c.sentence).sort(),['Second study.','Third study.']);
+    assert.equal(entries[0].contextCount,2);
+  }
+  assert.equal(JSON.parse((await send()).body).merged,false);
+});
+
+test('invalid pairing suspends automatic requests; repair sends only knowledge to a trusted route',async()=>{
+  const {token,storage,a,server,fetcher}=peers();
+  const secret=crypto.randomUUID(),requests=[];
+  await storage.set({settings:{apiKey:secret}});
+  await addTerm(a,'study','A study.',{mode:'api',model:'reader',service:'sdk',apiKey:secret});
+  await a.transaction(data=>{data.tasks=[{id:secret,state:'done'}];});
+  const local=createLocalSync({repository:a,storage,fetcher:(url,options)=>{
+    requests.push({url,...options});
+    return fetcher(url,options);
+  }});
+  await assert.rejects(local.configure({enabled:true,token:crypto.randomUUID()}),/配对令牌/);
+  await local.schedule();
+  await local.initialize();
+  assert.equal(requests.length,1);
+  assert.equal((await local.configure({enabled:true,token})).status,'synced');
+  const {url,credentials,redirect,body}=requests.at(-1);
+  assert.equal(url,'http://127.0.0.1:23119/context-reader/sync');
+  assert.equal(credentials,'omit');
+  assert.equal(redirect,'error');
+  assert.deepEqual(Object.keys(JSON.parse(body)),['envelope']);
+  assert.equal(body.includes(secret)||body.includes(token),false);
+  const headers={'X-Context-Reader-Token':token};
+  for(const origin of ['chrome-extension://'+'b'.repeat(32),'null','https://example.test']){
+    assert.equal((await server.handleRequest({method:'GET',headers:{...headers,origin}})).status,403);
+  }
+  const storeOrigin='chrome-extension://banjmjolcpgknnlnkkbghnegkenohofp';
+  const response=await server.handleRequest({method:'GET',headers:{...headers,origin:storeOrigin,referer:storeOrigin+'/options.html'}});
+  assert.equal(response.status,200);
+  assert.equal(response.body.includes(secret)||response.body.includes(token),false);
+  assert.equal(JSON.stringify(await local.state()).includes(token),false);
+  for(const endpoint of ['https://example.org','http://localhost:23119','http://127.0.0.1:23119/other','http://127.0.0.1:23119/?key=a']){
+    await assert.rejects(local.configure({enabled:true,endpoint}));
+  }
+  assert.equal(requests.length,2);
+});
+
+test('malformed bodies never reflect private input or replace knowledge',async()=>{
+  const {token,storage,a,server}=peers(),secret=crypto.randomUUID();
+  await addTerm(a,'safe');
+  const invalid=await server.handleRequest({method:'POST',headers:{'x-context-reader-token':token},body:secret});
+  assert.equal(invalid.status,400);
+  assert.equal(invalid.body.includes(secret),false);
+  const local=createLocalSync({repository:a,storage,fetcher:async()=>new Response(secret)});
+  await assert.rejects(local.configure({enabled:true,token}),/无效同步响应/);
+  assert.equal((await local.state()).error.includes(secret),false);
+  assert.deepEqual((await a.index()).map(e=>e.canonical),['safe']);
+  await local.disconnect();
+});
+
+test('disconnect aborts an outstanding exchange even when a response arrives late',async()=>{
+  const {token,storage,a,b}=peers();
+  await addTerm(b,'remote');
+  const {envelope}=await b.cloudPayload();
+  const pending=Promise.withResolvers(),entered=Promise.withResolvers();
+  const local=createLocalSync({repository:a,storage,fetcher:(_url,opts)=>{entered.resolve(opts.signal);return pending.promise;}});
+  const attempt=local.configure({enabled:true,token});
+  const signal=await entered.promise;
+  await local.disconnect();
+  assert.equal(signal.aborted,true);
+  pending.resolve(Response.json({ok:true,envelope}));
+  await attempt;
+  assert.equal((await local.state()).enabled,false);
+  assert.deepEqual(await a.index(),[]);
 });

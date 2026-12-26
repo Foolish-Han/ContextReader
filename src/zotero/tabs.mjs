@@ -1,20 +1,26 @@
 // Opens reusable Zotero main-window tabs for the shared Context Reader Library
 // and Settings HTML surfaces served from least-privilege resource://context-reader/.
 export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
-  const openTabs=new Map(); // kind ('library'|'settings') -> { id, frame, frameBridge }
+  const windows=new Map();
+  let stopped=false;
 
-  async function waitForTabBar(win){
-    for(let i=0;i<50;i++){
-      if(win?.Zotero_Tabs?._tabBarRef?.current)return true;
-      await new Promise(r=>win.setTimeout(r,80));
+  function unloadWindow(win){
+    const tabs=windows.get(win);
+    if(!tabs)return;
+    windows.delete(win);
+    for(const {id,frameBridge} of tabs.values()){
+      frameBridge.detach();
+      if(!win.closed)win.Zotero_Tabs.close(id);
     }
-    return !!win?.Zotero_Tabs;
   }
 
   async function openTab(kind,{title,url}){
     const win=getMainWindow();
     if(!win)return false;
-    await waitForTabBar(win);
+    await Zotero.uiReadyPromise;
+    if(stopped||win.closed||!win.Zotero_Tabs)return false;
+    const openTabs=windows.get(win)||new Map();
+    windows.set(win,openTabs);
     const existing=openTabs.get(kind);
     if(existing&&win.Zotero_Tabs._tabs?.some(t=>t.id===existing.id)){
       win.Zotero_Tabs.select(existing.id);
@@ -24,6 +30,7 @@ export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
       return true;
     }
 
+    existing?.frameBridge.detach();
     const tabId='cr-tab-'+kind;
     let frameBridge=null;
     const added=win.Zotero_Tabs.add({
@@ -34,7 +41,7 @@ export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
       data:{},
       onClose:()=>{
         try{frameBridge?.detach();}catch{}
-        openTabs.delete(kind);
+        if(openTabs.get(kind)?.frameBridge===frameBridge)openTabs.delete(kind);
       },
     });
     if(!added?.container)return false;
@@ -60,14 +67,10 @@ export function createTabsController({getMainWindow,uiBridgeHub,baseUiUri}){
       const hash=payload?.hash?'#'+payload.hash:'';
       return openTab('settings',{title:'语境设置',url:`${baseUiUri}options.html${hash}`});
     },
+    unloadWindow,
     closeAll(){
-      const win=getMainWindow();
-      for(const {id,frameBridge} of [...openTabs.values()]){
-        try{frameBridge?.detach();}catch{}
-        try{win?.Zotero_Tabs?.close(id);}catch{}
-      }
-      openTabs.clear();
+      stopped=true;
+      for(const win of windows.keys())unloadWindow(win);
     },
-    openTabs,
   };
 }

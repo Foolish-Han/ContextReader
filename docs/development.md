@@ -18,7 +18,7 @@ npm run test:auth
 npm run verify:repo
 ```
 
-`npm run build` 构建 Chrome 扩展到根目录 `dist`；`npm run build:zotero` 构建 Zotero 8–10 插件到 `dist-zotero/context-reader-zotero-版本号.xpi` 与 `.sha256`（均由 `.gitignore` 和发布检查排除）。本机安装了 Zotero 10 时，可运行 `npm run test:zotero` 使用隔离 profile 与合成论文 PDF/模拟模型验证真实 `.xpi` 安装、PDF 高亮、悬停零调用卡片、Chrome 双向本机同步、原生标签页、深链跳转与卸载清理。
+`npm run build` 构建 Chrome 扩展到根目录 `dist`；`npm run build:zotero` 构建 Zotero 8–10 插件到 `dist-zotero/context-reader-zotero-版本号.xpi` 与 `.sha256`（均由 `.gitignore` 和发布检查排除）。本机安装 Zotero 后，先构建，再运行 `npm run test:zotero`（默认 macOS 应用路径，其他安装可指定 `ZOTERO_BIN`）。测试使用隔离 profile、合成的 16 页 PDF、EPUB、HTML 快照与模拟服务，验证真实 `.xpi` 安装、分屏与缩放、虚拟页回收、选区和悬停、Chrome 本机同步、标签页、深链与卸载清理。运行前按下文安装 Playwright Chromium。各宿主版本需分别运行，不以单一版本的结果代替其他版本。
 
 `npm test` 会生成固定上游源码的测试运行时。产品使用 `src/background/oauth.mjs` 的浏览器适配，不构建或启动 Node 认证助手；`vendor` 的原始固定源码保留供来源审计和回归。
 

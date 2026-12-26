@@ -98,6 +98,8 @@ await build({
   ...common,
   entryPoints:[join(root,'src/zotero/plugin.mjs')],
   outfile:join(contentDir,'zotero-plugin.mjs'),
+  // OpenAI's request clock runs in a windowless Gecko system module.
+  define:{'performance.now':'Components.utils.now'},
   banner:{
     js:"const {setTimeout,clearTimeout,setInterval,clearInterval}=ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs');const queueMicrotask=typeof globalThis.queueMicrotask==='function'?globalThis.queueMicrotask:fn=>Promise.resolve().then(fn);",
   },

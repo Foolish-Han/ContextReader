@@ -16,15 +16,22 @@ export function resolveRuntimeApis(){
   const NativeSignal=host.AbortSignal;
   // Gecko system ESM has no DOM window, so NativeSignal.timeout() throws
   // "AbortSignal.timeout: Could not find window.". Provide a same-realm safe wrapper.
+  const deadlines=new Set();
+  let disposed=false;
   const SafeAbortSignal={
     timeout(ms){
       const ac=new ControllerCtor();
+      if(disposed){ac.abort();return ac.signal;}
+      deadlines.add(ac);
       const id=timerHost.setTimeout(()=>{
         const err=new Error('The operation timed out.');
         err.name='TimeoutError';
         ac.abort(err);
       },ms);
-      ac.signal.addEventListener?.('abort',()=>timerHost.clearTimeout(id),{once:true});
+      ac.signal.addEventListener('abort',()=>{
+        deadlines.delete(ac);
+        timerHost.clearTimeout(id);
+      },{once:true});
       return ac.signal;
     },
     any(signals){
@@ -42,6 +49,10 @@ export function resolveRuntimeApis(){
   };
   return {
     window:win,
+    dispose(){
+      disposed=true;
+      for(const ac of deadlines)ac.abort();
+    },
     fetch:fetchFn,
     AbortController:ControllerCtor,
     AbortSignal:SafeAbortSignal,
@@ -73,14 +84,16 @@ export function createAtomicJsonFile(filePath,{io=globalThis.IOUtils,pathUtils=g
     read:()=>enqueue(async()=>{
       if(!await io.exists(filePath))return null;
       try{
-        const raw=await io.readUTF8(filePath);
-        if(!raw||!raw.trim())throw new Error('Existing JSON file is empty.');
-        return JSON.parse(raw);
-      }catch(error){
-        globalThis.Zotero?.logError?.(error);
+        const data=JSON.parse(await io.readUTF8(filePath));
+        // null is reserved for a missing file. Never overwrite an existing
+        // invalid state, library or vault as though this were a fresh profile.
+        if(!data||typeof data!=='object'||Array.isArray(data))throw new Error('Invalid document');
+        return data;
+      }catch{
+        // JSON.parse errors may contain fragments of the document.
         throw Object.assign(
           new Error('无法读取已有本地数据文件，已中止覆盖以保护原数据。'),
-          {code:'storage_read_failed',cause:error}
+          {code:'storage_read_failed'}
         );
       }
     }),

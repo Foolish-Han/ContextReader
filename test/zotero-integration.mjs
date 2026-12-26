@@ -8,6 +8,7 @@ import {createRepository} from '../src/shared/store.mjs';
 import {createLocalSync} from '../src/background/local-sync.mjs';
 import {sanitizeRequest} from '../src/shared/core.mjs';
 import {chromium} from 'playwright';
+import {zipSync,strToU8} from 'fflate';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
 
 const root=resolve('.');
@@ -22,16 +23,21 @@ await mkdir(dataDir,{recursive:true});
 
 function buildAcademicPdf(lines){
   const esc=s=>s.replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');
-  let stream='BT\n/F1 12 Tf\n72 720 Td\n18 TL\n';
-  for(const line of lines){stream+=`(${esc(line)}) Tj\nT*\n`;}
-  stream+='ET\n';
+  const pages=[lines,...Array.from({length:14},(_,i)=>[`[${i+2}] Doe, tacitly learned methods.`]),['Appendix B','Readers tacitly recognize this result.']];
+  const kids=pages.map((_,i)=>`${4+2*i} 0 R`).join(' ');
   const objs=[
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
-    `4 0 obj\n<< /Length ${Buffer.byteLength(stream,'utf8')} >>\nstream\n${stream}endstream\nendobj\n`,
-    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>\nendobj\n`,
+    '3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
   ];
+  for(const [index,page] of pages.entries()){
+    const n=4+index*2;
+    const stream='BT\n/F1 12 Tf\n72 720 Td\n18 TL\n'+page.map(line=>`(${esc(line)}) Tj\nT*\n`).join('')+'ET\n';
+    objs.push(
+      `${n} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${n+1} 0 R /Resources << /Font << /F1 3 0 R >> >> >>\nendobj\n`,
+      `${n+1} 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}endstream\nendobj\n`,
+    );
+  }
   let pdf='%PDF-1.4\n';
   const offsets=[0];
   for(const obj of objs){offsets.push(Buffer.byteLength(pdf,'utf8'));pdf+=obj;}
@@ -55,6 +61,22 @@ await writeFile(pdfPath,buildAcademicPdf([
   'References',
   '[1] Doe, J. (2026). Tacitly learned heuristics in academic software.',
 ]));
+
+const snapshotPath=join(out,'article.html'),epubPath=join(out,'article.epub');
+const article=`<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>Reading</title></head>
+<body><article><h1>Field notes</h1><p>Readers <em>tacitly</em> recognize this result.</p>
+<p>Systems are designed <em>to</em> learn. <a href="#notes">serendipity</a></p>
+<p id="notes">Further discussion.</p></article></body></html>`;
+await writeFile(snapshotPath,'<!DOCTYPE html>'+article);
+await writeFile(epubPath,zipSync({
+  mimetype:[strToU8('application/epub+zip'),{level:0}],
+  'META-INF/container.xml':strToU8(`<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`),
+  'book.opf':strToU8(`<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Reading</dc:title><dc:identifier id="id">urn:uuid:${crypto.randomUUID()}</dc:identifier><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata>
+    <manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="chapter"/></spine></package>`),
+  'chapter.xhtml':strToU8(article),
+  'nav.xhtml':strToU8(`<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">Notes</a></li></ol></nav></body></html>`),
+}));
 
 let modelCalls=0;
 const llmServer=http.createServer(async(req,res)=>{
@@ -414,9 +436,7 @@ try{
           }
           await Zotero.Promise.delay(100);
         }
-        const f=Zotero.ContextReader.cardHost.frameElement;
-        const consoleErrors=Services.console.getMessageArray().slice(-15).map(m=>String(m.message||''));
-        done({ok:false,error:'Hover card did not render entry in time',isOpen:Zotero.ContextReader.cardHost.isOpen,cardHtml:f?.contentDocument?.querySelector('#card-root')?.innerHTML?.slice(0,400),cardHref:f?.contentWindow?.location?.href,consoleErrors,stats:Zotero.ContextReader.readerStats()});
+        done({ok:false,error:'Hover card did not render entry in time',isOpen:Zotero.ContextReader.cardHost.isOpen,stats:Zotero.ContextReader.readerStats()});
       }catch(e){done({ok:false,error:String(e),stack:e?.stack});}
     })();
   `,[]);
@@ -469,6 +489,9 @@ try{
     headers:{...browserHeaders,'X-Context-Reader-Token':saveRes.syncToken},
   });
   assert.equal(legacyGetRes.status,200);
+  const wire=await legacyGetRes.text();
+  assert.equal(wire.includes(saveRes.syncToken)||wire.includes('ZOTERO_SECRET_'),false);
+  assert.equal(JSON.parse(wire).envelope.documents.every(d=>['entries','contexts','snippets'].includes(d.group)),true);
 
   const localStore={};
   const chromeLocalSync=createLocalSync({
@@ -613,7 +636,8 @@ try{
         // _selectionRanges, zero Xray Permission denied errors, and subsequent clicks
         // + text selection in the SAME PDF view still work normally!).
         const collapsedOk=view._isSelectionCollapsed();
-        const selectionPos=view.getSelectionPosition();
+        // 8/9 expose PDFView's positions on selection ranges; 10 added the getter.
+        const selectionPos=view.getSelectionPosition?view.getSelectionPosition():view._selectionRanges[0]?.position??null;
         // Exercise real pointerdown + pointermove + pointerup across another word in .textLayer
         const textLayer=viewWin.document.querySelector('.page[data-page-number="1"] .textLayer');
         const spans=[...(textLayer?.querySelectorAll('span')||[])];
@@ -644,8 +668,12 @@ try{
             try{view._nativeTextSelection?.syncNow?.();}catch{}
             await Zotero.Promise.delay(150);
           }
-          afterClickOk=Array.isArray(view._selectionRanges)&&view._selectionRanges.length>=0;
-          try{view.clearSelection?.();}catch{}
+          afterClickOk=Array.isArray(view._selectionRanges)&&!viewWin.getSelection().isCollapsed;
+          if(view.clearSelection)view.clearSelection();
+          else{
+            view._setSelectionRanges();
+            viewWin.getSelection().removeAllRanges();
+          }
         }
         const newConsoleErrors=Services.console.getMessageArray().slice(beforeErrCount)
           .map(m=>String(m.message||''))
@@ -665,6 +693,160 @@ try{
   assert.ok(oneClickRes.secondSelectionText.length>0,'Subsequent text selection in the same PDF view must work');
   assert.deepEqual(oneClickRes.newConsoleErrors,[],'Zero Xray Permission denied or selection errors after clicking popup action: '+JSON.stringify(oneClickRes.newConsoleErrors));
   pass('Zotero selection popup renders crisp 1-row buttons, generates in ONE click, and keeps subsequent PDF text selection working');
+
+  // Use the actual reader's split, theme, zoom and virtual page lifecycle.
+  const beforeLayout=modelCalls;
+  const layout=await m.evalAsync(`
+    const [key,done]=arguments;
+    (async()=>{
+      const cr=Zotero.ContextReader,reader=Zotero.Reader._readers.at(-1);
+      const internal=reader._internalReader,view=internal._primaryView,win=view._iframeWindow,doc=win.document;
+      const viewer=win.PDFViewerApplication.pdfViewer;
+      const wait=async(fn,label)=>{
+        for(let i=0;i<80;i++){if(fn())return;await Zotero.Promise.delay(75);}
+        throw new Error(label+' '+JSON.stringify(cr.readerStats()));
+      };
+      const page=n=>doc.querySelector('.page[data-page-number="'+n+'"]');
+      const mark=n=>page(n)?.querySelector('.cr-pdf-marks [data-cr-mark="known"]');
+      const original=viewer.currentScale;
+      const side=internal._state.sidebarOpen;
+      const color=internal._state.colorScheme;
+      const align=()=>{
+        const text=[...page(1).querySelectorAll('.textLayer span')].find(s=>s.firstChild?.nodeType===3&&s.firstChild.nodeValue.includes('tacitly'));
+        if(!text||!mark(1))return false;
+        const r=doc.createRange(),i=text.firstChild.nodeValue.indexOf('tacitly');
+        r.setStart(text.firstChild,i);r.setEnd(text.firstChild,i+7);
+        const x=r.getBoundingClientRect(),b=mark(1).getBoundingClientRect();
+        return x.width>0&&Math.abs(x.left-b.left)<2&&Math.abs(x.top-b.top)<2&&Math.abs(x.width-b.width)<2;
+      };
+      await wait(align,'initial alignment');
+      const b=mark(1).getBoundingClientRect();
+      const pointer=new win.PointerEvent('pointermove',Cu.cloneInto({bubbles:true,clientX:b.left+b.width/2,clientY:b.top+b.height/2,pointerType:'mouse'},win));
+      doc.dispatchEvent(pointer);
+      await wait(()=>cr.cardHost.isOpen,'second hover');
+      const frame=cr.cardHost.frameElement;
+      const before=cr.cardHost.hostElement.getBoundingClientRect().left;
+      const keyEvent=(key,extra)=>new win.KeyboardEvent('keydown',Cu.cloneInto({key,bubbles:true,cancelable:true,...extra},win));
+      const copied=doc.body.dispatchEvent(keyEvent('c',{ctrlKey:true}));
+      doc.body.dispatchEvent(keyEvent('Escape',{isComposing:true}));
+      const ime=cr.cardHost.frameElement===frame;
+      internal.toggleSidebar(!side);
+      await wait(()=>cr.cardHost.frameElement===frame&&Math.abs(cr.cardHost.hostElement.getBoundingClientRect().left-before)>2,'open card follows sidebar');
+      cr.cardHost.close();
+      internal.toggleSidebar(side);
+      internal.zoomIn();
+      await wait(()=>viewer.currentScale!==original&&align(),'zoom alignment');
+      internal.setColorScheme('dark');
+      await wait(()=>mark(1)?.style.mixBlendMode==='plus-lighter','dark repaint');
+      internal.setColorScheme('light');
+      await wait(()=>mark(1)?.style.mixBlendMode==='multiply','light repaint');
+      internal.setColorScheme(color);
+      internal.toggleVerticalSplit(true);
+      await wait(()=>internal._secondaryView?._iframeWindow?.document.querySelector('.cr-pdf-marks [data-cr-mark]'),'second split marks');
+      const split=cr.readerStats().attachedViews;
+      internal.toggleVerticalSplit(false);
+      await wait(()=>cr.readerStats().attachedViews===1,'split disposal');
+      const jump=n=>cr.openSource('zotero://open-pdf/library/items/'+key+'?page='+n);
+      await jump(15);
+      await wait(()=>viewer.currentPageNumber===15&&page(15)?.querySelector('.textLayer span'),'references continuation');
+      await jump(16);
+      await wait(()=>viewer.currentPageNumber===16&&mark(16),'appendix deep link and marks');
+      if(mark(15))throw new Error('References continuation highlighted before Appendix');
+      // Force PDF.js's real buffer eviction path for the offscreen first page.
+      viewer.getPageView(0).reset();
+      await wait(()=>!mark(1)&&!page(1).querySelector('.textLayer'),'first page evicted');
+      await jump(1);
+      await wait(()=>viewer.currentPageNumber===1&&align(),'remounted page alignment');
+      done({ok:true,copied,ime,split,errors:cr.readerStats().errors,overlays:page(1).querySelectorAll('.cr-pdf-marks').length});
+    })().catch(e=>done({ok:false,error:String(e),stack:e.stack}));
+  `,[pdfResult.attKey]);
+  assert.equal(layout.ok,true,layout.error+' '+layout.stack);
+  assert.equal(layout.copied,true);
+  assert.equal(layout.ime,true);
+  assert.equal(layout.split,2);
+  assert.equal(layout.overlays,1);
+  assert.deepEqual(layout.errors,[]);
+  assert.equal(modelCalls,beforeLayout);
+  pass('zoom, theme, split, sidebar card tracking, copy/IME, page 16 navigation and PDF.js eviction/remount');
+
+  for(const [type,file,contentType] of [['snapshot',snapshotPath,'text/html'],['epub',epubPath,'application/epub+zip']]){
+    const html=await m.evalAsync(`
+      const [file,contentType,done]=arguments;
+      (async()=>{
+        const cr=Zotero.ContextReader,main=Zotero.getMainWindow();
+        const att=await Zotero.Attachments.importFromFile({file,contentType,title:'Field notes'});
+        const reader=await Zotero.Reader.open(att.id,null);
+        await reader._initPromise;
+        const view=reader._internalReader._primaryView;
+        await view.initializedPromise;
+        cr.syncReaders();
+        const win=view._iframeWindow,doc=win.document;
+        const wait=async(fn,label)=>{
+          for(let i=0;i<60;i++){if(fn())return;await Zotero.Promise.delay(80);}
+          throw new Error(reader.type+' '+label+' '+JSON.stringify(cr.readerStats()));
+        };
+        const marked=kind=>[...(win.CSS.highlights.get('context-reader-'+kind)||[])].map(r=>String(r));
+        await wait(()=>marked('known').includes('tacitly')&&marked('phrase').includes('designed to'),'word and inline phrase');
+        const word=[...doc.querySelectorAll('em')].find(e=>e.textContent==='tacitly');
+        const range=doc.createRange();range.selectNodeContents(word.firstChild);
+        const sel=win.getSelection();sel.removeAllRanges();sel.addRange(range);
+        const req=cr.readerController.openSelectionForTest(reader,'tacitly');
+        await wait(()=>cr.cardHost.isOpen,'selection opens card');
+        cr.cardHost.close();
+        sel.removeAllRanges();
+        const link=[...doc.querySelectorAll('a')].find(el=>el.textContent==='serendipity');
+        const r=link.getBoundingClientRect();
+        link.dispatchEvent(new win.PointerEvent('pointermove',Cu.cloneInto({bubbles:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,pointerType:'mouse'},win)));
+        await Zotero.Promise.delay(250);
+        const nativeLink=!cr.cardHost.isOpen;
+        const old=word.firstChild,initial=marked('known').length;
+        old.nodeValue='unlisted';
+        // Merely checking the text would pass for a stale, collapsed live Range.
+        await wait(()=>marked('known').length===initial-1&&!marked('known').includes('tacitly'),'stale range cleaned');
+        old.nodeValue='tacitly';
+        await wait(()=>marked('known').length===initial&&marked('known').includes('tacitly'),'text restored');
+        range.selectNodeContents(old);
+        sel.removeAllRanges();sel.addRange(range);
+        cr.readerController.openSelectionForTest(reader,'tacitly');
+        await wait(()=>cr.cardHost.isOpen,'card before switching tabs');
+        main.Zotero_Tabs.select(Zotero.Reader._readers.find(x=>x.type==='pdf').tabID);
+        await wait(()=>!cr.cardHost.isOpen,'tab change closes card');
+        main.Zotero_Tabs.close(reader.tabID);
+        await wait(()=>cr.readerStats().attachedViews===1,'view disposal');
+        done({ok:true,type:reader.type,nativeLink,sentence:req.sentence,source:req.source.url,errors:cr.readerStats().errors});
+      })().catch(e=>done({ok:false,error:String(e),stack:e.stack}));
+    `,[file,contentType]);
+    assert.equal(html.ok,true,html.error+' '+html.stack);
+    assert.equal(html.type,type);
+    assert.equal(html.sentence,'Readers tacitly recognize this result.');
+    assert.match(html.source,/^zotero:\/\/select\/library\/items\//);
+    assert.equal(html.nativeLink,true);
+    assert.deepEqual(html.errors,[]);
+    assert.equal(modelCalls,beforeLayout);
+    pass(type+' native CSS word/phrase ranges, sentence selection, link priority, reflow and tab disposal');
+  }
+
+  const windowResult=await m.evalAsync(`
+    const [done]=arguments;
+    (async()=>{
+      const cr=Zotero.ContextReader,pdf=Zotero.Reader._readers.find(r=>r.type==='pdf');
+      const extra=await Zotero.Reader.open(pdf.itemID,{pageIndex:0},{openInWindow:true,allowDuplicate:true});
+      await extra._initPromise;
+      const view=extra._internalReader._primaryView;
+      await view.initializedPromise;
+      cr.syncReaders();
+      for(let i=0;i<60&&!view._iframeWindow.document.querySelector('.cr-pdf-marks [data-cr-mark]');i++)await Zotero.Promise.delay(80);
+      const opened=cr.readerStats().attachedViews;
+      const highlighted=!!view._iframeWindow.document.querySelector('.cr-pdf-marks [data-cr-mark]');
+      cr.readerController.openSelectionForTest(extra,'tacitly');
+      const anchored=cr.cardHost.hostElement?.ownerDocument===extra._window.document;
+      extra.close();
+      for(let i=0;i<60&&cr.readerStats().attachedViews!==1;i++)await Zotero.Promise.delay(80);
+      done({opened,highlighted,anchored,remaining:cr.readerStats().attachedViews,card:cr.cardHost.isOpen});
+    })().catch(e=>done({error:String(e)}));
+  `,[]);
+  assert.deepEqual(windowResult,{opened:2,highlighted:true,anchored:true,remaining:1,card:false});
+  pass('a second reader window owns its own marks and card; closing it detaches only that view');
 
   // 6. Open native Zotero Library Tab & Settings Tab + test Zotero deep-link jump
   const tabsRes=await m.evalAsync(`
@@ -708,15 +890,58 @@ try{
   assert.equal(tabsRes.hasPairToken,true);
   assert.equal(tabsRes.hasSummaryStatus,true,'Local sync summary must surface live ready status');
 
-  // Screenshot Settings tab (scrolled to cloud/Zotero section) before jumping back to PDF
-  await m.evalAsync(`const [done]=arguments;(async()=>{const f=Zotero.getMainWindow().document.querySelector('#cr-tab-settings iframe');f?.contentDocument?.querySelector('#zotero-reading')?.scrollIntoView({block:'start'});await Zotero.Promise.delay(250);done(true);})();`,[]);
-  await m.screenshot(join(out,'zotero-settings-tab.png'));
-  report.screenshots.push('zotero-settings-tab.png');
+  // The pairing token is visible in Settings. Never write it to a screenshot.
 
   // Jump back to PDF via Zotero deep link
-  const jumped=await m.evalAsync(`const [attKey,done]=arguments;(async()=>{try{done(await Zotero.ContextReader.openSource('zotero://open-pdf/library/items/'+attKey+'?page=1'));}catch(e){done(false);}})();`,[pdfResult.attKey]);
-  assert.equal(jumped,true);
+  const jumped=await m.evalAsync(`
+    const [key,done]=arguments;
+    (async()=>{
+      const cr=Zotero.ContextReader,tabs=Zotero.getMainWindow().Zotero_Tabs;
+      const reader=Zotero.Reader._readers.find(r=>r.type==='pdf');
+      await cr.openSource('zotero://open-pdf/library/items/'+key+'?page=16&annotation=ABCD2345');
+      const win=reader._internalReader._primaryView._iframeWindow;
+      for(let i=0;i<60;i++){
+        if(tabs.selectedID===reader.tabID&&win.PDFViewerApplication.pdfViewer.currentPageNumber===16){
+          const boxes=win.document.querySelectorAll('.page[data-page-number="16"] .cr-pdf-marks [data-cr-mark="known"]');
+          if(boxes.length===1){done(true);return;}
+        }
+        await Zotero.Promise.delay(75);
+      }
+      done(false);
+    })().catch(e=>done(String(e)+' '+e.stack));
+  `,[pdfResult.attKey]);
+  assert.equal(jumped,true,'missing annotation should fall back to its page and restore the known word mark');
   pass('native Zotero Library tab, Settings tab, and zotero://open-pdf deep-link jump work end-to-end');
+
+  const annotationResult=await m.evalAsync(`
+    const [done]=arguments;
+    (async()=>{
+      const cr=Zotero.ContextReader,reader=Zotero.Reader._readers.find(r=>r.type==='pdf');
+      const item=Zotero.Items.get(reader.itemID),internal=reader._internalReader;
+      const note=await Zotero.Annotations.saveFromJSON(item,{
+        key:Zotero.DataObjectUtilities.generateKey(),type:'highlight',color:'#ffd400',
+        text:'Troubleshooting',comment:'Methods',pageLabel:'1',sortIndex:'00000|000042|00098',
+        position:{pageIndex:0,rects:[[72,680,153,693]]},
+      });
+      for(let i=0;i<60&&!internal._state.annotations.some(a=>a.id===note.key);i++)await Zotero.Promise.delay(80);
+      await cr.openSource('zotero://open-pdf/library/items/'+item.key+'?annotation='+note.key);
+      const view=internal._primaryView._iframeWindow;
+      for(let i=0;i<60;i++){
+        if(internal._state.selectedAnnotationIDs.includes(note.key)&&view.PDFViewerApplication.pdfViewer.currentPageNumber===1){
+          const mark=view.document.querySelector('.page[data-page-number="1"] .cr-pdf-marks [data-cr-mark="known"]');
+          if(mark){
+            const r=mark.getBoundingClientRect();
+            done({selected:true,transparent:view.getComputedStyle(mark).pointerEvents==='none',hitOwned:!!view.document.elementFromPoint(r.left,r.top)?.closest('[data-cr-owned]')});
+            return;
+          }
+        }
+        await Zotero.Promise.delay(80);
+      }
+      done({selected:false});
+    })().catch(e=>done({error:String(e)}));
+  `,[]);
+  assert.deepEqual(annotationResult,{selected:true,transparent:true,hitOwned:false});
+  pass('native annotation deep link selects the Zotero highlight without intercepting native hit testing');
 
   // Screenshot of Library tab!
   await m.evalAsync(`const [done]=arguments;(async()=>{await Zotero.ContextReader.openLibrary();await Zotero.Promise.delay(600);done(true);})();`,[]);
@@ -852,6 +1077,20 @@ try{
     await new Promise(r=>oauthMockServer.close(r));
   }
 
+  const privacy=await m.evalAsync(`
+    const [done]=arguments;
+    (async()=>{
+      const cr=Zotero.ContextReader;
+      const [rotated,settings]=await Promise.all([cr.rpc('CR_ZOTERO_ROTATE_TOKEN'),cr.rpc('CR_ZOTERO_CONFIG',{skipReferences:true})]);
+      const state=await cr.rpc('CR_ZOTERO_STATE');
+      const packet=JSON.stringify(await cr.repository.cloudPayload());
+      done({kept:state.syncToken===rotated.syncToken,privateConfig:!('syncToken' in settings),
+        leaked:packet.includes(state.syncToken)||packet.includes('ZOTERO_OAUTH_')||packet.includes('ZOTERO_SECRET_')});
+    })().catch(e=>done({error:String(e)}));
+  `,[]);
+  assert.deepEqual(privacy,{kept:true,privateConfig:true,leaked:false});
+  assert.equal((await chromeLocalSync.sync()).status,'error');
+  pass('concurrent token rotation and settings update preserve pairing state; the old pairing loses access');
   // 7. Verify clean uninstall / shutdown leaves zero leaked overlays or globals
   const cleanRes=await m.evalAsync(`
     const [done]=arguments;
@@ -864,13 +1103,19 @@ try{
         const reader=Zotero.Reader._readers.at(-1);
         const viewWin=reader?._internalReader?._primaryView?._iframeWindow;
         const leftoverMarks=viewWin?.document?.querySelectorAll('.cr-pdf-marks[data-cr-owned="1"]')?.length||0;
-        done({ok:true,apiRemoved:!Zotero.ContextReader,leftoverMarks});
+        const main=Zotero.getMainWindow();
+        const controls=reader._iframeWindow.document.querySelectorAll('.cr-toolbar-toggle,.cr-selection-actions,#cr-reader-ui-style').length;
+        const tabs=main.document.querySelectorAll('#cr-tab-library,#cr-tab-settings,#context-reader-zotero-host').length;
+        done({ok:true,apiRemoved:!Zotero.ContextReader,leftoverMarks,controls,tabs,route:!!Zotero.Server.Endpoints['/context-reader/sync']});
       }catch(e){done({ok:false,error:String(e)});}
     })();
   `,[]);
   assert.equal(cleanRes.ok,true,cleanRes.error);
   assert.equal(cleanRes.apiRemoved,true);
   assert.equal(cleanRes.leftoverMarks,0);
+  assert.equal(cleanRes.controls,0);
+  assert.equal(cleanRes.tabs,0);
+  assert.equal(cleanRes.route,false);
   pass('plugin shutdown cleanly removes all PDF overlays, tabs, endpoints, and globals');
 
   report.modelCalls=modelCalls;

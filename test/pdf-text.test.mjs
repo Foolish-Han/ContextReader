@@ -148,3 +148,100 @@ test('preserves reference-section skipping across continuation pages and resumes
   assert.equal(matchPdfLayout(page2,matcher,{skipReferences:true}).matches.length,1);
   assert.equal(matchPdfLayout(page2,matcher,{skipReferences:true}).matches[0].paragraph.index,2);
 });
+
+test('row-major three-column streams read down each gutter at different zoom levels, below a spanning title',()=>{
+  for(const scale of [0.5,1,2]){
+    const at=(id,text,x,y,w,h=12)=>span(id,text,x*scale,y*scale,w*scale,h*scale);
+    const layout=buildPdfLayout([
+      at(0,'Three cohorts',20,20,418,18),
+      at(1,'First cohort',20,60,126),at(2,'Second cohort',162,59,126),at(3,'Third cohort',304,61,126),
+      at(4,'reports results.',20,76,110),at(5,'shows promise.',162,77,112),at(6,'ends here.',304,76,95),
+    ]);
+    assert.deepEqual(layout.paragraphs.map(p=>p.text),['Three cohorts','First cohort reports results.','Second cohort shows promise.','Third cohort ends here.']);
+    const {matches}=matchPdfLayout(layout,makeMatcher([{id:'bad',canonical:'cohort second'},{id:'good',canonical:'cohort reports'}]));
+    assert.deepEqual(matches.map(m=>m.entry.id),['good']);
+  }
+});
+
+test('reading context restores mixed discretionary breaks and preserves real compounds with exact slices',()=>{
+  const layout=buildPdfLayout([
+    span(1,'Our imple-  ',10,20,210),span(2,'  mentation uses state-of-',10,38,210),
+    span(3,'the-art self-',10,56,210),span(4,'attention and cross-',10,74,210),
+    span(5,'entropy for classi\u00ad',10,92,210),span(6,'fication.',10,110,80),
+  ]);
+  const sentence='Our implementation uses state-of-the-art self-attention and cross-entropy for classification.';
+  assert.equal(layout.paragraphs[0].text,sentence);
+  for(const selected of ['implementation','state-of-the-art','self-attention','cross-entropy','classification']){
+    const req=requestForPdfSelection(layout,selected,[]);
+    assert.equal(req.sentence,sentence);
+    assert.equal(locatePdfAnchor(layout,req).surface,selected);
+  }
+  const req=requestForPdfSelection(layout,'self- attention',[]);
+  assert.equal(req.selected,'self-attention');
+  assert.deepEqual(locatePdfAnchor(layout,req).slices,[{spanId:3,rawStart:8,rawEnd:13},{spanId:4,rawStart:0,rawEnd:9}]);
+});
+
+test('page and saved spellings resolve otherwise ambiguous printed hyphens without guessing from fragments',()=>{
+  const layout=buildPdfLayout([
+    span(1,'Read the article. An arti-',30,100,200),
+    span(2,'cle on spectral decom-',30,118,200),
+    span(3,'position and re‑',30,136,200),span(4,'entry.',30,154,80),
+  ],{matcher:makeMatcher([{id:'d',canonical:'decomposition'}])});
+  assert.equal(layout.paragraphs[0].text,'Read the article. An article on spectral decomposition and re‑entry.');
+});
+
+test('margin furniture, equations and footnote glyphs do not become words or shift original ranges',()=>{
+  const layout=buildPdfLayout([
+    span(1,'Journal of Methods',80,12,120,9),span(2,'17',10,100,15,12),
+    span(3,'A word[1,2] and eﬃcient¹²',50,100,190),span(4,'12',240,96,8,8),
+    span(5,'methods.',50,118,120),span(6,'∑ x = y²',110,156,60),
+    span(7,'The word12 remains. BERT12 and p53.',50,196,280),span(8,'Page 3 of 9',100,780,90,10),
+  ],{pageHeight:800});
+  assert.deepEqual(layout.paragraphs.map(p=>p.text),['A word and efficient methods.','The word12 remains. BERT12 and p53.']);
+  const entries=['word','efficient','methods','BERT','p','journal','x'].map(canonical=>({canonical,id:canonical}));
+  const {matches}=matchPdfLayout(layout,makeMatcher(entries));
+  assert.deepEqual(matches.map(m=>m.surface),['word','efficient','methods','word']);
+  assert.deepEqual(matches[1].slices,[{spanId:3,rawStart:16,rawEnd:23}]);
+  assert.deepEqual(matches[3].slices,[{spanId:7,rawStart:4,rawEnd:8}]);
+  assert.equal(requestForPdfSelection(layout,'eﬃcient¹²').sentence,'A word and efficient methods.');
+});
+
+test('a heading low in column one suppresses column two until a standalone appendix, not body prose',()=>{
+  for(const title of ['4.2 References:', 'VI. BIBLIOGRAPHY', 'Acknowledgements.', 'ACKNOWLEDGMENTS', 'Literature Cited']){
+    const layout=buildPdfLayout([
+      span(1,'References to earlier work.',20,50,165),span(2,'[2] Previous work.',205,51,156),
+      span(3,title,20,68,145),span(4,'Appendix discusses the work.',205,68,175),
+      span(5,'[1] Past work.',20,86,155),span(6,'Appendix B — Results',205,86,130),
+      span(7,'Further work.',205,104,125),
+    ]);
+    const {matches}=matchPdfLayout(layout,makeMatcher([{canonical:'work',id:'w'}]),{skipReferences:true});
+    assert.deepEqual(matches.map(m=>m.slices[0].spanId),[1,7]);
+    assert.equal(layout.endsInReferences,false);
+  }
+});
+
+test('cross-paragraph native selections round-trip to source glyphs without enabling cross-block phrase marks',()=>{
+  const layout=buildPdfLayout([
+    span(1,'A prior sentence. Our eﬃcient',50,100,220),
+    span(2,'method[2] works. Next sentence.',50,144,220),
+  ]);
+  const req=requestForPdfSelection(layout,'eﬃcient method[2]',[],{},'passage',{
+    range:{startId:1,startOffset:22,endId:2,endOffset:9},
+  });
+  assert.equal(req.sentence,'Our efficient method works.');
+  assert.equal(req.before,'A prior sentence. Our');
+  assert.equal(req.after,'works. Next sentence.');
+  assert.deepEqual(locatePdfAnchor(layout,req).slices,[{spanId:1,rawStart:22,rawEnd:29},{spanId:2,rawStart:0,rawEnd:6}]);
+  assert.equal(matchPdfLayout(layout,makeMatcher([{id:'f',canonical:'efficient method'}])).matches.length,0);
+  const unmatched=requestForPdfSelection(layout,'absent text',[{left:50,right:200,top:100,bottom:114}]);
+  assert.equal(unmatched.context,'absent text');
+});
+
+test('native selection endpoints override an imprecise PDF rectangle when the same word appears twice',()=>{
+  const layout=buildPdfLayout([span(1,'First bank. Next bank.',50,50,180)]);
+  const request=requestForPdfSelection(layout,'bank',[{left:100,top:50,right:135,bottom:64}],{},'term',{
+    range:{startId:1,startOffset:17,endId:1,endOffset:21},
+  });
+  assert.equal(request.sentence,'Next bank.');
+  assert.deepEqual(locatePdfAnchor(layout,request).slices,[{spanId:1,rawStart:17,rawEnd:21}]);
+});
