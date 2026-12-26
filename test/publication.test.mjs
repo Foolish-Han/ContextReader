@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validatePublishedPaths,assertNoSecrets} from '../scripts/publication.mjs';
 test('publication rejects runtime data, private docs, generated files and traversal',()=>{for(const path of ['.local/profile/Cookies','node_modules/pkg/index.js','test-results/profile/History','release/old.zip','dist/manifest.json','dist-zotero/context-reader-zotero-0.9.0.xpi','dist-site/index.html','auth/siwc-runtime.mjs','vendor/siwc-local/dist/oauth.js','docs/user-evidence.md','docs/assets/v0.6/settings.png','.env.production','credentials.json','keys/private.pem','../outside.txt','C:/Users/example/secret'])assert.throws(()=>validatePublishedPaths([path]),undefined,path);});
-test('publication accepts public source, stable application identifiers and curated docs',()=>{assert.deepEqual(validatePublishedPaths(['src/background/main.mjs','src/zotero/plugin.mjs','zotero/bootstrap.js','extension/public-key.json','extension/google-oauth.json','extension/google-oauth-store.json','site/contextreader/index.html','docs/development.md','docs/assets/v0.7/library-light.png','.env.example']),['src/background/main.mjs','src/zotero/plugin.mjs','zotero/bootstrap.js','extension/public-key.json','extension/google-oauth.json','extension/google-oauth-store.json','site/contextreader/index.html','docs/development.md','docs/assets/v0.7/library-light.png','.env.example']);});
+test('publication accepts public source, stable application identifiers and curated docs',()=>{
+ const files=['src/background/main.mjs','src/zotero/plugin.mjs','zotero/bootstrap.js','extension/public-key.json','extension/google-oauth.json','extension/google-oauth-store.json','site/contextreader/index.html','docs/development.md','docs/philosophy.md','docs/assets/v0.7/library-light.png','.env.example'];
+ assert.deepEqual(validatePublishedPaths(files),files);
+});
 test('publication admits the v0.8 and v0.9 screenshots without admitting other docs or asset directories',()=>{
  const screenshots=['docs/assets/v0.8/library-light.png','docs/assets/v0.9/zotero-hover-card.png'];
  assert.deepEqual(validatePublishedPaths(screenshots),screenshots);

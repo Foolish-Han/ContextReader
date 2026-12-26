@@ -1,4 +1,6 @@
-import {sanitizeRequest,contextKey,providerIdentity,keyOf,expandSelection,errorText,normalizeIpa,matchRetainedTokens,joinComponentIpa,canonicalizeSourceUrl,passageCandidateRequest,expressionKind} from '../shared/core.mjs';
+import {sanitizeRequest,contextKey,providerIdentity,effectiveModel,norm,senseId,expandSelection,errorText,normalizeIpa,singleReading,
+ matchRetainedTokens,joinComponentIpa,canonicalizeSourceUrl,passageCandidateRequest,expressionKind} from '../shared/core.mjs';
+import {languagePair,entryIdentityKey,entryTargetLang,entryNativeLang} from '../shared/languages.mjs';
 import {completeTermSelection,formKey} from '../shared/text.mjs';
 import {termIdentity} from '../shared/lexical-identity.mjs';
 import {cloudContextKey,cloudSnippetKey} from '../shared/cloud.mjs';
@@ -7,7 +9,25 @@ const ACTIVE=new Set(['queued','preparing','running']);
 const ATTENTION=new Set(['failed','blocked','interrupted','save_failed','confirm']);
 const deletionError='这条句段解释已删除。';
 export const connectionIdentity=c=>JSON.stringify(c.mode==='oauth'?['oauth',c.oauthProfileId||'']:['api',c.baseUrl,c.protocol,c.apiKeyId||'']);
-export function taskConfig(c){return Object.fromEntries(['mode','model','oauthModel','oauthProfileId','baseUrl','protocol','apiKeyId'].map(k=>[k,c[k]??'']));}
+const configKeys=['mode','preset','model','learnModel','oauthModel','oauthLearnModel','oauthProfileId','baseUrl','protocol','apiKeyId','apiKeyOrigin'];
+export function taskConfig(c){
+ return {...Object.fromEntries(configKeys.map(k=>[k,c[k]??''])),nativeLanguage:entryNativeLang(c),targetLanguage:entryTargetLang(c)};
+}
+// A pending task can survive a connection change, never a switch of language pair.
+function occurrenceKey(request,config){
+ const {targetLanguage,nativeLanguage}=languagePair(config);
+ return contextKey(request,targetLanguage==='en'&&nativeLanguage==='zh-CN'?'':`${targetLanguage}:${nativeLanguage}`);
+}
+function knownSenses(contexts,entryId,replaceContextId){
+ const recent=contexts.filter(c=>c.entryId===entryId&&c.id!==replaceContextId&&c.meaning).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+ const senses=new Map();
+ for(const c of recent){
+  const id=senseId(c);
+  if(!senses.has(id))senses.set(id,{id,label:norm(c.meaning).slice(0,80),register:c.register||''});
+  if(senses.size===3)break;
+ }
+ return [...senses.values()];
+}
 const failure=(message,code='connection')=>Object.assign(new Error(message),{code});
 
 // All state changes pass through the repository's serialized IndexedDB write.
@@ -35,7 +55,7 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   if(t){if(retry&&!ACTIVE.has(t.state)&&t.state!=='done'){delete (d.taskBlocks||{})[t.connection];t.state=t.output?'save_failed':'queued';t.error='';t.code='';stamp(t);}return t;}
   if(entry.learning?.status==='ready'&&!retry&&!force)return null;
   const target=repository.termEntry(d,entry.id);
-  t=makeTask('learn',config,{entryId:entry.id,canonical:target.canonical,source:d.contexts.find(c=>c.entryId===entry.id)?.source||{},standalone});const block=d.taskBlocks?.[t.connection];if(block)Object.assign(t,{state:'blocked',error:block.error,code:block.code});addTask(d,t);if(!entry.learning?.edited)entry.learning={...entry.learning,status:block?'failed':'pending',refreshing:force,...(block?{error:block.error}:{})};return t;
+  t=makeTask('learn',standalone?{...config,...languagePair(entry)}:config,{entryId:entry.id,canonical:target.canonical,source:d.contexts.find(c=>c.entryId===entry.id)?.source||{},standalone});const block=d.taskBlocks?.[t.connection];if(block)Object.assign(t,{state:'blocked',error:block.error,code:block.code});addTask(d,t);if(!entry.learning?.edited)entry.learning={...entry.learning,status:block?'failed':'pending',refreshing:force,...(block?{error:block.error}:{})};return t;
  }
  function publicTask(t,d){
   if(recoveryError&&ACTIVE.has(t.state))t={...t,state:'blocked',code:'storage',error:'本地任务状态恢复失败，尚未重新派发。请检查存储后重试。'};
@@ -46,7 +66,7 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    if(v.id===t.id)earlier=false;
    else if(v.state==='queued'&&(t.kind==='learn'||v.kind==='quick')&&(v.createdAt<t.createdAt||v.createdAt===t.createdAt&&earlier))ahead++;
   }
-  return {id:t.id,kind:t.kind,state:t.state,attempt:t.attempt,selected:t.request?.selected||t.canonical||'',original:t.request?.context||'',source:t.request?.source||t.source||{},createdAt:t.createdAt,updatedAt:t.updatedAt,model:t.config.mode==='oauth'?t.config.oauthModel:t.config.model,mode:t.config.mode,entryId:t.entryId||'',error:t.error||'',code:t.code||'',ahead,volatile:!!volatile,anchorStatus:t.anchorStatus||'',learning:learn?{id:learn.id,state:unsaved.has(learn.id)?'save_failed':learn.state,error:learn.error||''}:null};
+  return {id:t.id,kind:t.kind,state:t.state,attempt:t.attempt,selected:t.request?.selected||t.canonical||'',original:t.request?.context||'',source:t.request?.source||t.source||{},createdAt:t.createdAt,updatedAt:t.updatedAt,model:effectiveModel(t.config,t.kind),mode:t.config.mode,entryId:t.entryId||'',error:t.error||'',code:t.code||'',ahead,volatile:!!volatile,anchorStatus:t.anchorStatus||'',learning:learn?{id:learn.id,state:unsaved.has(learn.id)?'save_failed':learn.state,error:learn.error||''}:null};
  }
  async function taskDetail(t,d){
   const item=structuredClone({...publicTask(t,d),request:t.request});
@@ -66,10 +86,14 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    if(t.kind==='learn'){const e=d.entries.find(e=>e.id===t.entryId);if(e&&!e.learning?.edited&&['interrupted','failed','blocked','canceled'].includes(t.state)&&e.learning?.status==='pending')e.learning={...e.learning,status:'failed',error:t.error||'资料补充已取消。'};}
   }
   // Upgrade older pending learning records without silently making another call.
-  for(const e of d.entries)if(e.learning?.status==='pending'&&!listOf(d).some(t=>t.kind==='learn'&&t.entryId===e.id))e.learning={...e.learning,status:'failed',error:'上次资料补充已中断，可以重新补充。'};
+  for(const e of d.entries)if(!e.learning?.edited&&e.learning?.status==='pending'&&!listOf(d).some(t=>t.kind==='learn'&&t.entryId===e.id))e.learning={...e.learning,status:'failed',error:'上次资料补充已中断，可以重新补充。'};
  });wake();}
  const initialized=()=>ready||=(recover().then(()=>{recoveryError='';},error=>{recoveryError=errorText(error);ready=null;throw error;}));
- async function descriptor(payload,{complete=false}={}){const clean=sanitizeRequest(payload),request=complete&&!clean.entryId?completeTermSelection(clean):clean,config=taskConfig(await getSettings());return {request,config,hash:await contextKey(request,providerIdentity(config)),occurrence:await contextKey(request)};}
+ async function descriptor(payload,{complete=false}={}){
+  const config=taskConfig(await getSettings()),clean=sanitizeRequest(payload);
+  const request=complete&&!clean.entryId?completeTermSelection(clean,config.targetLanguage):clean;
+  return {request,config,hash:await contextKey(request,providerIdentity(config)),occurrence:await occurrenceKey(request,config)};
+ }
  async function submit(payload){await initialized();const spec=await descriptor(payload,{complete:true});const cached=await repository.cached(spec.hash,spec.request.entryId);if(cached)return {data:cached,cached:true};
   const id=await repository.transaction(d=>{const previous=latest(d,t=>t.kind==='quick'&&t.code!=='deleted-snippet'&&matchesEntry(t,spec.request.entryId)&&t.hashes.includes(spec.hash));if(previous)return previous.id;
    const t=makeTask('quick',spec.config,{request:spec.request,hashes:[spec.hash],occurrences:[spec.occurrence],deletionRevision:d.deletionRevision||0,acceptedAt:nextAcceptedAt(d)});const block=d.taskBlocks?.[t.connection];if(block)Object.assign(t,{state:'blocked',error:block.error,code:block.code});addTask(d,t);return t.id;});
@@ -83,9 +107,9 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
  async function get(id){await initialized().catch(()=>{});const d=await repository.internalPeek(),t=find(d,id);return t?taskDetail(t,d):null;}
  async function lookup(payload,{hash,pendingOnly=false}={}){
   await initialized().catch(()=>{});
-  const request=sanitizeRequest(payload);
-  hash??=await contextKey(request,providerIdentity(taskConfig(await getSettings())));
-  const occurrence=await contextKey(request),d=await repository.internalPeek();
+  const request=sanitizeRequest(payload),config=taskConfig(await getSettings());
+  hash??=await contextKey(request,providerIdentity(config));
+  const occurrence=await occurrenceKey(request,config),d=await repository.internalPeek();
   let exact=null,nearby=null;
   for(const t of listOf(d)){
    if(t.kind!=='quick'||t.code==='deleted-snippet'||!matchesEntry(t,request.entryId))continue;
@@ -130,19 +154,28 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    if(!e.learning?.edited)e.learning={...e.learning,status:'failed',error:t.error};
    return;
   }
-  const {ipaUK,ipaUS,...learningOnly}=data;
-  for(const [accent,value] of Object.entries({ipaUK,ipaUS})){const ipa=normalizeIpa(value);if(ipa&&!normalizeIpa(e[accent])&&!e.manualIpa?.includes(accent))e[accent]=ipa;}
+  const {ipaUK,ipaUS,reading,readingKind,romanization,...learningOnly}=data,lang=entryTargetLang(e);
+  if(lang==='en'){
+   for(const [accent,value] of Object.entries({ipaUK,ipaUS})){const ipa=normalizeIpa(value);if(ipa&&!normalizeIpa(e[accent])&&!e.manualIpa?.includes(accent))e[accent]=ipa;}
+  }else if(!e.manualReading&&(reading||romanization)){
+   const pronunciation=singleReading(data,lang);
+   if(!e.reading&&pronunciation.reading)Object.assign(e,{reading:pronunciation.reading,readingKind:pronunciation.readingKind});
+   if(!e.romanization&&pronunciation.romanization)e.romanization=pronunciation.romanization;
+  }
+  if(!learningOnly.etymologySource&&learningOnly.etymology)learningOnly.etymology='';
   if(!e.learning?.edited)e.learning={status:'ready',...learningOnly};t.state='done';delete t.output;t.error='';stamp(t);
  }
- function retainLexicalFields(expression,selected){
-  const exact=matchRetainedTokens(selected,expression.components,{allowInflection:false});
-  const components=exact.length?exact:matchRetainedTokens(selected,expression.components);
-  expression.ipa='';expression.ipaUK=joinComponentIpa(exact,'ipaUK');expression.ipaUS=joinComponentIpa(exact,'ipaUS');
+ function retainLexicalFields(expression,selected,targetLanguage){
+  const exact=matchRetainedTokens(selected,expression.components,{allowInflection:false,targetLanguage});
+  const components=exact.length?exact:matchRetainedTokens(selected,expression.components,{targetLanguage});
+  if(targetLanguage==='en'){
+   expression.ipa='';expression.ipaUK=joinComponentIpa(exact,'ipaUK');expression.ipaUS=joinComponentIpa(exact,'ipaUS');
+  }else Object.assign(expression,singleReading({},targetLanguage,exact));
   expression.components=exact.length>1?exact:[];
   expression.partOfSpeech=components.length===1?components[0].partOfSpeech||'':'';
  }
  async function finishQuick(d,t,output,{original=false,confirmed=false}={}){
-  const result=structuredClone(output.data),request=t.request,provider={mode:t.config.mode,model:output.model,service:output.provider};
+  const pair=languagePair(t.config),result=structuredClone(output.data),request={...t.request,...pair},provider={mode:t.config.mode,model:output.model,service:output.provider};
   if(t.regenerate){requireTargetContext(d,request,t.replaceContextId);requireDistinctContext(d,request,t.replaceContextId,t.hashes[0]);}
   if(result.kind!==request.kind)throw failure('模型返回了不同的解释类型。','model');
   if(request.kind==='passage'){
@@ -157,16 +190,27 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    result.candidates=result.candidates.flatMap(candidate=>{
     const term=passageCandidateRequest(passage,candidate),key=term&&formKey(term.selected);
     if(!key||seen.has(key))return [];
-    seen.add(key);return [termIdentity(candidate,term.selected)];
+    seen.add(key);return [termIdentity(candidate,term.selected,pair)];
    });
-   let snippet=t.replaceContextId?d.snippets.find(s=>s.id===t.replaceContextId):d.snippets.find(s=>s.hash===t.hashes[0]||s.hashAliases?.includes(t.hashes[0]));if(snippet&&t.regenerate){const cloudKey=await cloudSnippetKey({...snippet,provider});for(const other of d.snippets)if(other.id!==snippet.id&&await cloudSnippetKey(other)===cloudKey)throw failure('当前模型在同一原文已有另一条语境，已保留两条历史。请切换模型后重试。','model');Object.assign(snippet,{hash:t.hashes[0],hashAliases:[...new Set([snippet.hash,...(snippet.hashAliases||[])])].filter(hash=>hash!==t.hashes[0]).slice(0,24),meaning:result.meaning,explanation:result.explanation,uncertainty:result.uncertainty,candidates:result.candidates,provider,updatedAt:new Date(now()).toISOString()});}if(!snippet){snippet={id:crypto.randomUUID(),hash:t.hashes[0],text:request.selected,context:request.context,sentence:request.sentence,before:request.before,after:request.after,meaning:result.meaning,explanation:result.explanation,uncertainty:result.uncertainty,candidates:result.candidates,source:request.source,provider,createdAt:new Date(now()).toISOString()};d.snippets.push(snippet);}t.snippetId=snippet.id;
+   let snippet=t.replaceContextId?d.snippets.find(s=>s.id===t.replaceContextId):d.snippets.find(s=>s.hash===t.hashes[0]||s.hashAliases?.includes(t.hashes[0]));
+   const update={hash:t.hashes[0],...pair,meaning:result.meaning,explanation:result.explanation,uncertainty:result.uncertainty,candidates:result.candidates,provider};
+   if(snippet&&t.regenerate){
+    const cloudKey=await cloudSnippetKey({...snippet,...update});
+    for(const other of d.snippets)if(other.id!==snippet.id&&await cloudSnippetKey(other)===cloudKey)throw failure('当前模型在同一原文已有另一条语境，已保留两条历史。请切换模型后重试。','model');
+    const aliases=entryTargetLang(snippet)===pair.targetLanguage&&entryNativeLang(snippet)===pair.nativeLanguage?[snippet.hash,...(snippet.hashAliases||[])]:[];
+    Object.assign(snippet,update,{hashAliases:[...new Set(aliases)].filter(hash=>hash!==update.hash).slice(0,24),updatedAt:new Date(now()).toISOString()});
+   }else if(!snippet){
+    snippet={id:crypto.randomUUID(),...update,text:request.selected,context:request.context,sentence:request.sentence,before:request.before,after:request.after,source:request.source,createdAt:new Date(now()).toISOString()};
+    d.snippets.push(snippet);
+   }
+   t.snippetId=snippet.id;
   }else{
    const proposed=result.expression,same=formKey(proposed.surface)===formKey(request.selected),
-    expanded=same?request:expandSelection(request,proposed.surface);
+    expanded=same?request:expandSelection(request,proposed.surface,pair.targetLanguage);
    if(!expanded)throw failure('模型返回的表达边界与所选原文不一致，未收录。请核对完整表达后重试。','model');
    const interior=value=>formKey(value).replace(/^[\p{P}]+|[\p{P}]+$/gu,'');
    if(!confirmed&&!request.entryId&&interior(expanded.selected)!==interior(request.selected)){
-    const hash=await contextKey(expanded,providerIdentity(t.config)),occurrence=await contextKey(expanded);
+    const hash=await contextKey(expanded,providerIdentity(t.config)),occurrence=await occurrenceKey(expanded,t.config);
     if(!t.hashes.includes(hash))t.hashes.push(hash);if(!t.occurrences.includes(occurrence))t.occurrences.push(occurrence);
     t.state='confirm';t.output={...output,data:{...result,expression:{...proposed,surface:expanded.selected}}};t.error='';stamp(t);return;
    }
@@ -175,20 +219,22 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    if(existing&&replacing&&formKey(existing.canonical)!==formKey(proposed.canonical))throw failure('模型将已收录表达改成了另一个词条，已有解释已保留。请重新划选核对完整表达。','model');
    const actual=existing||original?request:expanded;
    if(actual.selected.length>160)throw failure('这段选区较长，请用句段解析，或划选其中一个表达。','model');
-   const explained={...proposed,meaning:result.meaning,note:result.explanation,uncertainty:result.uncertainty};
+   const explained={...proposed,meaning:result.meaning,note:result.explanation,uncertainty:result.uncertainty,
+    senseRelation:result.senseRelation||'',matchedSenseId:result.matchedSenseId||''};
    let expression;
    if(original){
     expression={...explained,canonical:actual.selected,surface:actual.selected,kind:expressionKind({canonical:actual.selected})};
-    retainLexicalFields(expression,actual.selected);
+    retainLexicalFields(expression,actual.selected,pair.targetLanguage);
    }else if(existing){
     expression={...explained,canonical:existing.canonical,surface:actual.selected,kind:existing.kind};
     // The contextual answer can describe a larger idiom without making it an
     // alias or assigning its lexical metadata to the shorter saved word.
-    if(formKey(existing.canonical)!==formKey(proposed.canonical))retainLexicalFields(expression,existing.canonical);
-   }else expression=termIdentity(explained,actual.selected);
+    if(formKey(existing.canonical)!==formKey(proposed.canonical))retainLexicalFields(expression,existing.canonical,pair.targetLanguage);
+   }else expression=termIdentity(explained,actual.selected,pair);
    const cloudKey=await cloudContextKey(expression.canonical,{...actual,provider});if(replacing)for(const context of d.contexts.filter(c=>c.entryId===existing?.id&&c.id!==t.replaceContextId))if(await cloudContextKey(existing.canonical,context)===cloudKey)throw failure('当前模型在同一原文已有另一条语境，已保留两条历史。请切换模型后重试。','model');if((d.deletedCloudContexts||[]).some(x=>x.revision>(t.deletionRevision||0)&&(x.key===cloudKey||x.contextId===t.replaceContextId))){t.state='canceled';t.error='这条语境已删除，迟到结果没有重新写入。';delete t.output;stamp(t);return;}
-   if((d.deletedEntries||[]).some(x=>(x.revision?x.revision>(t.deletionRevision||0):x.at>=(t.acceptedAt||t.createdAt))&&(x.id===request.entryId||x.canonical===keyOf(expression.canonical)))){t.state='canceled';t.error='表达已删除，迟到的结果没有重新收录。';delete t.output;stamp(t);return;}
-   const hash=await contextKey(actual,providerIdentity(t.config)),occurrence=await contextKey(actual);
+   const identity=entryIdentityKey(expression.canonical,pair.targetLanguage);
+   if((d.deletedEntries||[]).some(x=>(x.revision?x.revision>(t.deletionRevision||0):x.at>=(t.acceptedAt||t.createdAt))&&(x.id&&x.id===request.entryId||x.canonical===identity))){t.state='canceled';t.error='表达已删除，迟到的结果没有重新收录。';delete t.output;stamp(t);return;}
+   const hash=await contextKey(actual,providerIdentity(t.config)),occurrence=await occurrenceKey(actual,t.config);
    if(original){t.hashes=[hash];t.occurrences=[occurrence];} // the rejected selection is not a cache alias
    else{if(!t.hashes.includes(hash))t.hashes.push(hash);if(!t.occurrences.includes(occurrence))t.occurrences.push(occurrence);}
    const saved=repository.applyTerm(d,expression,actual,hash,provider,request.entryId,{replace:replacing,contextId:t.replaceContextId,addAlias:!existing}),context=d.contexts.find(c=>c.entryId===saved.entry.id&&c.hash===hash);context.hashAliases=[...new Set([...(context.hashAliases||[]),...t.hashes])];t.entryId=saved.entry.id;t.resultHash=hash;
@@ -220,20 +266,40 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    if(t.kind==='learn'){
     const e=repository.termEntry(d,t.entryId);if(!e){current.state='canceled';return false;}
     current.canonical=e.canonical;
-    payload={canonical:e.canonical,baseMeanings:e.baseMeanings,partOfSpeech:e.partOfSpeech,note:e.note,missingPronunciation:!normalizeIpa(e.ipaUK)||!normalizeIpa(e.ipaUS),...(e.components?.length?{components:e.components}:{})};
+    const missingPronunciation=entryTargetLang(e)==='en'?!normalizeIpa(e.ipaUK)||!normalizeIpa(e.ipaUS):!e.manualReading&&!e.reading;
+    payload={canonical:e.canonical,baseMeanings:e.baseMeanings,partOfSpeech:e.partOfSpeech,note:e.note,missingPronunciation,...(e.components?.length?{components:e.components}:{})};
    }else{
     payload={...t.request};const e=t.request.kind==='term'&&t.request.entryId?repository.termEntry(d,t.request.entryId):null;
     if(t.request.kind==='term'&&t.request.entryId&&!e)throw failure('表达已不存在，请重新划选。','model');
-    if(e)payload.target={canonical:e.canonical,kind:e.kind};
+    if(e){
+     if(entryTargetLang(e)!==entryTargetLang(t.config))throw failure('目标语言已改变，请切回原语言后重试。','model');
+     payload.target={canonical:e.canonical,kind:e.kind};
+     const senses=knownSenses(d.contexts,e.id,t.replaceContextId);
+     if(senses.length)payload.knownSenses=senses;
+    }
     if(t.regenerate){
      requireTargetContext(d,t.request,t.replaceContextId);requireDistinctContext(d,t.request,t.replaceContextId,t.hashes[0]);
      const c=d.contexts.find(c=>c.id===t.replaceContextId&&c.entryId===e?.id),s=d.snippets.find(s=>s.id===t.replaceContextId);
-     payload.previous=e?{canonical:e.canonical,kind:e.kind,ipaUK:e.ipaUK||'',ipaUS:e.ipaUS||'',baseMeanings:e.baseMeanings,meaning:c?.meaning||'',explanation:c?.explanation||'',...(e.components?.length?{components:e.components}:{})}:s?{meaning:s.meaning,explanation:s.explanation}:null;
+     const reading=e&&entryTargetLang(e)!=='en'?{reading:e.reading,readingKind:e.readingKind,romanization:e.romanization}:{ipaUK:e?.ipaUK||'',ipaUS:e?.ipaUS||''};
+     payload.previous=e?{canonical:e.canonical,kind:e.kind,...reading,baseMeanings:e.baseMeanings,meaning:c?.meaning||'',explanation:c?.explanation||'',...(e.components?.length?{components:e.components}:{})}:s?{meaning:s.meaning,explanation:s.explanation}:null;
     }
    }
    current.state='running';current.startedAt=now();stamp(current);return true;
   });
-  if(!claimed)return;await notify();const output=await runInference(t.config,credential,t.kind==='learn'?'learn':'quick',payload,{signal:controller.signal});controller.signal.throwIfAborted();await saveOutput(t.id,t.attempt,output);
+  if(!claimed)return;
+  await notify();
+  const model=effectiveModel(t.config,t.kind);
+  const settings={...t.config,model,...(t.config.mode==='oauth'?{oauthModel:model}:{})};
+  const output=await runInference(settings,credential,t.kind,payload,{signal:controller.signal});
+  controller.signal.throwIfAborted();
+  if(t.kind==='quick'){
+   const result=output.data;
+   const matched=payload.knownSenses?.some(s=>s.id===result.matchedSenseId);
+   if(!payload.knownSenses||result.senseRelation!=='new-sense'&&(!matched||!['same','nuance'].includes(result.senseRelation))){
+    result.senseRelation='';result.matchedSenseId='';
+   }else if(result.senseRelation==='new-sense')result.matchedSenseId='';
+  }
+  await saveOutput(t.id,t.attempt,output);
  }catch(error){try{await settleFailure(t.id,t.attempt,error);}catch{await notify();}}
  finally{release();if(active.get(t.id)?.task.attempt===t.attempt)active.delete(t.id);wake();}}
  async function pump(){pumping=true;try{while(requested){requested=false;

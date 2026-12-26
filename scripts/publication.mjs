@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-export const PUBLIC_DOCS=new Set(['architecture.md','development.md','releases.md','roadmap.md','privacy.md','troubleshooting.md','ui-review.md','model-calling.md','google-sync-setup.md']);
+export const PUBLIC_DOCS=new Set(['architecture.md','philosophy.md','development.md','releases.md','roadmap.md','privacy.md','troubleshooting.md','ui-review.md','model-calling.md','google-sync-setup.md']);
 const forbiddenDirectories=new Set(['.git','.local','node_modules','test-results','release','coverage','oauth-vault','trial-profile','dist-site','dist-zotero']);
 export function validatePublishedPaths(files){
  for(const file of files){

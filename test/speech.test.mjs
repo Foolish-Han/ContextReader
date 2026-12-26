@@ -77,6 +77,17 @@ test('speech rate slows words and phrases of up to three whitespace-separated to
  assert.equal(speechRateFor('rolling out of control'),0.98);
 });
 
+test('non-English playback never falls back to English; Chinese variants share script preferences',()=>{
+ const japanese=voice('Kyoko','ja-JP'),hk=voice('Sinji','zh-HK'),cn=voice('Google 中文','zh-CN',false),tw=voice('Meijia','zh-TW');
+ assert.equal(selectSpeechVoice(macVoices,'ja-JP'),null);assert.equal(selectSpeechVoice(macVoices,'fr'),null);
+ assert.equal(selectSpeechVoice([...macVoices,japanese],'ja'),japanese);
+ assert.equal(selectSpeechVoice([hk,cn],'zh-TW'),hk);assert.equal(selectSpeechVoice([tw],'zh-CN'),tw);
+ assert.equal(selectSpeechVoice([cn,...macVoices],'zh-CN',{localOnly:true}),null);
+ assert.equal(speechRateFor('彼女は毎日新しい日本語を勉強しています。','ja-JP'),0.98);
+ assert.equal(speechRateFor('我们在真实语境中自然习得语言。','zh'),0.98);
+ assert.equal(speechRateFor('「勉強」','ja'),0.94);assert.equal(speechRateFor('语境','zh-CN'),0.94);
+});
+
 function speechFixture(t,initialVoices=[]){
  t.mock.timers.enable({apis:['setTimeout']});
  const {window}=new JSDOM('<button id="us"></button><button id="gb"></button><p id="live-status"></p>');

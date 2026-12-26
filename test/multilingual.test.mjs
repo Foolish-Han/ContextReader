@@ -1,0 +1,151 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {TARGET_LANGUAGES,NATIVE_LANGUAGES,normalizeNativeLanguage,normalizeTargetLanguage,normalizeUiLocale,
+  entryIdentityKey,defaultSpeechLang,isRtl} from '../src/shared/languages.mjs';
+import {DEFAULTS,selectionKind,passageCandidateRequest,providerIdentity,exampleTarget,exampleNative,entryStage,makeMatcher} from '../src/shared/core.mjs';
+import {QUICK_SCHEMA,LEARN_SCHEMA,SYSTEM,LEARNING_SYSTEM,quickSchemaFor,learnSchemaFor,promptFor,parseResult} from '../src/shared/model.mjs';
+import {createRepository} from '../src/shared/store.mjs';
+
+const repository=()=>createRepository({read:async()=>undefined,write:async()=>{}});
+const source={url:'https://example.org/read',title:'Read'};
+const term=(word,targetLanguage='en',nativeLanguage='zh-CN')=>({kind:'term',selected:word,sentence:word,context:word,before:'',after:'',source,targetLanguage,nativeLanguage});
+const expression={canonical:'食べる',surface:'食べた',kind:'word',reading:'/たべる/',readingKind:'kana',romanization:'taberu',partOfSpeech:'動詞',baseMeanings:['吃'],meaning:'吃过',note:'过去式',components:[],l2Gloss:'食事をした',register:'conversational',collocationFrame:'[物] を食べる',coreBridge:'把食物吃下去。'};
+const result={kind:'term',expression,meaning:'吃过',explanation:'过去式',uncertainty:'',candidates:[],senseRelation:'nuance',matchedSenseId:'s1'};
+const parse=(targetLanguage,extra={})=>parseResult(JSON.stringify({...result,...extra}),'quick',{targetLanguage});
+
+test('all 132 supported pairs have distinct explanation cache keys, pronunciation schemas and usable example shapes',()=>{
+ assert.deepEqual(TARGET_LANGUAGES,['en','ja','es','fr','de','ko','ru','pt','it','zh','ar']);
+ assert.deepEqual(NATIVE_LANGUAGES,['zh-CN','zh-TW','en','ja','es','fr','de','ko','ru','pt','it','ar']);
+ assert.equal(normalizeTargetLanguage('JA_jp'),'ja');assert.equal(normalizeTargetLanguage('unknown'),'en');
+ assert.equal(normalizeNativeLanguage('zh-Hant-HK'),'zh-TW');assert.equal(normalizeNativeLanguage('unknown'),'zh-CN');
+ assert.equal(normalizeUiLocale('fr'),'auto');assert.equal(defaultSpeechLang('zh-TW'),'zh-TW');assert.ok(isRtl('ar'));
+ const identities=new Set();
+ for(const targetLanguage of TARGET_LANGUAGES)for(const nativeLanguage of NATIVE_LANGUAGES){
+  const pair={targetLanguage,nativeLanguage},legacy=targetLanguage==='en'&&nativeLanguage==='zh-CN';
+  identities.add(providerIdentity({...DEFAULTS,...pair}));
+  const quick=quickSchemaFor(targetLanguage),learn=learnSchemaFor(targetLanguage,nativeLanguage);
+  for(const item of [quick.properties.expression,quick.properties.candidates.items]){
+   for(const k of ['l2Gloss','register','collocationFrame','coreBridge'])assert.ok(item.required.includes(k));
+   for(const k of ['ipaUK','ipaUS'])assert.equal(k in item.properties,targetLanguage==='en');
+   for(const k of ['reading','readingKind','romanization'])assert.equal(k in item.properties,targetLanguage!=='en');
+  }
+  assert.deepEqual(learn.properties.examples.items.required,legacy?['english','chinese']:['target','native']);
+  assert.ok(learn.required.includes('registerContrast'));
+  const {system}=promptFor('quick',{selected:'test'},pair);
+  if(targetLanguage!=='en'){assert.doesNotMatch(system,/ipaUK|ipaUS/);assert.match(system,/reading/);}
+  if(legacy){assert.equal(quick,QUICK_SCHEMA);assert.equal(learn,LEARN_SCHEMA);assert.equal(system,SYSTEM);assert.equal(promptFor('learn',{},pair).system,LEARNING_SYSTEM);}
+ }
+ assert.equal(identities.size,132);
+ assert.match(promptFor('quick',{},{targetLanguage:'en',nativeLanguage:'en'}).system,/monolingual/);
+ assert.match(promptFor('quick',{},{targetLanguage:'fr',nativeLanguage:'es'}).system,/Spanish \(es\)/);
+ assert.match(promptFor('quick',{},{targetLanguage:'ja'}).system,/假名.*Hepburn/);
+});
+
+test('reading normalization, component fallback, short cognitive fields and verified-source-only learning',()=>{
+ const quick=parse('ja');assert.equal(quick.expression.reading,'たべる');assert.equal(quick.expression.romanization,'taberu');
+ assert.equal(quick.expression.collocationFrame,'[物] を食べる');assert.equal(quick.matchedSenseId,'s1');assert.equal(quick.senseRelation,'nuance');
+ assert.equal(parse('fr',{expression:{...expression,reading:'[aʁbʁ]',readingKind:'ipa'}}).expression.reading,'/aʁbʁ/');
+ assert.equal(parse('zh',{expression:{...expression,reading:'/yǔ jìng/',readingKind:'pinyin'}}).expression.reading,'yǔ jìng');
+ const components=[{word:'de',reading:'/də/'},{word:'nuit',reading:'/nɥi/'}];
+ assert.equal(parse('fr',{expression:{...expression,components,reading:'',readingKind:'ipa'}}).expression.reading,'/də nɥi/');
+ for(const [key,value] of [['readingKind','accent'],['reading','x'.repeat(161)],['romanization','x'.repeat(161)],['register','bogus'],['collocationFrame','x'.repeat(121)],['coreBridge','x'.repeat(201)],['l2Gloss','x'.repeat(161)]]){
+  assert.throws(()=>parse('ja',{expression:{...expression,[key]:value}}),/字段/);
+ }
+ assert.throws(()=>parse('ja',{senseRelation:'novel'}),/字段/);assert.throws(()=>parse('ja',{matchedSenseId:'y'.repeat(65)}),/字段/);
+ const card={usage:'example',memory:'hint',etymology:'unsupported',etymologySource:'https://example.org/',registerContrast:'polite vs casual',examples:[{target:'食べた。',native:'I ate.'}]};
+ const learn=overrides=>parseResult(JSON.stringify({...card,...overrides}),'learn',{targetLanguage:'ja',nativeLanguage:'en'});
+ const saved=learn();assert.equal(saved.etymology,'');assert.equal(saved.etymologySource,'');assert.equal(saved.registerContrast,card.registerContrast);
+ assert.equal(exampleTarget(saved.examples[0]),'食べた。');assert.equal(exampleNative(saved.examples[0]),'I ate.');
+ assert.equal(exampleTarget({english:'eat'}),'eat');assert.equal(exampleNative({chinese:'吃'}),'吃');
+ assert.throws(()=>learn({registerContrast:'x'.repeat(601)}),/字段/);
+});
+
+test('prompt never serializes old contexts, even if a caller passes rich sense objects',()=>{
+ const knownSenses=Array.from({length:5},(_,i)=>({id:`s${i}`,label:'释义',register:'formal',sentence:'PRIVATE',source:{title:'PRIVATE'},explanation:'PRIVATE'}));
+ const target={canonical:'gift',kind:'word'};
+ const {input}=promptFor('quick',{target,knownSenses});
+ assert.doesNotMatch(input,/PRIVATE/);assert.deepEqual(JSON.parse(input).knownSenses.map(s=>s.id),['s0','s1','s2']);
+ assert.equal(JSON.parse(promptFor('quick',{knownSenses}).input).knownSenses,undefined);
+});
+
+test('continuous sentences, mixed-script paragraphs and unambiguous candidate spans',()=>{
+ for(const [lang,text,word] of [['zh','我们在真实语境中自然习得语言。','语境'],['ja','彼女は毎日新しい日本語を勉強しています。','勉強']]){
+  assert.equal(selectionKind(text,lang),'passage');assert.equal(selectionKind(word,lang),'term');
+  const found=makeMatcher([{id:word,canonical:word,targetLanguage:lang}])(text);
+  assert.deepEqual(found.map(({start,end})=>text.slice(start,end)),[word]);
+ }
+ assert.equal(selectionKind('我今天早上去学校跟同学一起学习中文','zh'),'passage');
+ const text='学生、生活、生。';assert.deepEqual(makeMatcher([{id:'s',canonical:'生',targetLanguage:'zh'}])(text).map(x=>x.start),[6]);
+ for(const context of ['我们正在学习context这个词。','私はcontextを学ぶ']){
+  const snippet={text:context,context,source,targetLanguage:'en'};
+  assert.equal(passageCandidateRequest(snippet,{surface:'context'}).selected,'context');
+  assert.equal(passageCandidateRequest(snippet,{surface:'学习'}),null);
+  const entries=['context','学习','这个词'].map(canonical=>({id:canonical,canonical,targetLanguage:'en'}));
+  assert.deepEqual(makeMatcher(entries)(context).map(m=>m.entry.id),['context']);
+ }
+});
+
+test('homographs stay separate through import, Drive merge and language-filtered paint indexes',async()=>{
+ const a=repository(),b=repository(),c=repository();
+ const words=[['gift','en'],['Gift','de'],['pain','en'],['pain','fr'],['手紙','ja'],['手紙','zh'],['ü'.repeat(160),'de']];
+ for(const [word,lang] of words)await a.saveTerm({canonical:word,surface:word,baseMeanings:[lang]},term(word,lang),lang+word,{});
+ const exported=await a.snapshot(),{envelope}=await a.cloudPayload();assert.equal(exported.version,2);assert.equal(envelope.version,2);
+ assert.deepEqual(envelope.documents.filter(d=>d.group==='entries').map(d=>d.key),['gift','lang:de:gift','pain','lang:fr:pain','lang:ja:手紙','lang:zh:手紙','lang:de:'+'ü'.repeat(160)]);
+ await b.import(exported);await b.import(exported);await c.mergeCloud([envelope]);await c.mergeCloud([envelope]);
+ for(const repo of [a,b,c]){
+  assert.equal((await repo.snapshot()).entries.length,words.length);
+  assert.deepEqual((await repo.index()).map(e=>e.canonical),['gift','pain']);
+  for(const [word,lang] of words){
+   const entry=(await repo.index({targetLanguage:lang})).find(e=>e.canonical===word);
+   assert.equal(entry.baseMeanings[0],lang);assert.equal((await repo.get(entry.id)).contexts.length,1);
+   assert.equal(entryIdentityKey(word,lang),lang==='en'?word:`lang:${lang}:${word.toLowerCase()}`);
+  }
+ }
+});
+
+test('regenerating a legacy context retains aliases only for the implicit en × zh-CN pair',async()=>{
+ const word={canonical:'gift',surface:'gift',meaning:'礼物',baseMeanings:['礼物']};
+ const legacy={version:1,entries:[{id:'gift',...word,kind:'word',aliases:['gift'],contextCount:1,paused:false}],
+  contexts:[{id:'old',entryId:'gift',hash:'zh-hash-1',hashAliases:['zh-alias'],selected:'gift',surface:'gift',meaning:'礼物',context:'A gift.',sentence:'A gift.',source}],snippets:[]};
+ for(const native of ['zh-CN','ja']){
+  const db=createRepository({read:async()=>structuredClone(legacy),write:async()=>{}});
+  const meaning=native==='ja'?'贈り物':'礼品';
+  await db.saveTerm({...word,meaning},term('gift','en',native),'fresh',{},'gift',{replace:true,contextId:'old'});
+  const {current}=await db.cached('fresh','gift');
+  assert.equal(current.id,'old');assert.equal(current.nativeLanguage,native);assert.equal(current.meaning,meaning);
+  for(const hash of ['zh-hash-1','zh-alias']){
+   const cached=await db.cached(hash,'gift');
+   if(native==='ja')assert.equal(cached,null);
+   else assert.equal(cached.current.meaning,'礼品');
+  }
+ }
+});
+
+test('manual stages are reversible and never silently undone by unpause, learning or passive saves',async()=>{
+ const repo=repository(),request=term('word'),word={canonical:'word',surface:'word'}, {entry}=await repo.saveTerm(word,request,'original',{});
+ assert.equal(entryStage({paused:true}),'paused');assert.equal(entryStage(entry),'active');
+ await assert.rejects(repo.setStage(entry.id,'unknown'),/无效的标记状态。/);
+ for(const stage of ['dimmed','internalized']){
+  await repo.setStage(entry.id,stage);await repo.pause(entry.id,false);await repo.saveTerm(word,request,stage,{});await repo.learning(entry.id,{status:'ready',usage:'usage'});
+  const [record]=await repo.index();assert.equal(record.stage,stage);assert.equal(record.paused,false);
+  assert.equal(makeMatcher([record])('word').length,stage==='dimmed'?1:0);
+  assert.equal((await repo.get(entry.id)).entry.edited,false);assert.equal((await repo.snapshot()).version,2);
+ }
+ await repo.pause(entry.id,true);assert.equal((await repo.index())[0].stage,'paused');assert.equal(makeMatcher(await repo.index())('word').length,0);
+ await repo.pause(entry.id,false);assert.equal((await repo.index())[0].stage,'active');assert.equal((await repo.snapshot()).version,1);
+});
+
+test('revisits are local, bounded, deduplicated by canonical URL and excluded from Drive notifications and exports',async()=>{
+ const repo=repository(),request=term('word'),word={canonical:'word',surface:'word',register:'formal'}, {entry}=await repo.saveTerm(word,request,'a',{});
+ await repo.saveTerm({...word,register:'slang',senseRelation:'new-sense'},{...request,context:'word again'},'b',{});
+ await repo.saveTerm({...word,senseRelation:'same',matchedSenseId:'b'},{...request,context:'that word'},'c',{});
+ const before=await repo.cloudPayload();let changes=0;repo.onKnowledgeChange(()=>changes++);
+ for(const suffix of ['?page=1','?page=4'])await repo.recordRevisit(entry.id,{url:'zotero://open-pdf/library/items/ABCD1234'+suffix,title:'T'.repeat(170),sentenceHint:'x'.repeat(210)});
+ const visits=(await repo.internal()).revisits[entry.id];assert.equal(visits.length,1);assert.match(visits[0].url,/page=4/);
+ assert.equal(visits[0].title.length,160);assert.equal(visits[0].sentenceHint.length,200);
+ const view=(await repo.entrySnapshot()).entries[0];assert.equal(view.distinctOrigins,2);assert.equal(view.distinctRegisters,2);assert.equal(view.senseCount,2);
+ for(let i=0;i<21;i++)await repo.recordRevisit(entry.id,{url:`https://site${i}.example.net/page?token=discard`,title:'LOCAL'});
+ const latest=(await repo.internal()).revisits[entry.id];assert.equal(latest.length,20);assert.equal(latest.at(-1).url,'https://site1.example.net/page');
+ assert.deepEqual(await repo.cloudPayload(),before);assert.equal(changes,0);assert.doesNotMatch(JSON.stringify(await repo.snapshot()),/LOCAL|revisits|distinctOrigins|distinctRegisters|senseCount/);
+ await repo.deleteEntry(entry.id);assert.equal((await repo.internal()).revisits[entry.id],undefined);assert.equal(await repo.recordRevisit(entry.id,source),false);
+});

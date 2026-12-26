@@ -44,6 +44,29 @@ test('backup import keeps saved learning during an interrupted refresh and prese
 });
 
 const setup=()=>createRepository({read:async()=>undefined,write:async()=>{}});
+test('v2 backup round trip preserves manual reading, cognitive fields, candidates and edited cards; malformed additions roll back',async()=>{
+ const a=setup(),b=setup(),pair={targetLanguage:'ja',nativeLanguage:'en'};
+ const word={canonical:'手紙',surface:'手紙',reading:'てがみ',readingKind:'kana',romanization:'tegami',register:'formal',l2Gloss:'書状',coreBridge:'A written message.',collocationFrame:'手紙を書く',senseRelation:'new-sense',components:[{word:'手紙',reading:'てがみ'}]};
+ const req={...pair,kind:'term',context:'手紙を書く。',sentence:'手紙を書く。',selected:'手紙',before:'',after:'を書く。',source:{url:'https://example.org/'}};
+ const {entry}=await a.saveTerm(word,req,'one',{});await a.setStage(entry.id,'internalized');await a.edit(entry.id,{romanization:'te-gami'});
+ await a.learning(entry.id,{status:'ready',edited:true,usage:'Write',registerContrast:'Formal',etymology:'unverified',examples:[{target:'手紙',native:'letter'}]});
+ await a.saveSnippet({meaning:'write',candidates:[word]},{...req,selected:req.sentence,kind:'passage',after:''},'two',{});
+ const backup=await a.snapshot();assert.equal(backup.version,2);await b.import(backup);
+ const {entries:[saved],contexts:[context],snippets:[snippet]}=await b.snapshot();
+ assert.equal(saved.stage,'internalized');assert.equal(saved.manualReading,true);assert.equal(saved.romanization,'te-gami');
+ assert.equal(saved.learning.etymology,'');assert.equal(saved.learning.edited,true);assert.deepEqual(saved.learning.examples,[{target:'手紙',native:'letter'}]);
+ assert.equal(context.register,'formal');assert.equal(context.coreBridge,word.coreBridge);assert.equal(context.senseRelation,'new-sense');
+ assert.equal(snippet.candidates[0].reading,'てがみ');assert.equal(snippet.candidates[0].components[0].reading,'てがみ');
+ for(const change of [
+  d=>{d.entries[0].stage='bad';},d=>{d.entries[0].readingKind='bad';},d=>{d.entries[0].targetLanguage='xx';},
+  d=>{d.entries[0].learning.registerContrast='x'.repeat(601);},d=>{d.contexts[0].nativeLanguage='invalid';},
+  d=>{d.contexts[0].senseRelation='invalid';},d=>{d.contexts[0].coreBridge='x'.repeat(201);},d=>{d.snippets[0].candidates[0].reading='x'.repeat(161);},
+  d=>{d.entries[0].components[0].foreign='no';},d=>{d.snippets[0].candidates[0].components[0].romanization='x'.repeat(161);}
+ ]){
+  const bad=structuredClone(backup);change(bad);const target=setup();
+  await assert.rejects(target.import(bad));assert.equal((await target.snapshot()).entries.length,0);
+ }
+});
 const phrase={canonical:'rule of thumb',surface:'rule of thumb',kind:'phrase',partOfSpeech:'',baseMeanings:['经验法则'],meaning:'经验法则',note:''};
 const phraseRequest={kind:'term',selected:phrase.surface,sentence:'Use a rule of thumb.',context:'Use a rule of thumb.',before:'Use a',after:'.',source:{url:'https://example.com/read'}};
 const breakdown=[{word:'rule',ipaUK:' [ruːl] ',ipaUS:'ruːl',partOfSpeech:'名词',meaning:'法则'}];
