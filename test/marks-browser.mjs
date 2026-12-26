@@ -461,6 +461,126 @@ async function verifyXReading(library){
  pass('an X feed row restores its uncached confirmation; its saved-word layer reads separately, caches, and drops stale responses without inference');
  await cdp.detach();
 }
+async function verifySiteReading(){
+ const page=await context.newPage(),before=calls;
+ await page.addInitScript(extensionOrigin=>{
+  if(location.origin===extensionOrigin)window.addEventListener('message',event=>{
+   if(event.source===parent&&event.data.type==='cr-init')window.readingRequest=event.data.payload.request;
+  });
+ },origin);
+ const visit=async(url,body)=>{
+  await page.route(url,route=>route.fulfill({contentType:'text/html;charset=utf-8',body:`<!doctype html><title>Fixture</title>
+    <style>body{background:white;color:#242424;font:24px/1.7 Georgia;margin:60px}video{display:block;width:480px;height:100px}
+    #caption{color:white;background:#171717}#caption,[data-e2e="video-desc"]{user-select:none}#scroll{overflow:auto;height:210px}
+    .caption-window{user-select:none}transcript-segment-view-model,ytd-transcript-segment-renderer{display:block}</style>${body}`}));
+  await page.goto(url);await page.waitForFunction(()=>CSS.highlights.has('context-reader-known'));
+ };
+ const ids=()=>page.evaluate(()=>[...CSS.highlights.get('context-reader-known')].map(r=>r.startContainer.parentElement.id).sort());
+ const hover=async id=>{
+  const point=await page.evaluate(id=>{
+   const range=[...CSS.highlights.get('context-reader-known')].find(r=>r.startContainer.parentElement.id===id);
+   const rect=range.getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+  },id);
+  await page.mouse.move(point.x,point.y);
+  const frame=await waitCardFrame(page);await frame.locator('#close').waitFor();await settleFrame(page,frame);return frame;
+ };
+ const dismiss=async()=>{
+  await page.mouse.move(4,4);await page.locator('#context-reader-host').waitFor({state:'detached'});
+ };
+ await visit('https://x.com/fixture',`<ul><li style="transform:translateY(22px)"><div role="article"><article role="none">
+   <div class="x-middot-group">agnostic <a href="/NASA/status/123456">2h</a></div><span id="post">An agnostic view.</span>
+   <button>agnostic</button></article></div></li></ul><aside>agnostic</aside>`);
+ assert.deepEqual(await ids(),['post']);
+ let frame=await hover('post');
+ assert.equal((await frame.evaluate(()=>readingRequest)).source.url,'https://x.com/nasa/status/123456');
+ assert.equal(await page.evaluate(async()=>{
+  document.querySelector('li').remove();await Promise.resolve();
+  return !document.querySelector('#context-reader-host')&&CSS.highlights.get('context-reader-known').size===0;
+ }),true,'a recycled row must lose both live ranges and its hover before the next scan');
+ await page.mouse.move(4,4);
+ pass('2026 X timestamp ownership, chrome filtering and immediate virtual row eviction');
+ await visit('https://github.com/example/project/pull/12/files',`<div class="react-directory-row">agnostic</div>
+  <div class="markdown-body"><p id="prose">An agnostic reply.</p><a class="btn">agnostic</a><div class="blob-code-inner">agnostic</div></div>
+  <table><tr><td class="blob-code">agnostic</td><td><span class="react-code-text">agnostic</span></td></tr></table>
+  <div data-testid="issue-viewer-metadata-pane"><p class="markdown-body">agnostic</p></div>`);
+ assert.deepEqual(await ids(),['prose']);
+ await visit('https://arxiv.org/html/1234.56789v1',`<p id="paper">The agnostic<math><mi>x</mi><mtext>agnostic</mtext></math>reader<span class="katex">agnostic</span>learns.</p>
+   <div class="ltx_equation">agnostic</div><faceplate-screen-reader-content>agnostic</faceplate-screen-reader-content>`);
+ assert.deepEqual(await ids(),['paper']);
+ frame=await hover('paper');assert.equal((await frame.evaluate(()=>readingRequest)).context,'The agnostic reader learns.');await dismiss();
+ pass('GitHub Diff and tree contain no source marks; inline MathML and KaTeX leave separated prose and clean context');
+
+ for(const youtube of [true,false]){
+  const url=youtube?'https://www.youtube.com/watch?v=abc123&list=mix&t=9s':'https://www.tiktok.com/@reader/video/12345?is_copy_url=1';
+  const videoUrl=youtube?'https://www.youtube.com/watch?v=abc123':'https://www.tiktok.com/@reader/video/12345';
+  const captions=youtube?`<div class="ytp-caption-window-container"><div class="caption-window" draggable="true"><span class="ytp-caption-segment" id="caption">agnostic</span>
+    <span class="ytp-caption-segment dualsub-translation">agnostic</span></div></div>`:
+   `<div data-e2e="video-closed-caption" id="caption">agnostic</div><div data-e2e="video-closed-caption" class="lln-translation">agnostic</div>`;
+  const extra=youtube?`<ytd-watch-metadata><div id="title"><h1>Lecture</h1></div></ytd-watch-metadata>
+    <div id="secondary"><yt-lockup-view-model>agnostic</yt-lockup-view-model>
+    <macro-markers-panel-item-view-model role="button"><transcript-segment-view-model>
+    <div class="ytwTranscriptSegmentViewModelTimestamp" aria-hidden="true">1:24</div>
+    <div class="ytwTranscriptSegmentViewModelTimestampA11yLabel">agnostic 84 seconds</div>
+    <span class="ytAttributedStringHost" role="text" id="row">An agnostic reader.</span><button>agnostic</button>
+    </transcript-segment-view-model></macro-markers-panel-item-view-model>
+    <ytd-transcript-segment-renderer role="button"><span class="segment-timestamp">1:28</span><span id="old" class="segment-text">Another agnostic reader.</span></ytd-transcript-segment-renderer></div>
+    <ytd-comment-view-model><span id="content-text">An agnostic reply.</span></ytd-comment-view-model>`:
+   `<div data-e2e="video-desc" id="desc">An agnostic description</div>
+    <div data-e2e="video-detail-related-video">agnostic</div><div data-e2e="comment-username-1">agnostic</div>
+    <div data-e2e="comment-level-1" id="comment">An agnostic reply.</div>`;
+  await visit(url,`<main><section><video muted playsinline></video>${captions}</section><div id="scroll">${extra}<div style="height:500px"></div></div></main>`);
+  assert.deepEqual(await ids(),youtube?['caption','content-text','old','row']:['caption','comment','desc']);
+  if(youtube){
+   frame=await hover('row');const request=await frame.evaluate(()=>readingRequest);
+   assert.equal(request.context,'An agnostic reader.');assert.equal(request.source.url,videoUrl+'&t=84s');
+   await page.locator('#scroll').evaluate(el=>el.scrollTop=40);await page.locator('#context-reader-host').waitFor({state:'detached'});
+   await page.mouse.move(4,4);
+  }else assert.equal(await page.locator('#desc').evaluate(el=>getComputedStyle(el).userSelect),'text');
+  const palette=await page.locator('#caption').evaluate(el=>({select:getComputedStyle(el).userSelect,background:getComputedStyle(el,'::highlight(context-reader-known)').backgroundColor}));
+  assert.deepEqual(palette,{select:'text',background:cssRgb(markPalette('known',true).background)});
+  const incremental=await page.evaluate(async()=>{
+   const highlight=CSS.highlights.get('context-reader-known'),other=[...highlight].find(r=>r.startContainer.parentElement.id!=='caption');
+   const next=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const caption=document.querySelector('#caption');
+   caption.firstChild.data='unmarked';await next();
+   const removed=![...highlight].some(r=>r.startContainer===caption.firstChild||r.collapsed);
+   caption.textContent='agnostic';await next();
+   return removed&&highlight===CSS.highlights.get('context-reader-known')&&highlight.has(other)&&[...highlight].some(r=>r.startContainer===caption.firstChild&&r.toString()==='agnostic');
+  });
+  assert.equal(incremental,true,'a caption update must not invalidate unrelated ranges');
+  // A real local MediaStream exercises native asynchronous pause/play events.
+  await page.evaluate(async()=>{
+   const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d'),video=document.querySelector('video');
+   setInterval(()=>ctx.fillRect(0,0,canvas.width,canvas.height),40);
+   video.srcObject=canvas.captureStream();await video.play();
+  });
+  const paused=()=>page.locator('video').evaluate(video=>video.paused);
+  frame=await hover('caption');assert.equal(await paused(),true);
+  assert.equal((await frame.evaluate(()=>readingRequest)).source.url,videoUrl);
+  const card=await page.locator('#context-reader-host').boundingBox();
+  await page.mouse.move(card.x+card.width/2,card.y+20);await page.waitForTimeout(280);
+  assert.equal(await paused(),true);assert.equal(frame.isDetached(),false);
+  if(youtube){await page.screenshot({path:join(out,'caption-hover.png')});report.screenshots.push('caption-hover.png');}
+  await dismiss();await page.waitForFunction(()=>!document.querySelector('video').paused);
+  await page.locator('video').evaluate(video=>video.pause());await hover('caption');await dismiss();
+  assert.equal(await paused(),true,'a user-paused video stays paused');
+  await page.locator('video').evaluate(video=>video.play());await hover('caption');
+  await page.locator('video').evaluate(async video=>{await video.play();video.pause();});
+  await dismiss();assert.equal(await paused(),true,'manual play then pause transfers ownership');
+  const box=await page.locator('#caption').evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);return r.getBoundingClientRect().toJSON();});
+  await page.locator('video').evaluate(video=>video.play());
+  await page.mouse.move(box.left+1,box.top+box.height/2);await page.mouse.down();
+  await page.mouse.move(box.right-1,box.top+box.height/2,{steps:10});await page.mouse.up();
+  assert.equal(await page.evaluate(()=>getSelection().toString().trim()),'agnostic');
+  frame=await waitCardFrame(page);await frame.locator('.selection-preview').waitFor();await page.mouse.move(1,1);await page.waitForTimeout(280);
+  assert.equal(await paused(),true,'pinned selection keeps the video paused');
+  await page.evaluate(()=>{history.pushState({},'',location.hostname.includes('youtube')?'/watch?v=next':'/@reader/video/67890');document.dispatchEvent(new Event('yt-navigate-finish'));});
+  await page.locator('#context-reader-host').waitFor({state:'detached'});assert.equal(await paused(),true,'do not start a different video after SPA navigation');
+  pass((youtube?'YouTube transcript and':'TikTok description and')+' live captions: fast local repaint, contrast, drag, hover, card transit, manual takeover, SPA reset');
+ }
+ assert.equal(calls,before);await page.close();
+}
+
 async function verifyLexicalReading(library){
  const url='https://x.com/reading_fixture/status/9000123',page=await context.newPage();
  const sentences=`<div data-testid="User-Name"><b>Reading notes</b> <a href="${url}"><time>1h</time></a></div>
@@ -614,6 +734,7 @@ try{
  await closeCard();await detail.locator('#sentence').evaluate(el=>el.firstChild.textContent=el.textContent.replace('method','approach'));await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===1);await detail.reload();await detail.waitForFunction(()=>CSS.highlights.get('context-reader-passage')?.size===2);pass('changed original text drops only the affected passage mark; unchanged saved anchors recover after refresh');
  await detail.evaluate(()=>{const p=document.createElement('p');p.id='long-repeat';p.textContent='FIRST needle early. '+('ordinary filler '.repeat(300))+'UNIQUE second needle near the end.';document.querySelector('article').append(p);});await detail.evaluate(()=>{const p=document.querySelector('#long-repeat'),n=p.firstChild,at=n.textContent.lastIndexOf('needle'),r=document.createRange();r.setStart(n,at);r.setEnd(n,at+6);getSelection().removeAllRanges();getSelection().addRange(r);scrollBy(0,r.getBoundingClientRect().top-innerHeight/2);p.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));});card=await cardFor();await clickFrameControl(detail,card,'#run');let longTask;for(let i=0;i<200;i++){const task=(await rpc(library,'CR_TASK_LIST')).find(t=>t.selected==='needle');if(task){longTask=await rpc(library,'CR_TASK_GET',{id:task.id});break;}await detail.waitForTimeout(20);}assert.ok(longTask);const longText=await detail.locator('#long-repeat').innerText();assert.equal(locateOccurrence(longText,longTask.request)?.start,longText.lastIndexOf('needle'));assert.ok(longTask.request.context.includes('UNIQUE second needle'));assert.ok(longTask.request.sentence.includes('UNIQUE second needle'));assert.equal(longTask.request.context.includes('FIRST needle'),false);await closeCard();await detail.locator('#long-repeat').evaluate(el=>el.remove());pass('a repeated selection in a long block uses the actual occurrence for both its model context and anchor');
  for(const dark of [false,true])for(const width of [1280,390]){await detail.setViewportSize({width,height:1000});await detail.emulateMedia({colorScheme:dark?'dark':'light'});await detail.evaluate(dark=>{document.body.style.background=dark?'#101112':'#fafafa';document.body.style.color=dark?'#efefef':'#242424';},dark);await detail.screenshot({path:join(out,`hierarchy-${dark?'dark':'light'}-${width}.png`),fullPage:true});report.screenshots.push(`hierarchy-${dark?'dark':'light'}-${width}.png`);}
+ await verifySiteReading();
  await verifyXReading(library);
  await verifyLexicalReading(library);
  await library.evaluate(()=>chrome.storage.local.set({appearance:'light'}));

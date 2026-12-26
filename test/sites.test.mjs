@@ -129,6 +129,77 @@ test('single-article pages and WeRead keep the page source, regardless of explic
   }
 });
 
+test('2026 X posts trust the middot timestamp, never an in-text status or media link',()=>{
+  const {site,text,document}=fixture('https://mobile.twitter.com/home',`
+    <ul><li style="transform:translateY(340px)"><div role="article"><article role="none">
+      <div class="x-middot-group"><a href="/alice">Alice</a><a href="/Alice/status/1234567890">5h</a><a href="/other/status/456/photo/1">photo</a></div>
+      <div><span id="body">Post text.</span><a href="/other/status/456">quoted link</a></div>
+    </article></div></li></ul><aside><div role="article"><div class="x-middot-group"><a href="/bob/status/987">4h</a></div></div></aside>`);
+  assert.equal(site.readingBlock(text('body'),fallback).getAttribute('role'),'article');
+  assert.deepEqual(site.canonicalSource(text('body')),{url:status,title:'@alice on X'});
+  assert.deepEqual(site.visibleUrls(),[status]);
+  assert.ok(document.querySelector('.x-middot-group a').closest(site.extraOutsideSelector));
+  document.querySelector('.x-middot-group').remove();
+  assert.equal(site.canonicalSource(text('body')).url,'https://mobile.twitter.com/home');
+});
+
+test('YouTube admits only transcript body through the row button and attaches the row time, not playlist state',()=>{
+  const {site,text,document}=fixture('https://www.youtube.com/watch?v=abcd&list=mix&t=2s&pp=noise',`
+    <ytd-watch-metadata><div id="title"><h1>Talk title</h1></div></ytd-watch-metadata>
+    <div id="secondary"><macro-markers-panel-item-view-model role="button">
+      <transcript-segment-view-model>
+        <div class="ytwTranscriptSegmentViewModelTimestamp">1:02:03</div><div class="ytwTranscriptSegmentViewModelTimestampA11yLabel">1 hour</div>
+        <span class="ytAttributedStringHost" role="text" id="words">A short sentence.<span role="button" id="embedded">menu</span></span>
+      </transcript-segment-view-model></macro-markers-panel-item-view-model>
+      <ytd-transcript-segment-renderer role="button"><div class="segment-timestamp">0:17</div><span class="segment-text" id="old">Another sentence.</span></ytd-transcript-segment-renderer>
+    </div>`);
+  const video='https://www.youtube.com/watch?v=abcd';
+  for(const id of ['words','old'])assert.ok(site.accepts(text(id).parentElement));
+  assert.equal(site.accepts(text('embedded').parentElement),false);
+  assert.notEqual(site.readingBlock(text('words'),fallback),site.readingBlock(text('old'),fallback));
+  assert.deepEqual(site.canonicalSource(text('words')),{url:video+'&t=3723s',title:'Talk title'});
+  assert.deepEqual(site.visibleUrls(),[video,video+'&t=3723s',video+'&t=17s']);
+  assert.equal(site.matchesAnchor(text('old'),video+'&t=3723s'),false);
+  assert.equal(site.matchesAnchor(text('old'),'https://www.youtube.com/watch?v=another'),false);
+  document.querySelector('.segment-timestamp').textContent='unavailable';
+  assert.equal(site.canonicalSource(text('old')).url,video);
+});
+
+test('Reddit list URLs come from the owning post and cannot point to another origin',()=>{
+  const {site,text}=fixture('https://www.reddit.com/r/test/',`
+    <shreddit-post permalink="/r/test/comments/abc/post/?ref=share"><p slot="title" id="title">Post</p></shreddit-post>
+    <shreddit-post permalink="/r/test/comments/def/other/"><shreddit-comment><div slot="comment" id="comment">Reply</div></shreddit-comment></shreddit-post>
+    <shreddit-post permalink="//example.net/comments/abc/"><div id="foreign">Foreign link</div></shreddit-post>`);
+  const first='https://www.reddit.com/r/test/comments/abc/post/',second='https://www.reddit.com/r/test/comments/def/other/';
+  assert.deepEqual(site.visibleUrls(),[first,second]);
+  assert.equal(site.canonicalSource(text('title')).url,first);assert.equal(site.canonicalSource(text('comment')).url,second);
+  assert.equal(site.matchesAnchor(text('comment'),first),false);
+  assert.equal(site.canonicalSource(text('foreign')).url,'https://www.reddit.com/r/test/');
+});
+
+test('site noise selectors leave article prose and comments available',()=>{
+  for(const [host,content,noise] of [
+    ['reddit.com','<div slot="comment">Reply</div>','<aside>Rail</aside><faceplate-screen-reader-content>Vote</faceplate-screen-reader-content><div slot="credit-bar">Author</div>'],
+    ['github.com','<p class="markdown-body">README</p>','<div class="react-directory-row">File</div><span class="blob-code-inner">Diff</span><span class="react-code-text">Source</span><a class="btn">Edit</a>'],
+    ['arxiv.org','<p class="ltx_para">Paper</p>','<span class="ltx_cite">Ref</span><div class="ltx_bibliography">References</div>'],
+    ['en.wikipedia.org','<p>Article</p>','<ol class="references">References</ol><div class="infobox">Info</div><span class="mw-editsection">Edit</span>'],
+    ['news.ycombinator.com','<span class="commtext">Reply</span>','<span class="reply">Reply</span><span class="comhead">Author</span>'],
+    ['astralcodexten.com','<div class="body markup">Essay</div>','<div class="subscribe-widget">Subscribe</div><div class="paywall">Sign in</div>'],
+    ['www.facebook.com','<div data-ad-preview="message">Post</div>','<div role="navigation">Navigation</div><div role="toolbar">Actions</div>'],
+    ['www.instagram.com','<li>Comment</li>','<a href="/name/" role="link">Name</a><time>Today</time>'],
+    ['www.tiktok.com','<p data-e2e="comment-level-2">Reply</p>','<span data-e2e="comment-username-1">Name</span><div data-e2e="video-detail-related-video">More</div>'],
+  ]){
+    const {site,document}=fixture('https://'+host+'/',content+noise);
+    const [body,...chrome]=document.body.children;
+    assert.ok(site.accepts(body)&&!body.closest(site.extraOutsideSelector),host);
+    for(const item of chrome)assert.ok(item.closest(site.extraOutsideSelector),host+': '+item.outerHTML);
+  }
+  for(const path of ['p/abc_123','reel/abc-123']){
+    const {site,text}=fixture(`https://www.instagram.com/author/${path}/?ref=x`,'<li id="comment">Reply</li>');
+    assert.equal(site.canonicalSource(text('comment')).url,`https://www.instagram.com/${path}/`);
+  }
+});
+
 test('the same adapter reads live SPA location, title and DOM after pushState and replaceState',()=>{
   const {window,document,site,text}=fixture('https://x.com/home',`
     <article data-testid="tweet"><a href="/alice/status/1234567890"><time>Now</time></a><div data-testid="tweetText"><span id="word">${tweetText}</span></div></article>`);

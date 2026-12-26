@@ -97,6 +97,57 @@ test('native selection rejects unknown rectangles, skipped text, overlapping can
   assert.equal(selectionFromWeReadRects([runScope],[{left:122,top:68,width:30,height:24}]),null);
 });
 
+test('measured Latin runs map partial and native-snapped boundaries; missing or malformed metrics do not invent widths',()=>{
+  for(const text of ['ll','littl','fi','li']){
+    const page=canvas([]),widths=Array.from(text,(_,i)=>i===0?8:6),width=widths.reduce((a,b)=>a+b);
+    const advances=widths.map((_,i)=>widths.slice(0,i+1).reduce((a,b)=>a+b)/width);
+    const run={text,x:20,y:30,width,height:20,baseline:40,advances};
+    page.glyphs=[run,{text:'e',x:20+width,y:30,width:10,height:20,baseline:40}];
+    const [scope]=buildWeReadScopes([page],source);
+    const box=rectsForWeReadRange(scope,1,2)[0];
+    assert.equal(box.left,128);assert.ok(Math.abs(box.width-6)<.01);
+    const partial=selectionFromWeReadRects([scope],[shifted(box)]);
+    assert.equal(scope.text.slice(partial.start,partial.end),text[1]);
+    const snapped=selectionFromWeReadRects([scope],[shifted(rectsForWeReadRange(scope,0,text.length)[0])]);
+    assert.equal(requestForWeReadSelection(scope,snapped).selected,text);
+    run.advances=[1,0];assert.deepEqual(rectsForWeReadRange(buildWeReadScopes([page],source)[0],0,1),[]);
+  }
+});
+
+test('without layout DOM only flush, unindented, consecutive canvas fragments share context and history',()=>{
+  const first=canvas([{text:'Mr.Bennet looked at the',baseline:80}],{id:'a',height:100,width:300,top:0});
+  const second=canvas([{text:'little house.However,he left.',baseline:20}],{id:'b',height:100,width:300,top:100});
+  const result=buildWeReadScopes([second,first],source);
+  const request=requestForWeReadSelection(result[1],range(result[1],'house'));
+  assert.equal(request.sentence,'Mr.Bennet looked at the little house.');
+  assert.equal(request.context,'Mr.Bennet looked at the little house.However,he left.');
+  assert.equal(result[1].contextStatus,'visible-fragment');
+  assert.equal(result[1].fullContext,undefined);
+  assert.equal(locateWeReadRequest(result,request).scope,result[1]);
+  assert.equal(requestForWeReadSelection(result[0],range(result[0],'Bennet')).after,'looked at the little house.However,he left.');
+  for(const altered of [
+    {...second,rect:{...second.rect,top:155}},
+    {...second,rect:{...second.rect,left:440,top:0}},
+    {...second,glyphs:second.glyphs.map(g=>({...g,x:g.x+30}))},
+    {...second,glyphs:second.glyphs.map(g=>({...g,y:g.y+50,baseline:g.baseline+50}))},
+  ]){
+    const [a]=buildWeReadScopes([first,altered],source);
+    assert.equal(requestForWeReadSelection(a,range(a,'Bennet')).context,a.text);
+  }
+  first.glyphs.at(-1).text='.';
+  assert.equal(buildWeReadScopes([first,second],source)[1].fragmentContext,undefined);
+});
+
+test('same horizontal reader URL and same visible words cannot restore another chapter’s occurrence',()=>{
+  const page=canvas(['A saved expression.']);
+  const chapter=name=>buildWeReadScopes([page],{...source,horizontal:true,chapter:name})[0];
+  const a=chapter('Chapter One'),b=chapter('Chapter Two');
+  const request=requestForWeReadSelection(a,range(a,'saved'));
+  assert.notEqual(a.source.url,b.source.url);assert.match(a.source.title,/Chapter One/u);
+  assert.equal(locateWeReadRequest([b],request),null);
+  assert.equal(locateWeReadRequest([a,b],request).scope,a);
+});
+
 test('native mapping rejects an ambiguous narrow letter instead of guessing its occurrence',()=>{
   const page=canvas([]);page.glyphs=[0,1,2].map(i=>({text:'i',x:20+i*2,y:30,width:2,height:20,baseline:40}));
   const [scope]=buildWeReadScopes([page],source);
