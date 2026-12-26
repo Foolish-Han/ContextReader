@@ -17,7 +17,9 @@ const layeredArticle=`<!doctype html><html lang="en"><meta charset="utf-8"><titl
 <main><article><h1>Release note</h1><p id="overlap-text">This change will start rolling <span>out</span> tomorrow. Also <span>rolling</span> out of control.</p></article></main>`;
 const server=http.createServer(async(req,res)=>{if(req.method==='GET'){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});res.end(req.url==='/feed'?feed:req.url==='/layered'?layeredArticle:article);return;}let body='';for await(const part of req)body+=part;const input=JSON.parse(body),learn=input.text?.format?.type==='json_object',payload=JSON.parse(input.input.slice(input.input.indexOf('{')));calls++;const selected=payload.selected||'',surface=['fouled','up'].includes(selected)?'fouled up':selected,canonical=surface==='fouled up'?'foul up':selected==='jack-alls'?(++jackCalls===1?'jack-all':'jack'):selected==='doomed'?'doom':selected==='designed to'?'design':selected;
 const expression={canonical,surface,kind:surface.includes(' ')?'phrase':'word',ipaUK:selected==='agnostic'?'/æɡˈnɒstɪk/':selected==='doomed'?'/duːm/':'',ipaUS:selected==='agnostic'?'/æɡˈnɑːstɪk/':selected==='doomed'?'/dum/':'',partOfSpeech:['doomed','designed to','design'].includes(selected)?'动词':'形容词',baseMeanings:selected==='doomed'?['使注定失败','使陷入不可挽回的境地']:['合成测试释义'],meaning:'合成测试语境义',note:'这是合成服务返回的说明。'};
-const data=learn?{usage:'合成用法',memory:'合成记忆',etymology:'',etymologySource:'',examples:[{english:'The approach is domain-agnostic.',chinese:'该方法不依赖具体领域。'},{english:'The tool is platform-agnostic.',chinese:'这个工具不依赖具体平台。'}]}:{kind:payload.kind,expression:payload.kind==='passage'?{...expression,canonical:'',surface:'',kind:'phrase'}:expression,meaning:{doomed:'照这样下去，我们就完了。','designed to':'特意做成这样，以便达到目的。',design:'这里指设计方案。'}[selected]||'这里是保存的语境解释。',
+const data=learn?{usage:'合成用法',memory:'合成记忆',etymology:'',etymologySource:'',examples:[{english:'The approach is domain-agnostic.',chinese:'该方法不依赖具体领域。'},{english:'The tool is platform-agnostic.',chinese:'这个工具不依赖具体平台。'}]}:{
+ ...(input.text?.format?.schema?.required.includes('detectedTargetLanguage')?{detectedTargetLanguage:'en'}:{}),
+ kind:payload.kind,expression:payload.kind==='passage'?{...expression,canonical:'',surface:'',kind:'phrase'}:expression,meaning:{doomed:'照这样下去，我们就完了。','designed to':'特意做成这样，以便达到目的。',design:'这里指设计方案。'}[selected]||'这里是保存的语境解释。',
  explanation:selected==='doomed'?'doomed 在这里指结局已很难挽回。':'结合完整原文理解。',uncertainty:selected==='jack-alls'?'非常规复合表达，所给语境不足以确定含义。':'',candidates:[]};res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: '+JSON.stringify({type:'response.output_text.delta',delta:JSON.stringify(data)})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:1,output_tokens:1}}})+'\n\n');});await new Promise(r=>server.listen(0,'127.0.0.1',r));const site='http://127.0.0.1:'+server.address().port;
 const context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:900},args:['--load-extension='+extension,'--disable-extensions-except='+extension]});
 context.on('page',p=>p.on('pageerror',e=>report.errors.push(e.message)));
@@ -514,6 +516,16 @@ async function verifySiteReading(){
  assert.deepEqual(await ids(),['paper']);
  frame=await hover('paper');assert.equal((await frame.evaluate(()=>readingRequest)).context,'The agnostic reader learns.');await dismiss();
  pass('GitHub Diff and tree contain no source marks; inline MathML and KaTeX leave separated prose and clean context');
+ for(const [host,body] of [
+  ['developer.mozilla.org','<div class="left-sidebar"><p>agnostic</p></div><div class="document-toc"><p>agnostic</p></div><p id="prose">An agnostic approach.</p>'],
+  ['docs.python.org','<div class="sphinxsidebar"><p>agnostic</p></div><dl><dt class="sig">agnostic</dt><dd><p id="prose">An agnostic API.</p></dd></dl>'],
+  ['docs.example.org','<div class="theme-doc-sidebar-container"><p>agnostic</p></div><div class="theme-doc-markdown"><p id="prose">An agnostic API.</p><div class="pagination-nav">agnostic</div></div>'],
+  ['stackoverflow.com','<div class="s-prose"><p id="prose">An agnostic design.</p><code>agnostic</code></div><span class="comment-copy" id="comment">agnostic</span><div class="post-menu">agnostic</div>'],
+ ]){
+  await visit('https://'+host+'/article',body);
+  assert.deepEqual(await ids(),host==='stackoverflow.com'?['comment','prose']:['prose'],host);
+ }
+ pass('MDN, Sphinx, Docusaurus and Stack Overflow keep prose and comments without sidebar, signature, code or pagination ink');
  await visit('https://www.reddit.com/r/programming/',`<shreddit-post permalink="/r/programming/comments/abc/test/">
    <p slot="title" id="title">An agnostic reader</p><time>agnostic</time><faceplate-timeago>agnostic</faceplate-timeago>
    <p class="text-caption-1 text-neutral-content-weak">agnostic</p><div slot="text-body" id="body">agnostic</div>
@@ -636,6 +648,45 @@ async function verifySiteReading(){
   pass((youtube?'YouTube transcript and':'TikTok description and')+' live captions: fast local repaint, contrast, drag, hover, card transit, manual takeover, SPA reset');
  }
  assert.equal(calls,before);await page.close();
+}
+
+async function verifyPolyglot(library){
+ const before=calls,url=site+'/polyglot';
+ const entries=[['勉強','ja','学习'],['arbre','fr','树'],['gift','en','礼物'],['Gift','de','毒物'],['休止','ja','暂停','paused'],['既読','ja','已读','internalized']]
+  .map(([canonical,targetLanguage,meaning,stage='active'])=>({canonical,targetLanguage,stage,kind:'word',baseMeanings:[meaning]}));
+ await rpc(library,'CR_IMPORT',{version:2,entries,contexts:[],snippets:[]});
+ const choose=targetLanguage=>rpc(library,'CR_SAVE_LANGUAGES',{targetLanguage,nativeLanguage:'zh-CN',uiLocale:'auto'});
+ await choose('auto');
+ const page=await context.newPage();
+ await page.route(url,route=>route.fulfill({contentType:'text/html;charset=utf-8',body:`<!doctype html><style>article{font:26px/2 Georgia;margin:100px}</style>
+  <article><p>毎日勉強します。An agnostic approach. Sous l’arbre.</p>
+  <p><span lang="en">gift</span> / <span lang="de-DE" id="german">Gift</span></p><p>休止 既読 这是母语。</p>
+  <p><span id="unknown">crystalline</span></p></article>`}));
+ await page.goto(url);await page.waitForFunction(()=>CSS.highlights.get('context-reader-known')?.size===5);
+ const ranges=()=>page.evaluate(()=>[...CSS.highlights.get('context-reader-known')].map(String));
+ assert.deepEqual(await ranges(),['勉強','agnostic','arbre','gift','Gift']);
+ await page.screenshot({path:join(out,'polyglot.png')});report.screenshots.push('polyglot.png');
+ await page.locator('#german').hover();
+ const frame=await waitCardFrame(page);
+ await frame.locator('.base-meaning').filter({hasText:'毒物'}).waitFor();
+ await page.mouse.move(2,2);await page.locator('#context-reader-host').waitFor({state:'detached'});
+ await page.locator('#german').evaluate(el=>el.lang='en');
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-dimmed')||[]].some(r=>String(r)==='Gift'));
+ assert.equal(calls,before);
+ pass('Auto reads mixed Japanese, English and French, resolves inline homographs and updates repeats without inference');
+ const box=await page.locator('#unknown').boundingBox();
+ await page.mouse.move(box.x+1,box.y+box.height/2);await page.mouse.down();
+ await page.mouse.move(box.x+box.width-1,box.y+box.height/2,{steps:10});await page.mouse.up();
+ const card=await waitCardFrame(page);
+ await card.locator('.selection-preview').filter({hasText:'crystalline'}).waitFor();
+ await clickFrameControl(page,card,'#run');
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')].some(r=>String(r)==='crystalline'));
+ const saved=(await rpc(library,'CR_SNAPSHOT')).entries.find(e=>e.canonical==='crystalline');
+ assert.equal(saved.targetLanguage,'en');
+ await choose('en');
+ await page.waitForFunction(()=>CSS.highlights.get('context-reader-known')?.size===3);
+ assert.deepEqual(await ranges(),['agnostic','gift','crystalline']);
+ await page.close();pass('A manually selected ambiguous term returns in the identified fixed language');
 }
 
 async function verifyRecurrence(library){
@@ -886,6 +937,7 @@ try{
  await verifyXReading(library);
  await verifyLexicalReading(library);
  await verifyRecurrence(library);
+ await verifyPolyglot(library);
  await library.evaluate(()=>chrome.storage.local.set({appearance:'light'}));
  const popup=await context.newPage();await popup.goto(origin+'/popup.html');await popup.locator('.mark-legend summary').click();
  const swatches=popup.locator('.mark-legend dt span');

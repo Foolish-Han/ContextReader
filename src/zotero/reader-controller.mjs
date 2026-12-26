@@ -1,8 +1,9 @@
 import {
-  makeMatcher,norm,expandSelection,expressionKind,selectionKind,
+  norm,expandSelection,expressionKind,selectionKind,
   parseZoteroSourceUrl,canonicalizeSourceUrl,locateOccurrence,safeUrl,
 } from '../shared/core.mjs';
-import {completeTermSelection,formKey} from '../shared/text.mjs';
+import {readingIndex,formKey} from '../shared/text.mjs';
+import {declaredLanguage} from '../shared/languages.mjs';
 import {markTypes,markPalette,markStyle,taskMark,dimMark,readingPreferences} from '../shared/marks.mjs';
 import {buildPdfLayout,matchPdfLayout,locatePdfAnchor,buildPdfRequest,buildReaderRequest,requestForPdfSelection} from '../shared/pdf-text.mjs';
 
@@ -12,7 +13,7 @@ const CORRIDOR_INTENT_MS=170;
 const HIT_RANK={confirm:4,attention:4,pending:3,suggestion:2,known:1,phrase:1,passage:0};
 const highlightKey=(kind,dimmed)=>dimmed?kind+'-dimmed':kind;
 const HIGHLIGHTS=Object.keys(markTypes).map(kind=>({kind,key:kind})).concat(
-  ['known','phrase','overlap'].map(kind=>({kind,key:highlightKey(kind,true),dimmed:true}))
+  ['known','phrase'].map(kind=>({kind,key:highlightKey(kind,true),dimmed:true}))
 );
 const WAVY_SVG=color=>`url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4' viewBox='0 0 8 4'><path d='M0 3 Q2 0 4 3 T8 3' fill='none' stroke='${color}' stroke-width='1.5'/></svg>`)}")`;
 
@@ -120,7 +121,9 @@ function htmlSelection(win,source,kind,selected,targetLanguage){
     }
   }
   if(start===undefined||end===undefined||norm(text.slice(start,end))!==selected)return null;
-  return buildReaderRequest(text,start,end,source,kind,targetLanguage);
+  const request=buildReaderRequest(text,start,end,source,kind,targetLanguage);
+  if(targetLanguage==='auto')request.languageHint=declaredLanguage(range.startContainer);
+  return request;
 }
 
 // Collects every visible text node inside a PDF page's .textLayer without
@@ -215,7 +218,7 @@ export function createReaderController({
   getConfig,
   toggleMarksGlobal,
 }){
-  let entries=[],matcher=()=>[],destroyed=false,pollTimer=null,tabObserver=null,indexRevision=0;
+  let entries=[],index=readingIndex([]),destroyed=false,pollTimer=null,tabObserver=null,indexRevision=0;
   let {readingIntensity,readingScaffold,dimRepeats}=readingPreferences(),targetLanguage='en';
   const attachedViews=new Map(); // viewWin -> controller state
   const readerListeners=[];
@@ -452,9 +455,7 @@ export function createReaderController({
 
   function openSelectionRequest(original,anchorMainRect,{autoSubmit=false,...anchor}={}){
     if(!original?.selected)return;
-    let request=completeTermSelection(original,targetLanguage);
-    const exact=request.kind==='term'?matcher(request.selected).filter(m=>m.start===0&&m.end===request.selected.length):[];
-    if(exact.length===1)request={...request,entryId:exact[0].entry.id};
+    const request=index.select(original);
     cardHost.open(
       {mode:'selection',request,readingScaffold,completedWord:request.selected.length>original.selected.length,autoSubmit},
       anchorMainRect,
@@ -545,7 +546,7 @@ export function createReaderController({
       const extracted=extractPdfPageSpans(viewDoc,pageEl);
       if(!extracted?.spans.length)return null;
       const {spans,nodeById,pageRect}=extracted;
-      const layout=buildPdfLayout(spans,{pageIndex,startsInReferences:starts,pageHeight:pageRect.height,matcher});
+      const layout=buildPdfLayout(spans,{pageIndex,startsInReferences:starts,pageHeight:pageRect.height,matcher:index.matcher});
       if(layout.hasReferenceHeading||layout.hasAppendixHeading)state.sections.set(pageIndex,layout.endsInReferences);
       else state.sections.delete(pageIndex);
       return {pageIndex,layout,nodeById,pageRect,layer,starts,revision:state.revision};
@@ -582,7 +583,7 @@ export function createReaderController({
         const {layout,nodeById}=data;
         const pageRect=pageBounds(pageEl);
         const source=sourceForReader(reader,pageIndex);
-        const {matches,overlaps}=matchPdfLayout(layout,matcher,{skipReferences:cfg.skipReferences});
+        const {matches,overlaps}=matchPdfLayout(layout,index.matcher,{skipReferences:cfg.skipReferences});
         const pageMarks=[];
 
         for(const anchor of anchors){
@@ -626,7 +627,7 @@ export function createReaderController({
           // At low zoom even the pronoun gap can be within the line-merge tolerance.
           const rects=m.partSlices?m.partSlices.flatMap(measure):measure(m.slices);
           if(!rects.length)continue;
-          const req=buildPdfRequest(m.paragraph,m.start,m.end,source,'term',m.projection,targetLanguage);
+          const req=buildPdfRequest(m.paragraph,m.start,m.end,source,'term',m.projection,m.entry.targetLanguage);
           if(!req)continue;
           const item={
             entry:m.entry,
@@ -668,9 +669,9 @@ export function createReaderController({
         }
         for(const {mark,other,slices} of overlaps){
           const a=markByMatch.get(mark),b=markByMatch.get(other);
-          if(!a||!b||a.dimmed!==b.dimmed)continue;
+          if(!a||!b||a.dimmed||b.dimmed)continue;
           const oRects=measure(slices);
-          for(const r of oRects)layer.appendChild(createMarkBox(viewDoc,r,'overlap',dark,readingIntensity,a.dimmed));
+          for(const r of oRects)layer.appendChild(createMarkBox(viewDoc,r,'overlap',dark,readingIntensity));
         }
         state.pages.set(pageEl,{...data,marks:pageMarks,dark,overlay:layer});
       }
@@ -730,9 +731,14 @@ export function createReaderController({
           return {start,end,range,nodes,first,last};
         };
         let active=[];
-        for(const match of matcher(text)){
+        let segment=0;
+        const languageAt=targetLanguage==='auto'?start=>{
+          while(ends[segment]<=start)segment++;
+          return declaredLanguage(nodes[segment]);
+        }:undefined;
+        for(const match of index.matcher(text,languageAt)){
           const {start,end,entry}=match;
-          const request=buildReaderRequest(text,start,end,source,'term',targetLanguage);
+          const request=buildReaderRequest(text,start,end,source,'term',entry.targetLanguage);
           const parts=match.parts?match.parts.map(fragment):[fragment(match)];
           const item={parts,end,entry,request,surface:request.selected,kind:expressionKind(entry)==='word'?'known':'phrase',companions:[]};
           active=active.filter(other=>other.end>start);
@@ -773,10 +779,10 @@ export function createReaderController({
         const buckets=Object.fromEntries(HIGHLIGHTS.map(({key})=>[key,new viewWin.Highlight()]));
         for(const {kind,dimmed,parts} of nextMarks)for(const {range} of parts){
           buckets[highlightKey(kind,dimmed)].add(range);
-          if(kind==='phrase')buckets[highlightKey('known',dimmed)].add(range);
+          if(kind==='phrase'&&!dimmed)buckets.known.add(range);
         }
         for(const {range,item,other} of overlapRanges){
-          if(item.dimmed===other.dimmed)buckets[highlightKey('overlap',item.dimmed)].add(range);
+          if(!item.dimmed&&!other.dimmed)buckets.overlap.add(range);
         }
         for(const {key,kind,dimmed} of HIGHLIGHTS){
           const hl=buckets[key];
@@ -1037,12 +1043,13 @@ export function createReaderController({
             }else if(el!==page&&!el.closest('.textLayer'))continue;
             state.dirtyPages.add(nodeKey(page));
           }
-        }else state.htmlBlocks.delete(nodeKey(el.closest(BLOCK)||viewDoc.body));
+        }else if(mutation.attributeName==='lang')state.htmlBlocks.clear();
+        else state.htmlBlocks.delete(nodeKey(el.closest(BLOCK)||viewDoc.body));
         dirty=true;
       }
       if(dirty)scheduleScan();
     });
-    const observeOpts={subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','data-loaded','data-page-number','data-color-scheme','hidden','aria-hidden']};
+    const observeOpts={subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','lang','data-loaded','data-page-number','data-color-scheme','hidden','aria-hidden']};
     state.observer.observe(viewDoc.documentElement,Components.utils.cloneInto(observeOpts,viewWin));
 
     state.rescan=async({reloadAnchors=false}={})=>{
@@ -1252,11 +1259,11 @@ export function createReaderController({
     if(destroyed)return;
     try{
       const revision=++indexRevision;
-      const [index,locale]=await Promise.all([engine.dispatch('CR_GET_INDEX'),engine.dispatch('CR_READING_LOCALE',{},{privateUi:true})]);
+      const [items,locale]=await Promise.all([engine.dispatch('CR_GET_INDEX'),engine.dispatch('CR_READING_LOCALE',{},{privateUi:true})]);
       if(destroyed||revision!==indexRevision)return;
       ({targetLanguage,readingIntensity,readingScaffold,dimRepeats}=locale);
-      entries=index;
-      matcher=makeMatcher(entries);
+      entries=items;
+      index=readingIndex(entries,targetLanguage,locale.nativeLanguage);
       cardHost.invalidateCache();
       for(const state of attachedViews.values())void state.rescan({reloadAnchors:true});
     }catch(error){

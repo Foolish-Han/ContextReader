@@ -259,22 +259,27 @@ export function createRepository(adapter) {
       const {data,entryViews}=await indexes();
       return structuredClone({version:knowledgeVersion(data),entries:[...entryViews.values()],contexts:data.contexts,snippets:data.snippets});
     },
+    indexedLanguage:async(entryId,snippetId)=>{
+      const index=await indexes();
+      const saved=entryId?index.entriesById.get(entryId):index.snippetsById.get(snippetId);
+      return saved&&entryTargetLang(saved);
+    },
     index:async({targetLanguage='en'}={})=>{
       const index=await indexes(),lang=normalizeTargetLanguage(targetLanguage);
       index.paintIndex??=new Map();
       if(!index.paintIndex.has(lang)){
         const items=[];
-        for(const e of index.entryViews.values())if(e.targetLanguage===lang)items.push(entryIndex(e,paintForms(index.entriesById.get(e.id),e,index.contextsByEntry.get(e.id)||[])));
+        for(const e of index.entryViews.values())if(lang==='auto'||e.targetLanguage===lang)items.push(entryIndex(e,paintForms(index.entriesById.get(e.id),e,index.contextsByEntry.get(e.id)||[])));
         index.paintIndex.set(lang,items);
       }
       return structuredClone(index.paintIndex.get(lang));
     },
     passageIndex:async(url,{extraUrls=[],includeOrigin=false,targetLanguage='en'}={})=>{
-      const {snippetsByUrl,snippetsByOrigin}=await indexes(),snippets=new Map();
+      const {snippetsByUrl,snippetsByOrigin}=await indexes(),snippets=new Map(),lang=normalizeTargetLanguage(targetLanguage);
       for(const source of [url,...extraUrls])for(const snippet of snippetsByUrl.get(canonicalizeSourceUrl(source))||[])snippets.set(snippet.id,snippet);
       if(includeOrigin)for(const snippet of snippetsByOrigin.get(sourceOriginKey(url))||[])snippets.set(snippet.id,snippet);
       return structuredClone([...snippets.values()].flatMap(s=>{
-        if(entryTargetLang(s)!==normalizeTargetLanguage(targetLanguage))return [];
+        if(lang!=='auto'&&entryTargetLang(s)!==lang)return [];
         const anchor=Object.hasOwn(s,'before')&&Object.hasOwn(s,'after')?{before:s.before,after:s.after}:surroundings(s.context,s.text);
         return anchor?[{id:s.id,request:{kind:'passage',selected:s.text,context:s.context,sentence:s.sentence,...anchor,source:s.source}}]:[];
       }));

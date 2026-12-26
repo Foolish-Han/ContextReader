@@ -6,8 +6,17 @@ const LIGATURES=new Map([
 ]);
 const LINE_END_HYPHEN=/([\p{L}\p{M}])[\-\u00ad\u2010\u2011]$/u;
 const STARTS_LETTER=/^[\p{L}\p{M}]/u;
-const REFERENCE_HEADING=/^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.)]?\s+)?(?:references(?: and notes)?|(?:selected )?bibliography|works cited|literature cited|acknowledg(?:e)?ments?)\s*[:.]?$/i;
-const APPENDIX_HEADING=/^(?:appendix|appendices|supplementary\s+(?:material|information|data))(?:\s+(?:[A-Z]|\d+))?(?:\s*[:.\-–—].*)?$/i;
+const numbered=String.raw`^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.)]?\s+)?`;
+const REFERENCE_HEADING=new RegExp(numbered+'(?:'+[
+  'references(?: and notes)?','(?:selected )?bibliography','works cited','literature cited','acknowledg(?:e)?ments?',
+  'literatur(?:verzeichnis)?','références(?: bibliographiques)?','bibliographie',
+  'refer[eê]ncias(?: bibliogr[áa]ficas)?','bibliograf[íi]a','riferimenti bibliografici',
+  '[参參]考文[献獻]','引用文[献獻]','список (?:использованной )?литературы','литература',
+].join('|')+String.raw`)\s*[:：.]?$`,'iu');
+const APPENDIX_HEADING=new RegExp(numbered+'(?:'+[
+  'appendix','appendices','supplementary (?:material|information|data)','anhang','anhänge','annexes?',
+  'ap[éê]ndices?','anexos?','appendice','appendici','付録','附[录録錄]','приложени[ея]',
+].join('|')+String.raw`)(?:\s*(?:[A-ZА-ЯЁ]|\d+|[IVXLCDM]+))?(?:\s*[:：.\-–—].*)?$`,'iu');
 const CITATION=/\[\s*\d+(?:\s*[,;–—-]\s*\d+)*\s*\]|[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+/gu;
 const isHeading=text=>REFERENCE_HEADING.test(text)||APPENDIX_HEADING.test(text);
 

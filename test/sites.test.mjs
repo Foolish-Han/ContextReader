@@ -189,6 +189,51 @@ test('Reddit list URLs come from the owning post and cannot point to another ori
   assert.equal(site.canonicalSource(text('foreign')).url,'https://www.reddit.com/r/test/');
 });
 
+function readable(host,html){
+ const {site,document}=fixture('https://'+host+'/',html);
+ return [...document.querySelectorAll('[data-sample]')]
+  .filter(el=>!(site.extraOutsideSelector&&el.closest(site.extraOutsideSelector))&&site.accepts(el))
+  .map(el=>el.textContent);
+}
+test('documentation frameworks keep prose, not navigation, signatures or generated line furniture',()=>{
+ for(const [host,marker,noise] of [
+  ['developer.mozilla.org','','left-sidebar document-toc article-footer'],
+  ['docs.rs','','item-decl code-header rustdoc-breadcrumbs'],
+  ['book.example','sidebar-scrollbox','menu-bar nav-chapters sidebar-scrollbox'],
+  ['docs.python.org','','sphinxsidebar sig related'],
+  ['app.readthedocs.io','','wy-nav-side wy-breadcrumbs rst-footer-buttons'],
+  ['sphinx.example','wy-nav-content','toctree-wrapper bd-sidebar-secondary viewcode-link'],
+  ['docusaurus.example','theme-doc-markdown','theme-doc-sidebar-container theme-doc-toc-desktop pagination-nav'],
+  ['vitepress.example','VPDoc','VPSidebar VPDocAside VPDocFooter'],
+  ['mintlify.example','mdx-content','api-signature breadcrumb sidebar'],
+  ['nextra.example','nextra-content','nextra-sidebar-container nextra-toc nextra-pagination'],
+ ]){
+  const chrome=(noise+' breadcrumbs line-numbers signature').split(' ').map(cls=>`<div class="${cls}"><p data-sample>noise</p></div>`).join('');
+  assert.deepEqual(readable(host,`<div id="content-area"><div class="${marker}"></div><p>Read <b data-sample>prose</b>.</p><dl><dd data-sample>details</dd></dl>${chrome}
+   <div id="table-of-contents"><p data-sample>contents</p></div><p><code data-sample>code</code><a rel="next" data-sample>more</a></p></div>`),['prose','details'],host);
+ }
+ assert.deepEqual(readable('elsewhere.example','<p class="signature" data-sample>signature</p>'),['signature']);
+});
+
+test('Stack Exchange includes the question, answers and comments without post controls or sidebars',()=>{
+ for(const host of ['stackoverflow.com','math.stackexchange.com','superuser.com']){
+  assert.deepEqual(readable(host,`<div class="s-prose"><p data-sample>question</p><code data-sample>code</code>
+   <div class="post-signature" data-sample>author</div></div><div class="js-post-body"><b data-sample>answer</b></div>
+   <span class="comment-copy" data-sample>comment</span><a class="comment-user" data-sample>user</a>
+   <div id="sidebar"><div class="s-prose" data-sample>related</div></div>`),['question','answer','comment'],host);
+ }
+});
+
+test('public article text survives while captions, author metadata and recommendations are excluded',()=>{
+ for(const [host,container,noise] of [
+  ['economist.com','class="article__body"','class="related-content"'],['www.bbc.co.uk','data-component="text-block"','data-component="links-block"'],
+  ['bbc.com','data-component="text-block"','data-component="byline-block"'],['nytimes.com','name="articleBody" itemprop="articleBody"','data-testid="story-ad"'],
+  ['nature.com','class="c-article-body"','class="c-article-references"'],['science.org','class="article__body"','class="article__affiliations"'],
+  ['medium.com','data-testid="storyContent"','data-testid="moreFromAuthor"'],
+ ])assert.deepEqual(readable(host,`<p data-sample>feed</p><section ${container}><p data-sample>story</p><figcaption data-sample>photo</figcaption>
+  <small class="image-credit" data-sample>credit</small><div ${noise}><p data-sample>other</p></div></section>`),['story'],host);
+});
+
 test('site noise selectors leave article prose and comments available',()=>{
   for(const [host,content,noise] of [
     ['reddit.com','<p slot="comment" class="text-neutral-content-weak">Reply</p>',`<aside>Rail</aside><div id="right-sidebar-container">Related</div>

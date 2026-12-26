@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {TARGET_LANGUAGES,NATIVE_LANGUAGES,normalizeNativeLanguage,normalizeTargetLanguage,normalizeUiLocale,
-  entryIdentityKey,defaultSpeechLang,isRtl} from '../src/shared/languages.mjs';
+import {JSDOM} from 'jsdom';
+import {TARGET_LANGUAGES,TARGET_LANGUAGE_OPTIONS,NATIVE_LANGUAGES,normalizeNativeLanguage,normalizeTargetLanguage,normalizeUiLocale,
+  entryIdentityKey,defaultSpeechLang,isRtl,detectTargetLanguage,selectionLanguage,declaredLanguage} from '../src/shared/languages.mjs';
+import {readingIndex,selectionEdges,completeTermSelection,expandSelection} from '../src/shared/text.mjs';
+import {createTaskQueue} from '../src/background/tasks.mjs';
+import {createEngine} from '../src/background/engine.mjs';
 import {DEFAULTS,selectionKind,passageCandidateRequest,providerIdentity,exampleTarget,exampleNative,entryStage,makeMatcher} from '../src/shared/core.mjs';
 import {QUICK_SCHEMA,LEARN_SCHEMA,SYSTEM,LEARNING_SYSTEM,quickSchemaFor,learnSchemaFor,promptFor,parseResult} from '../src/shared/model.mjs';
 import {createRepository} from '../src/shared/store.mjs';
@@ -39,6 +43,175 @@ test('all 132 supported pairs have distinct explanation cache keys, pronunciatio
  assert.match(promptFor('quick',{},{targetLanguage:'en',nativeLanguage:'en'}).system,/monolingual/);
  assert.match(promptFor('quick',{},{targetLanguage:'fr',nativeLanguage:'es'}).system,/Spanish \(es\)/);
  assert.match(promptFor('quick',{},{targetLanguage:'ja'}).system,/假名.*Hepburn/);
+});
+
+test('auto distinguishes the selected script from its surroundings and defers ambiguous words',()=>{
+ assert.ok(TARGET_LANGUAGE_OPTIONS.includes('auto'));
+ assert.equal(normalizeTargetLanguage('auto'),'auto');
+ assert.equal(normalizeNativeLanguage('auto'),'zh-CN');
+ assert.throws(()=>entryIdentityKey('pain','auto'),/语言/);
+ for(const [word,sentence,lang] of [
+  ['食べる','Reading about 食べる','ja'],['研究','この研究を読む。','ja'],['논문','','ko'],['статья','','ru'],['كتاب','','ar'],
+  ['研究','研究方法。','zh'],['paper','この paper is useful.','auto'],['paper','This paper is useful.','en'],['arbre','Les branches de cet arbre sont vertes.','fr'],
+  ['l’école','','fr'],['qu’il','','fr'],['señal','','es'],['libro','El libro y las notas.','es'],
+  ['Straße','','de'],['Buch','Das Buch ist neu.','de'],['coração','','pt'],['livro','Uma página do livro.','auto'],['livro','Uma referência aos capítulos do livro.','pt'],
+  ['dell’acqua','','it'],['libro','Questo libro è nuovo.','it'],['café','café','auto'],['pain','pain','auto'],
+ ])assert.equal(detectTargetLanguage(word,sentence,'en'),lang,word);
+ assert.equal(detectTargetLanguage('文字','文字','zh-TW'),'auto');
+ assert.equal(selectionKind('この文章は長いです。','auto'),'passage');
+ const schema=quickSchemaFor('auto');
+ assert.ok(schema.required.includes('detectedTargetLanguage'));
+ assert.deepEqual(schema.properties.detectedTargetLanguage.enum,TARGET_LANGUAGES);
+ for(const nativeLanguage of ['zh-CN','en'])assert.match(promptFor('quick',term('pain'),{targetLanguage:'auto',nativeLanguage}).system,/detectedTargetLanguage/);
+ for(const detectedTargetLanguage of [undefined,'auto','invalid','en-GB'])assert.throws(()=>parse('auto',{detectedTargetLanguage}),/语言/);
+ assert.equal(parse('auto',{detectedTargetLanguage:'ja'}).expression.reading,'たべる');
+ const english=parse('auto',{detectedTargetLanguage:'en',expression:{...expression,canonical:'pain',surface:'pain',ipaUK:'/peɪn/',ipaUS:'/peɪn/'}});
+ assert.equal(english.expression.ipaUS,'/peɪn/');assert.ok(!('reading' in english.expression));
+});
+
+test('one weak Latin cue, repeated cues and cross-language homographs defer to the quick explanation',()=>{
+ for(const [word,sentence] of [
+  ['left','My son left.'],['well','as well as expected'],['updates','OS updates'],['hard','die hard'],['day','per day'],
+  ['fangen','Wir fangen an.'],['Buch','Wir fangen an.'],['book','The book.'],['time','The time, the place.'],
+  ['pain','Le pain est the one that matters.'],['work','As OS work per day.'],
+ ])assert.equal(detectTargetLanguage(word,sentence,'zh-CN'),'auto',sentence);
+ assert.equal(selectionLanguage({selected:'left',sentence:'My son left.',languageHint:'en'},'zh-CN'),'en');
+});
+
+function selectedIn(selected,context){
+ const start=context.indexOf(selected);
+ return {...term(selected),context,sentence:context,...selectionEdges(context,start,start+selected.length)};
+}
+
+test('sentence evidence wins over the page root for selection and passive homographs; native Han stays undecided',()=>{
+ const hint=lang=>{
+  const doc=new JSDOM(`<html lang="${lang}"><body><p><em>word</em></p></body></html>`).window.document;
+  return declaredLanguage(doc.querySelector('em').firstChild);
+ };
+ const en=hint('en'),zh=hint('zh-CN');
+ const pain={...selectedIn('pain','Le pain est bon.'),languageHint:en};
+ assert.equal(selectionLanguage({...selectedIn('jardin','Je suis dans le jardin pour voir les fleurs.'),languageHint:en},'zh-CN'),'fr');
+ assert.equal(selectionLanguage({...selectedIn('niño','A niño.'),languageHint:en},'zh-CN'),'es');
+ assert.equal(selectionLanguage({...selectedIn('学习','我在学习英语。'),languageHint:zh},'zh-CN'),'auto');
+ const entries=[['pain','en'],['pain','fr'],['手紙','ja'],['手紙','zh']].map(([canonical,targetLanguage])=>({id:targetLanguage,canonical,targetLanguage}));
+ const zhReader=readingIndex(entries,'auto','zh-TW'),enReader=readingIndex(entries,'auto','en');
+ assert.equal(zhReader.select(pain).entryId,'fr');
+ assert.deepEqual(zhReader.matcher(pain.sentence,()=>en).map(m=>m.entry.id),['fr']);
+ const han={...selectedIn('手紙','手紙'),languageHint:zh};
+ assert.equal(zhReader.select(han).entryId,undefined);
+ assert.equal(enReader.select(han).entryId,'zh');
+ assert.equal(enReader.select(selectedIn('手紙','手紙を読む。')).entryId,'ja');
+});
+
+test('auto completion and expansion share French and Italian elision boundaries, not arbitrary apostrophes',()=>{
+ for(const [context,word,expanded,prefix] of [['l’arbre est grand.','arbre','arbre est','l’'],['dell’arte moderna.','arte','arte moderna','dell’']]){
+  const request=selectedIn(word,context);
+  assert.equal(completeTermSelection(request,'auto').selected,word);
+  assert.deepEqual(expandSelection(request,expanded,'auto'),selectedIn(expanded,context));
+  assert.equal(expandSelection(request,expanded,'auto').before,prefix);
+  assert.equal(expandSelection(request,expanded,'en'),null);
+ }
+ assert.equal(expandSelection(selectedIn('t',"don't stop"),'t stop','auto'),null);
+});
+
+test('auto combines saved forms, disambiguates homographs and only reopens retired words on selection',async()=>{
+ const repo=repository();
+ for(const [word,lang,stage] of [['learn','en'],['勉強','ja'],['arbre','fr','dimmed'],['pain','en'],['pain','fr'],['休止','ja','paused'],['覚えた','ja','internalized']]){
+  const {entry}=await repo.saveTerm({canonical:word,surface:word,baseMeanings:[lang]},term(word,lang),lang+word,{});
+  if(stage)await repo.setStage(entry.id,stage);
+ }
+ const entries=await repo.index({targetLanguage:'auto'}),{matcher,select}=readingIndex(entries,'auto');
+ const hits=(text,hint)=>matcher(text,hint).map(m=>[text.slice(m.start,m.end),m.entry.targetLanguage]);
+ assert.deepEqual(hits('learn learner 勉強する。l’arbre。休止 覚えた 母语原文。'),[['learn','en'],['勉強','ja'],['arbre','fr']]);
+ assert.deepEqual(hits('Le pain est bon. The pain is gone.'),[['pain','fr'],['pain','en']]);
+ assert.deepEqual(hits('pain'),[]);assert.deepEqual(hits('pain',()=>'fr'),[['pain','fr']]);
+ assert.deepEqual(hits('勉強',()=>'en'),[['勉強','ja']]);
+ assert.deepEqual(hits('勉強',()=>'zh'),[]);
+ const id=(word,lang)=>entries.find(e=>e.canonical===word&&e.targetLanguage===lang).id;
+ assert.equal(select({...term('pain'),languageHint:'fr'}).entryId,id('pain','fr'));
+ assert.equal(select(term('覚えた')).entryId,id('覚えた','ja'));
+ assert.equal(select(term('休止')).entryId,undefined);
+ assert.equal(select({...term('arbre'),sentence:'l’arbre',context:'l’arbre',before:'l’'}).entryId,id('arbre','fr'));
+ const snapshot=await repo.snapshot();
+ snapshot.entries[0].targetLanguage='auto';
+ await assert.rejects(repository().import(snapshot),/字段|语言|格式/);
+});
+
+test('auto resolves once through the quick schema; cache, learning, passage and explicit modes share concrete identities',async()=>{
+ let settings={...DEFAULTS,mode:'api',protocol:'gemini',baseUrl:'http://localhost:8080/v1',model:'quick',learnModel:'learn',targetLanguage:'auto'},disk;
+ const repo=createRepository({read:async()=>disk,write:async value=>{disk=value;}});
+ const learned=Promise.withResolvers(),saved=Promise.withResolvers(),calls=[];
+ const french={...expression,canonical:'pain',surface:'pain',reading:'/pɛ̃/',readingKind:'ipa',romanization:'',baseMeanings:['面包']};
+ const rpc=createEngine({repository:repo,settingsStore:{get:async()=>settings,set:async value=>{settings=value;}},
+  publish:async()=>{
+   const failed=disk?.tasks.find(t=>t.state==='failed'||t.state==='blocked'||t.state==='save_failed');
+   if(failed)(disk.entries[0]?.learning.status==='ready'?saved:learned).reject(new Error(failed.error));
+   if(disk?.entries[0]?.learning.status==='ready')learned.resolve();
+   if(disk?.snippets.length)saved.resolve();
+  },
+  fetcher:async(url,init)=>{
+   const body=JSON.parse(init.body),schema=body.generationConfig.responseJsonSchema;
+   calls.push({schema,system:body.systemInstruction.parts[0].text});
+   const answer=schema.properties.usage?{usage:'du pain',memory:'',etymology:'',etymologySource:'',examples:[]}:
+    {...result,expression:french,detectedTargetLanguage:'fr',kind:calls.length===1?'term':'passage'};
+   return new Response('data: '+JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(answer)}]},finishReason:'STOP'}]})+'\n\n',
+    {headers:{'Content-Type':'text/event-stream'}});
+  }}).dispatch;
+ const req=term('pain','en'),passage={...req,kind:'passage'};
+ await rpc('CR_SUBMIT',req);await learned.promise;
+ const [entry]=await rpc('CR_GET_INDEX');
+ assert.equal(entry.targetLanguage,'fr');assert.ok(calls[0].schema.required.includes('detectedTargetLanguage'));
+ assert.match(calls[1].system,/（fr）/);
+ assert.equal((await rpc('CR_CARD_LOAD',{mode:'known',entryId:entry.id,request:req})).data.current.targetLanguage,'fr');
+ assert.equal((await rpc('CR_SUBMIT',req)).cached,true);
+ await rpc('CR_SUBMIT',passage);await saved.promise;
+ assert.equal((await rpc('CR_PAGE_PASSAGES',{url:source.url})).length,1);
+ assert.equal((await rpc('CR_SUBMIT',passage)).data.snippet.targetLanguage,'fr');
+ await rpc('CR_SAVE_LANGUAGES',{targetLanguage:'fr',nativeLanguage:'zh-CN'});
+ assert.equal((await rpc('CR_SUBMIT',req)).cached,true);
+ assert.equal((await rpc('CR_SUBMIT',passage)).cached,true);
+ await rpc('CR_SAVE_LANGUAGES',{targetLanguage:'en',nativeLanguage:'zh-CN'});
+ assert.equal(await rpc('CR_TASK_LOOKUP',req),null);
+ assert.deepEqual(await rpc('CR_PAGE_PASSAGES',{url:source.url}),[]);
+ assert.equal(calls.length,3);
+ const snapshot=await repo.snapshot();
+ for(const item of [...snapshot.entries,...snapshot.contexts,...snapshot.snippets])assert.equal(item.targetLanguage,'fr');
+});
+
+test('an existing fixed passage keeps its auto lookup after completed tasks expire',async()=>{
+ let disk,now=Date.UTC(2026,0,1),calls=0;
+ const adapter={read:async()=>structuredClone(disk),write:async value=>{disk=structuredClone(value);}};
+ const request={...term('Merci beaucoup.'),kind:'passage'};
+ function start(targetLanguage){
+  const done=Promise.withResolvers();
+  const queue=createTaskQueue({repository:createRepository(adapter),now:()=>now,getSettings:async()=>({...DEFAULTS,targetLanguage}),
+   getCredential:async()=>'',runInference:async config=>{
+    calls++;
+    return {data:{...result,kind:'passage',meaning:'answer '+calls,...(config.targetLanguage==='auto'?{detectedTargetLanguage:'fr'}:{})},model:'quick',provider:'fixture'};
+   },
+   publish:async()=>{
+    const task=disk.tasks.at(-1);
+    if(task?.state==='done')done.resolve();
+    if(task?.error)done.reject(new Error(task.error));
+   }});
+  return {queue,done:done.promise};
+ }
+ const fixed=start('fr');
+ await fixed.queue.submit(request);await fixed.done;
+ const original=disk.snippets[0];
+ const auto=start('auto');
+ await auto.queue.submit(request);await auto.done;
+ assert.equal(calls,2);assert.equal(disk.snippets.length,1);
+ const [snippet]=disk.snippets;
+ assert.equal(snippet.id,original.id);assert.equal(snippet.meaning,original.meaning);
+ assert.deepEqual(snippet.hashAliases,[disk.tasks.at(-1).hashes[1]]);
+ now+=8*86400000;
+ const {queue}=start('auto');
+ await queue.initialize();
+ assert.deepEqual(disk.tasks,[]);
+ assert.equal((await queue.lookup(request)).data.snippet.id,original.id);
+ assert.equal((await queue.submit(request)).cached,true);
+ assert.equal(calls,2);
 });
 
 test('reading normalization, component fallback, short cognitive fields and verified-source-only learning',()=>{

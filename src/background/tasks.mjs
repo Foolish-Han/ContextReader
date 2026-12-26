@@ -1,6 +1,6 @@
 import {sanitizeRequest,contextKey,providerIdentity,effectiveModel,norm,senseId,expandSelection,errorText,normalizeIpa,singleReading,
  matchRetainedTokens,joinComponentIpa,canonicalizeSourceUrl,passageCandidateRequest,expressionKind} from '../shared/core.mjs';
-import {languagePair,entryIdentityKey,entryTargetLang,entryNativeLang} from '../shared/languages.mjs';
+import {languagePair,entryIdentityKey,entryTargetLang,entryNativeLang,selectionLanguage,TARGET_LANGUAGES} from '../shared/languages.mjs';
 import {completeTermSelection,formKey} from '../shared/text.mjs';
 import {termIdentity} from '../shared/lexical-identity.mjs';
 import {cloudContextKey,cloudSnippetKey} from '../shared/cloud.mjs';
@@ -89,8 +89,17 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   for(const e of d.entries)if(!e.learning?.edited&&e.learning?.status==='pending'&&!listOf(d).some(t=>t.kind==='learn'&&t.entryId===e.id))e.learning={...e.learning,status:'failed',error:'上次资料补充已中断，可以重新补充。'};
  });wake();}
  const initialized=()=>ready||=(recover().then(()=>{recoveryError='';},error=>{recoveryError=errorText(error);ready=null;throw error;}));
- async function descriptor(payload,{complete=false}={}){
-  const config=taskConfig(await getSettings()),clean=sanitizeRequest(payload);
+ async function requestConfig(request,contextId){
+  const config=taskConfig(await getSettings());
+  if(config.targetLanguage==='auto'){
+   const entryId=request.kind==='term'?request.entryId:'',snippetId=request.kind==='passage'?contextId:'';
+   const saved=(entryId||snippetId)&&await repository.indexedLanguage(entryId,snippetId);
+   config.targetLanguage=saved||selectionLanguage(request,config.nativeLanguage);
+  }
+  return config;
+ }
+ async function descriptor(payload,{complete=false,contextId}={}){
+  const clean=sanitizeRequest(payload),config=await requestConfig(clean,contextId);
   const request=complete&&!clean.entryId?completeTermSelection(clean,config.targetLanguage):clean;
   return {request,config,hash:await contextKey(request,providerIdentity(config)),occurrence:await occurrenceKey(request,config)};
  }
@@ -100,14 +109,15 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   // The receipt is a persisted state. Generation is never awaited by submit.
   const receipt=await get(id);wake();void notify();return {task:receipt};
  }
- async function regenerate(payload){await initialized();const spec=await descriptor(payload.request),entryId=spec.request.entryId,contextId=String(payload.contextId||'').slice(0,80);
+ async function regenerate(payload){await initialized();const contextId=String(payload.contextId||'').slice(0,80),spec=await descriptor(payload.request,{contextId}),entryId=spec.request.entryId;
   const id=await repository.transaction(d=>{if(entryId&&!d.entries.some(e=>e.id===entryId))throw new Error('表达已不存在。');requireTargetContext(d,spec.request,contextId);requireDistinctContext(d,spec.request,contextId,spec.hash);const existing=listOf(d).find(t=>t.kind==='quick'&&ACTIVE.has(t.state)&&(t.hashes.includes(spec.hash)&&matchesEntry(t,entryId)||(entryId&&t.regenerateEntryId===entryId)));if(existing)return existing.id;
    const t=makeTask('quick',spec.config,{request:spec.request,hashes:[spec.hash],occurrences:[spec.occurrence],deletionRevision:d.deletionRevision||0,acceptedAt:nextAcceptedAt(d),regenerate:true,regenerateEntryId:entryId,replaceContextId:contextId});const block=d.taskBlocks?.[t.connection];if(block)Object.assign(t,{state:'blocked',error:block.error,code:block.code});addTask(d,t);return t.id;});const task=await get(id);wake();void notify();return {task};
  }
  async function get(id){await initialized().catch(()=>{});const d=await repository.internalPeek(),t=find(d,id);return t?taskDetail(t,d):null;}
- async function lookup(payload,{hash,pendingOnly=false}={}){
+ async function lookup(payload,{hash,config,contextId,pendingOnly=false}={}){
   await initialized().catch(()=>{});
-  const request=sanitizeRequest(payload),config=taskConfig(await getSettings());
+  const request=sanitizeRequest(payload);
+  config??=await requestConfig(request,contextId);
   hash??=await contextKey(request,providerIdentity(config));
   const occurrence=await occurrenceKey(request,config),d=await repository.internalPeek();
   let exact=null,nearby=null;
@@ -175,7 +185,16 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
   expression.partOfSpeech=components.length===1?components[0].partOfSpeech||'':'';
  }
  async function finishQuick(d,t,output,{original=false,confirmed=false}={}){
-  const pair=languagePair(t.config),result=structuredClone(output.data),request={...t.request,...pair},provider={mode:t.config.mode,model:output.model,service:output.provider};
+  const result=structuredClone(output.data);
+  if(t.config.targetLanguage==='auto'){
+   if(!TARGET_LANGUAGES.includes(result.detectedTargetLanguage))throw failure('模型未能确认所选原文的语言。','model');
+   // Retain the unresolved lookup as an alias; learning, storage, and the
+   // primary cache identity now use the same concrete pair as fixed mode.
+   t.config.targetLanguage=result.detectedTargetLanguage;
+   t.hashes.unshift(await contextKey(t.request,providerIdentity(t.config)));
+   t.occurrences.unshift(await occurrenceKey(t.request,t.config));
+  }
+  const pair=languagePair(t.config),request={...t.request,...pair},provider={mode:t.config.mode,model:output.model,service:output.provider};
   if(t.regenerate){requireTargetContext(d,request,t.replaceContextId);requireDistinctContext(d,request,t.replaceContextId,t.hashes[0]);}
   if(result.kind!==request.kind)throw failure('模型返回了不同的解释类型。','model');
   if(request.kind==='passage'){
@@ -198,10 +217,14 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
     const cloudKey=await cloudSnippetKey({...snippet,...update});
     for(const other of d.snippets)if(other.id!==snippet.id&&await cloudSnippetKey(other)===cloudKey)throw failure('当前模型在同一原文已有另一条语境，已保留两条历史。请切换模型后重试。','model');
     const aliases=entryTargetLang(snippet)===pair.targetLanguage&&entryNativeLang(snippet)===pair.nativeLanguage?[snippet.hash,...(snippet.hashAliases||[])]:[];
-    Object.assign(snippet,update,{hashAliases:[...new Set(aliases)].filter(hash=>hash!==update.hash).slice(0,24),updatedAt:new Date(now()).toISOString()});
+    Object.assign(snippet,update,{hashAliases:aliases,updatedAt:new Date(now()).toISOString()});
    }else if(!snippet){
     snippet={id:crypto.randomUUID(),...update,text:request.selected,context:request.context,sentence:request.sentence,before:request.before,after:request.after,source:request.source,createdAt:new Date(now()).toISOString()};
     d.snippets.push(snippet);
+   }
+   // A fixed-language hit still needs the unresolved lookup after task pruning.
+   if(t.hashes.length>1||t.regenerate){
+    snippet.hashAliases=[...new Set([...t.hashes,...(snippet.hashAliases||[])])].filter(hash=>hash!==snippet.hash).slice(0,24);
    }
    t.snippetId=snippet.id;
   }else{
@@ -235,8 +258,10 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
    const identity=entryIdentityKey(expression.canonical,pair.targetLanguage);
    if((d.deletedEntries||[]).some(x=>(x.revision?x.revision>(t.deletionRevision||0):x.at>=(t.acceptedAt||t.createdAt))&&(x.id&&x.id===request.entryId||x.canonical===identity))){t.state='canceled';t.error='表达已删除，迟到的结果没有重新收录。';delete t.output;stamp(t);return;}
    const hash=await contextKey(actual,providerIdentity(t.config)),occurrence=await occurrenceKey(actual,t.config);
-   if(original){t.hashes=[hash];t.occurrences=[occurrence];} // the rejected selection is not a cache alias
-   else{if(!t.hashes.includes(hash))t.hashes.push(hash);if(!t.occurrences.includes(occurrence))t.occurrences.push(occurrence);}
+   if(original){
+    // Only the last (proposed expansion) identity is rejected.
+    t.hashes.pop();t.occurrences.pop();
+   }else{if(!t.hashes.includes(hash))t.hashes.push(hash);if(!t.occurrences.includes(occurrence))t.occurrences.push(occurrence);}
    const saved=repository.applyTerm(d,expression,actual,hash,provider,request.entryId,{replace:replacing,contextId:t.replaceContextId,addAlias:!existing}),context=d.contexts.find(c=>c.entryId===saved.entry.id&&c.hash===hash);context.hashAliases=[...new Set([...(context.hashAliases||[]),...t.hashes])];t.entryId=saved.entry.id;t.resultHash=hash;
    const learn=saved.created||replacing?learningTask(d,saved.entry,t.config,{force:replacing}):listOf(d).find(v=>v.kind==='learn'&&v.entryId===saved.entry.id&&v.state!=='canceled');if(learn)t.learningId=learn.id;
   }
@@ -319,5 +344,5 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
  async function enrich(entryId){await initialized();const config=taskConfig(await getSettings());const id=await repository.transaction(d=>{const e=d.entries.find(e=>e.id===entryId);if(!e)throw new Error('表达已不存在。');const task=learningTask(d,e,config,{standalone:true,retry:true});return task.id;});if(unsaved.has(id))return retry(id);wake();await notify();return get(id);}
  async function connectionChanged({oauthOnly=false,force=false}={}){await initialized();const current=connectionIdentity(taskConfig(await getSettings()));await repository.transaction(d=>{for(const t of listOf(d))if(ACTIVE.has(t.state)&&(!oauthOnly||t.config.mode==='oauth')&&(force||t.connection!==current)){t.state='blocked';t.attempt++;t.error='提交时的连接已改变。恢复原连接后重试，或取消并重新提交。';t.code='connection';stamp(t);if(t.kind==='learn'){const e=d.entries.find(e=>e.id===t.entryId);if(e&&!e.learning?.edited)e.learning={...e.learning,status:'failed',error:t.error};}}});await reconcile();await notify();}
  async function reconcile(){const d=await repository.internalPeek();for(const [id,a] of active){const t=find(d,id);if(!t||t.attempt!==a.task.attempt||!['preparing','running'].includes(t.state))a.controller.abort();}for(const [id,output] of unsaved){const t=find(d,id);if(!t||t.state==='canceled'||t.attempt!==output.attempt)unsaved.delete(id);}wake();}
- return {initialize:initialized,submit,regenerate,get,lookup,list,pageTasks,observeAnchors,retry,cancel,confirm,enrich,connectionChanged,reconcile,wake};
+ return {initialize:initialized,submit,regenerate,get,lookup,requestConfig,list,pageTasks,observeAnchors,retry,cancel,confirm,enrich,connectionChanged,reconcile,wake};
 }

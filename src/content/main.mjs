@@ -1,5 +1,6 @@
-import {makeMatcher,norm,safeUrl,locateOccurrence,expandSelection,extractSentence,expressionKind,selectionKind} from '../shared/core.mjs';
-import {completeTermSelection,selectionEdges,formKey} from '../shared/text.mjs';
+import {norm,safeUrl,locateOccurrence,expandSelection,extractSentence,expressionKind,selectionKind} from '../shared/core.mjs';
+import {readingIndex,selectionEdges,formKey} from '../shared/text.mjs';
+import {declaredLanguage} from '../shared/languages.mjs';
 import {sand,sandDark} from '@radix-ui/colors';
 import {markTypes,markStyle,taskMark,dimMark,readingPreferences} from '../shared/marks.mjs';
 import {createSiteAdapter} from './sites.mjs';
@@ -14,8 +15,8 @@ import {getWeReadAdapter} from './weread.mjs';
   const visibleUrls=()=>weread?.visibleUrls()||site.visibleUrls();
   let pageDark=detectPageDark();
   const markKinds=[...Object.keys(markTypes),'dimmed'],seen=new Set(),subscribers=new Set();
-  let reading=readingPreferences(),retiredMatcher,jumpAnchor;
-  let entries=[],passages=[],pageTasks=[],matcher=()=>[],marks=[],nodeHits=new WeakMap(),scanTimer;
+  let reading=readingPreferences(),jumpAnchor;
+  let entries=[],passages=[],pageTasks=[],index=readingIndex([]),marks=[],nodeHits=new WeakMap(),scanTimer;
   let frame,host,shadow,nonce,initCard,pinned=false,hovering=false,anchorRect=null,visible=true,frameExpanded=false,frameWidth=430,frameHeight=240,geometryLocked=false,pendingGeometry=null;
   let activeMarks=[],activeLayers=[],activeLayerIndex=0,layerRevision=0,cardKeys;
   let hoverTimer,closeTimer,hoverCandidate,pointerFrame,pointerX,pointerY,prevPointerX,prevPointerY;
@@ -176,7 +177,7 @@ import {getWeReadAdapter} from './weread.mjs';
   function cardLayer(payload){
     if(payload.mode==='notice')return {payload,key:''};
     const {mode,request,savedOnly}=payload,entryId=payload.entry?.id||request?.entryId||'',snippetId=payload.snippetId||'';
-    const key=JSON.stringify([mode,entryId,snippetId,savedOnly,request.kind,request.selected,request.before,request.after,request.source?.url]);
+    const key=JSON.stringify([mode,entryId,snippetId,savedOnly,request.kind,request.selected,request.languageHint,request.before,request.after,request.source?.url]);
     return {payload,entryId,snippetId,key,identity:JSON.stringify([key,request.context,request.sentence])};
   }
   function cachedLayer({key,identity}){
@@ -195,7 +196,7 @@ import {getWeReadAdapter} from './weread.mjs';
     }catch{/* The reader retains its regular RPC fallback. */}
   }
   function markPayload(mark,multiMatch){
-    const request=mark.task?.request||mark.passage?.request||selectionPayload(mark.surface,mark.range,'term')||selectionPayload(mark.surface,null,'term');
+    const request=mark.task?.request||mark.passage?.request||selectionPayload(mark.surface,mark.range,'term',mark.entry.targetLanguage)||selectionPayload(mark.surface,null,'term',mark.entry.targetLanguage);
     if(mark.entry)request.entryId=mark.entry.id;
     return {mode:mark.task?'selection':mark.passage?'passage':'known',entry:mark.entry,snippetId:mark.passage?.id,request,savedOnly:multiMatch&&!mark.task};
   }
@@ -274,7 +275,7 @@ import {getWeReadAdapter} from './weread.mjs';
       else close();
     });
   });
-  function selectionPayload(text,range,kind){
+  function selectionPayload(text,range,kind,targetLanguage=reading.targetLanguage){
     if(weread?.containsRange(range)){const request=weread.requestForRange(range,kind);if(request)return request;}
     const node=range?.commonAncestorContainer,block=site.readingBlock(node,readingBlock);
     let raw=text,start=0,end=text.length;
@@ -284,7 +285,8 @@ import {getWeReadAdapter} from './weread.mjs';
       raw=scope.text;({start,end}=offsets);
     }
     text=norm(raw.slice(start,end));
-    const sentence=extractSentence(raw,start,end,2200,reading.targetLanguage)||text;
+    const languageHint=targetLanguage==='auto'&&declaredLanguage(range?.startContainer);
+    const sentence=extractSentence(raw,start,end,2200,targetLanguage)||text;
     const original=norm(raw),edges=selectionEdges(raw,start,end);
     let context=original;
     if(original.length>3000){
@@ -292,20 +294,11 @@ import {getWeReadAdapter} from './weread.mjs';
       const from=Math.max(0,Math.min(at-Math.floor((3000-text.length)/2),original.length-3000));
       context=norm(original.slice(from,from+3000));
     }
-    return {kind:kind||selectionKind(text,reading.targetLanguage),selected:text,sentence,context,...edges,source:site.canonicalSource(node,location.href,document.title)};
+    return {kind:kind||selectionKind(text,targetLanguage),selected:text,sentence,context,...edges,...(languageHint?{languageHint}:{}),source:site.canonicalSource(node,location.href,document.title)};
   }
   function openSelection(original,rect,{autoSubmit=false}={},anchorNode){
     if(!original?.selected)return;
-    let request=completeTermSelection(original,reading.targetLanguage);
-    if(request.kind==='term'){
-      const exact=match=>match(request.selected).filter(m=>m.start===0&&m.end===request.selected.length);
-      let matches=exact(matcher);
-      if(!matches.length){
-        retiredMatcher??=makeMatcher(entries.filter(e=>e.stage==='internalized').map(e=>({...e,stage:'active'})));
-        matches=exact(retiredMatcher);
-      }
-      if(matches.length===1)request={...request,entryId:matches[0].entry.id};
-    }
+    const request=index.select(original);
     open({mode:'selection',request,completedWord:request.selected.length>original.selected.length,autoSubmit},rect,true,[],anchorNode);
   }
   function showSelection(fallback='',options={}){
@@ -357,12 +350,12 @@ import {getWeReadAdapter} from './weread.mjs';
     const revision=++indexRevision,urls=visibleUrls();
     void refreshPage(urls);
     try{
-      const [index,next,policy]=await Promise.all([call('CR_GET_INDEX'),call('CR_READING_LOCALE'),call('CR_READING_POLICY')]);
+      const [items,next,policy]=await Promise.all([call('CR_GET_INDEX'),call('CR_READING_LOCALE'),call('CR_READING_POLICY')]);
       if(!enabled||revision!==indexRevision)return;
       const intensityChanged=reading.readingIntensity!==next.readingIntensity;
       reading={...next,dimRepeats:policy.dimRepeats};
       if(intensityChanged)updateHighlightStyles();
-      entries=index;matcher=makeMatcher(entries);retiredMatcher=null;scheduleScan();
+      entries=items;index=readingIndex(entries,reading.targetLanguage,reading.nativeLanguage);scheduleScan();
     }catch{}
   }
   function scan(){
@@ -435,13 +428,18 @@ import {getWeReadAdapter} from './weread.mjs';
         return found.length===1?found[0]:null;
       };
       for(const anchor of anchors){const match=locate(anchor.request);if(!match)continue;marks.push({...match,...anchor,kind:anchor.task?taskMark(anchor.task.state):'passage'});
-        if(anchor.task?.state==='confirm'&&anchor.task.suggested){const expanded=expandSelection(anchor.request,anchor.task.suggested),proposed=expanded&&locate(expanded);if(proposed)marks.push({...proposed,...anchor,kind:'suggestion'});}
+        if(anchor.task?.state==='confirm'&&anchor.task.suggested){const expanded=expandSelection(anchor.request,anchor.task.suggested,anchor.request.targetLanguage||reading.targetLanguage),proposed=expanded&&locate(expanded);if(proposed)marks.push({...proposed,...anchor,kind:'suggestion'});}
       }
     }
     for(const scope of scopes.values()){
       let active=[],nextBarrier=0;
       const intersections=[];
-      for(const match of matcher(scope.text)){
+      let segment=0;
+      const languageAt=reading.targetLanguage==='auto'?start=>{
+        while(scope.segments[segment].end<=start)segment++;
+        return declaredLanguage(scope.segments[segment].node);
+      }:undefined;
+      for(const match of index.matcher(scope.text,languageAt)){
         // Raw HTML source newlines collapse to a space. Only real block/line
         // transitions in this projection can veto a lexical match.
         while(scope.barriers[nextBarrier]<=match.start)nextBarrier++;
@@ -746,10 +744,10 @@ import {getWeReadAdapter} from './weread.mjs';
     if(enabled){
       document.documentElement.append(style);
       site.layoutCaptions?.(true);
-      observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-hidden','class','style','href','rel','data-testid','data-e2e','role','permalink']});
+      observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-hidden','class','style','lang','href','rel','data-testid','data-e2e','role','permalink']});
       void refresh();
     }
-    else{invalidateCardCache();observer.disconnect();site.layoutCaptions?.(false);clearTimeout(scanTimer);scanTimer=null;close();marks=[];nodeHits=new WeakMap();entries=[];matcher=()=>[];clearHighlights();style.remove();}
+    else{invalidateCardCache();observer.disconnect();site.layoutCaptions?.(false);clearTimeout(scanTimer);scanTimer=null;close();marks=[];nodeHits=new WeakMap();entries=[];index=readingIndex(entries);clearHighlights();style.remove();}
   }
   const allMarks=()=>captionMarks.length?[...marks,...captionMarks]:marks;
   function pageState(){

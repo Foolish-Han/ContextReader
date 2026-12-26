@@ -234,6 +234,26 @@ test('margin furniture, equations and footnote glyphs do not become words or shi
   assert.equal(requestForPdfSelection(layout,'eﬃcient¹²').sentence,'A word and efficient methods.');
 });
 
+test('localized standalone bibliography headings persist across pages and end at the local appendix',()=>{
+ const matcher=makeMatcher([{id:'word',canonical:'tacitly'}]);
+ for(const [refs,appendix] of [
+  ['Literatur','Anhang A'],['7. Literaturverzeichnis','Anhänge'],['Références','Annexe B'],['Bibliographie','Annexes'],
+  ['Referencias','Apéndice A'],['Bibliografía','Anexo 2'],['Referências','Apêndice B'],['Bibliografia','Anexos'],
+  ['Riferimenti bibliografici','Appendice A'],['参考文献','附录A'],['引用文献：','付録B'],['參考文獻','附錄 1'],
+  ['Список литературы','Приложение Б'],['Литература','Приложения'],
+ ]){
+  const first=buildPdfLayout([span(1,refs+' in prose: tacitly.',50,40,210),span(2,refs,50,100,140),span(3,'[1] tacitly.',50,130,125)]);
+  const second=buildPdfLayout([span(4,'[2] tacitly.',50,40,125),span(5,appendix,50,90,120),span(6,'Read tacitly.',50,130,125)],
+   {startsInReferences:first.endsInReferences,pageIndex:1});
+  const ids=(layout,skipReferences)=>matchPdfLayout(layout,matcher,{skipReferences}).matches.map(m=>m.slices[0].spanId);
+  assert.equal(first.endsInReferences,true,refs);
+  assert.deepEqual(ids(first,true),[1],refs);
+  assert.deepEqual(ids(second,true),[6],appendix);
+  assert.deepEqual(ids(second,false),[4,6],appendix);
+  assert.equal(second.endsInReferences,false,appendix);
+ }
+});
+
 test('a heading low in column one suppresses column two until a standalone appendix, not body prose',()=>{
   for(const title of ['4.2 References:', 'VI. BIBLIOGRAPHY', 'Acknowledgements.', 'ACKNOWLEDGMENTS', 'Literature Cited']){
     const layout=buildPdfLayout([

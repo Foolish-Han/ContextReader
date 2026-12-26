@@ -23,7 +23,7 @@ await mkdir(dataDir,{recursive:true});
 
 function buildAcademicPdf(lines){
   const esc=s=>s.replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');
-  const pages=[lines,...Array.from({length:14},(_,i)=>[`[${i+2}] Doe, tacitly learned methods.`]),['Appendix B','Readers tacitly recognize this result.']];
+  const pages=[lines,...Array.from({length:14},(_,i)=>[`[${i+2}] Doe, tacitly learned methods.`]),['Anhang B','Readers tacitly recognize this result.']];
   const kids=pages.map((_,i)=>`${4+2*i} 0 R`).join(' ');
   const objs=[
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
@@ -58,7 +58,7 @@ await writeFile(pdfPath,buildAcademicPdf([
   'mentation details with serendipity and clear design principles.',
   'We pick them up. We pick it up.',
   ' ',
-  'References',
+  'Literaturverzeichnis',
   '[1] Doe, J. (2026). Tacitly learned heuristics in academic software.',
 ]));
 
@@ -556,6 +556,22 @@ try{
         await wait(boxes=>boxes.length===5&&boxes.every(b=>b.style.borderBottomStyle==='double'&&b.style.backgroundColor==='transparent'),'minimal marks without repeat dimming');
         await set('distinct',false);
         await wait(boxes=>boxes.length===5&&boxes.every(b=>b.style.backgroundColor!=='transparent'),'distinct marks');
+        const choose=targetLanguage=>cr.rpc('CR_SAVE_LANGUAGES',{targetLanguage,uiLocale:prefs.uiLocale,nativeLanguage:'zh-CN'});
+        await choose('fr');
+        await wait(boxes=>!boxes.length,'fixed French hides English phrases');
+        await choose('auto');
+        await wait(boxes=>boxes.length===5,'auto restores English phrases');
+        const id=snap.entries.find(e=>e.canonical==='pick up').id;
+        const stage=stage=>cr.rpc('CR_SET_STAGE',{id,stage});
+        await stage('dimmed');
+        await wait(boxes=>boxes.length===5&&boxes.filter(b=>b.style.borderBottomStyle==='dotted'&&b.style.backgroundColor==='transparent').length===4,'both dimmed occurrences');
+        for(const state of ['internalized','paused']){
+          await stage(state);
+          await wait(boxes=>boxes.length===1,state+' removes both split phrases');
+          await stage('active');
+          await wait(boxes=>boxes.length===5&&boxes.every(b=>b.style.backgroundColor!=='transparent'),'reactivate both phrases');
+        }
+        await choose(prefs.targetLanguage);
         await set(prefs.readingIntensity,prefs.dimRepeats);
         await wait(boxes=>boxes.some(b=>b.style.borderBottomStyle==='dotted'),'restore repeat dimming');
         const win=doc.defaultView;
@@ -847,6 +863,26 @@ try{
         await wait(()=>marked('known').includes('tacitly')&&marked('phrase').includes('designed to'),'word and inline phrase');
         const split=()=>marked('phrase-dimmed').join('|')==='pick|up';
         await wait(()=>split()&&marked('phrase').join('|')==='designed to|pick|up','split phrase ranges exclude pronouns');
+        const prefs=await cr.rpc('CR_READING_LOCALE');
+        const set=(readingIntensity,dimRepeats)=>cr.rpc('CR_SET_READING_PREFERENCES',{readingIntensity,dimRepeats,readingScaffold:prefs.readingScaffold});
+        const rule=()=>[...doc.querySelectorAll('style[data-cr-owned]')].flatMap(el=>[...el.sheet.cssRules])
+          .find(rule=>rule.selectorText==='::highlight(context-reader-phrase)')?.style;
+        const id=(await cr.rpc('CR_SNAPSHOT')).entries.find(e=>e.canonical==='pick up').id;
+        const stage=stage=>cr.rpc('CR_SET_STAGE',{id,stage});
+        await set('minimal',false);
+        await wait(()=>marked('phrase').join('|')==='designed to|pick|up|pick|up'&&!marked('phrase-dimmed').length&&!rule().backgroundColor,'minimal, no dimming');
+        await set('distinct',false);
+        await wait(()=>rule().backgroundColor&&rule().textDecorationThickness==='2px','distinct ink');
+        await stage('dimmed');
+        await wait(()=>marked('phrase-dimmed').join('|')==='pick|up|pick|up'&&!marked('known').includes('pick'),'manual dimming');
+        for(const state of ['internalized','paused']){
+          await stage(state);
+          await wait(()=>!marked('phrase-dimmed').length&&marked('phrase').join('|')==='designed to',state+' hides all parts');
+          await stage('active');
+          await wait(()=>marked('phrase').join('|')==='designed to|pick|up|pick|up','restore phrase');
+        }
+        await set(prefs.readingIntensity,prefs.dimRepeats);
+        await wait(split,'restore repeat preference');
         const head=[...doc.querySelectorAll('b')].find(el=>el.textContent==='pick').firstChild;
         head.nodeValue='drop';
         await wait(()=>!marked('phrase-dimmed').length&&marked('phrase').includes('pick'),'promote cached repeat');

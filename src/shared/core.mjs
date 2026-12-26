@@ -1,5 +1,5 @@
 import {norm,keyOf,formText,literalRanges,locateOccurrence,selectionEdges,PREFIX_ABBREVIATION,ABBREVIATION,INITIAL} from './text.mjs';
-import {entryTargetLang,entryNativeLang,languagePair,normalizeTargetLanguage,isContinuous,getSegmenter,isAbbreviation,matchesTargetScript,readingMode,READING_KINDS} from './languages.mjs';
+import {entryTargetLang,entryNativeLang,languagePair,textLocale,TARGET_LANGUAGES,isContinuous,getSegmenter,isAbbreviation,matchesTargetScript,readingMode,READING_KINDS} from './languages.mjs';
 export {entryTargetLang,entryNativeLang} from './languages.mjs';
 export {norm,keyOf,makeMatcher,locateOccurrence,expandSelection,ENTRY_STAGES,entryStage} from './text.mjs';
 export const VERSION = 1;
@@ -166,7 +166,7 @@ export function extractSentence(text,start,end,maxLen=2200,lang='en') {
   if(!length||!limit)return '';
   // An undersized caller-supplied limit cannot contain the whole selection.
   if(to-from>=limit)return norm(input.slice(from,from+limit));
-  lang=normalizeTargetLanguage(lang);
+  lang=textLocale(lang,lang==='auto'?input.slice(from,to):'');
   const segments=getSegmenter(lang,'sentence').segment(input);
   const first=segments.containing(Math.min(from,length-1)),last=segments.containing(Math.min(Math.max(from,to-1),length-1));
   let lo=first.index,hi=last.index+last.segment.length;
@@ -186,7 +186,7 @@ export function extractSentence(text,start,end,maxLen=2200,lang='en') {
 }
 
 export function selectionKind(value,targetLanguage='en'){
-  const text=norm(value),lang=normalizeTargetLanguage(targetLanguage);
+  const text=norm(value),lang=textLocale(targetLanguage,text);
   if(isContinuous(lang)){
     if(text.length>(lang==='zh'?24:30)||text.length>1&&/[。！？!?]/u.test(text))return 'passage';
     let count=0;
@@ -247,7 +247,8 @@ export function sanitizeRequest(input) {
   const selected = norm(input.selected); if (!selected || selected.length > 1600) throw new Error('请选择 1–1600 个字符；内容过长时请分段查询。');
   const sentence = norm(input.sentence).slice(0, 2200);
   const context = norm(input.context || sentence || selected).slice(0, 3200);
-  return { kind: input.kind, selected, sentence: sentence || selected, context, before:norm(input.before).slice(-400),after:norm(input.after).slice(0,400),source: { url: safeUrl(input.source?.url), title: norm(input.source?.title).slice(0, 240) }, entryId: typeof input.entryId === 'string' ? input.entryId.slice(0, 80) : '' };
+  return { kind: input.kind, selected, sentence: sentence || selected, context, before:norm(input.before).slice(-400),after:norm(input.after).slice(0,400),source: { url: safeUrl(input.source?.url), title: norm(input.source?.title).slice(0, 240) }, entryId: typeof input.entryId === 'string' ? input.entryId.slice(0, 80) : '',
+    ...(TARGET_LANGUAGES.includes(input.languageHint)?{languageHint:input.languageHint}:{}) };
 }
 export async function digest(value) { const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)); return [...new Uint8Array(bytes)].map(x => x.toString(16).padStart(2, '0')).join(''); }
 export function effectiveModel(s,task='quick'){

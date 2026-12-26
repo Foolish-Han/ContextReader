@@ -1,4 +1,4 @@
-import {norm,keyOf,entryTargetLang,normalizeTargetLanguage,matchesTargetScript,scriptGroup,isContinuous,hasElision,isAbbreviation,getSegmenter} from './languages.mjs';
+import {norm,keyOf,entryTargetLang,textLocale,selectionLanguage,matchesTargetScript,scriptGroup,isContinuous,hasElision,isAbbreviation,getSegmenter} from './languages.mjs';
 export {norm,keyOf} from './languages.mjs';
 
 export const ENTRY_STAGES=Object.freeze(['active','dimmed','internalized','paused']);
@@ -120,7 +120,7 @@ export function completeTermSelection(request,targetLanguage=request.targetLangu
   const text=norm(request.context),span=locateOccurrence(text,request);
   if(!span)return request;
   let {start,end}=span;
-  const lang=normalizeTargetLanguage(targetLanguage);
+  const lang=textLocale(targetLanguage,request.selected,request.sentence||text);
   if(isContinuous(lang)){
     if(end-start<=16&&(lang==='ja'||end-start===charAt(text,start).length)){
       const words=getSegmenter(lang,'word').segment(text),first=words.containing(start),last=words.containing(end-1);
@@ -137,7 +137,7 @@ export function completeTermSelection(request,targetLanguage=request.targetLangu
         const a=charBefore(source,lo),b=charAt(source,lo);
         if(APOSTROPHE.test(a)){
           const prefix=charBefore(source,lo-a.length);
-          if(!joined(prefix,b)||hasElision(source,lo,lang))break;
+          if(!joined(prefix,b)||hasElision(source,lo,targetLanguage==='auto'?'auto':lang))break;
           lo-=prefix.length;
         }else if(!joined(a,b))break;
         lo-=a.length;
@@ -184,7 +184,7 @@ export const objectSlot=word=>objects.has(word);
 
 // A verb node may have a second route to its exact tail. Only walk that
 // route after complete object tokens; never enumerate all slot combinations.
-export function makeMatcher(entries) {
+export function makeMatcher(entries,nativeLanguage) {
   const root=new Map();
   for(const entry of entries){
     const stage=entryStage(entry),lang=entryTargetLang(entry);
@@ -206,12 +206,26 @@ export function makeMatcher(entries) {
       }
       if(!node.has(null))node.set(null,[]);
       const terminal=node.get(null);
+      if(terminal.length&&terminal[0].lang!==lang)terminal.multilingual=true;
       if(!terminal.some(other=>other.entry.id===entry.id))terminal.push({entry,lang});
     }
   }
   if(!root.size)return ()=>[];
-  return text=>{
+  return (text,languageAt,selectedLanguage)=>{
     const {text:tokens,starts,ends}=normalizeMap(text,{lexical:true,fold:true}),matches=[],words={};
+    let sentences;
+    const languageFor=(terminal,i,j)=>{
+      // Explicit selections already used the surrounding sentence, which is
+      // unavailable when the trie is called with just the selected word.
+      if(selectedLanguage)return selectedLanguage;
+      const languageHint=languageAt?.(starts[i]);
+      if(!terminal.multilingual&&(!languageHint||languageHint===terminal[0].lang))return '';
+      const selected=tokens.slice(i,j+1);
+      if(!terminal.multilingual&&!matchesTargetScript(selected,languageHint))return '';
+      sentences??=getSegmenter('en','sentence').segment(text);
+      const sentence=sentences.containing(starts[i]).segment;
+      return selectionLanguage({selected,sentence,languageHint},nativeLanguage);
+    };
     for(let i=0;i<tokens.length;i++){
       if(starts[i]===starts[i-1])continue;
       let node=root;
@@ -228,6 +242,8 @@ export function makeMatcher(entries) {
               tail=tail.get(tokens[k]);if(!tail)break;
               const candidates=tail.get(null);
               if(!candidates||ends[k]===ends[k+1])continue;
+              const hint=languageFor(candidates,i,k);
+              if(hint&&hint!=='en')continue;
               for(const {entry,lang} of candidates){
                 if(!entry.separable||lang!=='en'||!wholeAt(tokens,i,k+1,lang,words))continue;
                 matches.push({start:starts[i],end:ends[k],entry,parts:[
@@ -240,9 +256,30 @@ export function makeMatcher(entries) {
         }
         const terminal=node.get(null);
         if(!terminal||ends[j]===ends[j+1])continue;
-        for(const {entry,lang} of terminal)if(wholeAt(tokens,i,j+1,lang,words))matches.push({start:starts[i],end:ends[j],entry});
+        const hint=languageFor(terminal,i,j);
+        for(const {entry,lang} of terminal)if((!hint||lang===hint)&&wholeAt(tokens,i,j+1,lang,words))matches.push({start:starts[i],end:ends[j],entry});
       }
     }
     return matches.sort((a,b)=>a.start-b.start||b.end-a.end);
   };
+}
+
+// Explicit selections may reopen an internalized entry without restoring its
+// marks. Build that second trie only if the visible index has no full hit.
+export function readingIndex(entries,targetLanguage,nativeLanguage){
+  const matcher=makeMatcher(entries,nativeLanguage);
+  let retired;
+  function select(original){
+    const request=completeTermSelection(original,targetLanguage);
+    if(request.kind!=='term')return request;
+    const lang=targetLanguage==='auto'?selectionLanguage(request,nativeLanguage):'';
+    const exact=match=>match(request.selected,undefined,lang==='auto'?'':lang).filter(m=>m.start===0&&m.end===request.selected.length);
+    let matches=exact(matcher);
+    if(!matches.length){
+      retired??=makeMatcher(entries.filter(e=>entryStage(e)==='internalized').map(e=>({...e,stage:'active'})),nativeLanguage);
+      matches=exact(retired);
+    }
+    return matches.length===1?{...request,entryId:matches[0].entry.id}:request;
+  }
+  return {matcher,select};
 }
