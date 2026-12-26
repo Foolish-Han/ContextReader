@@ -1,5 +1,22 @@
 # Context Reader contributor instructions
 
+## Collaboration tier & docs
+
+**Collaboration tier: Lightweight (`轻量档`)**
+
+- Go straight to implementation for small features and routine bug fixes. For every change, run focused tests, then the required repository and CI checks.
+- Require upfront design and an independent blind review in a fresh session only for:
+  - Changes to data structures used for persistence or merging.
+  - Changes to security boundaries for the credential vault, `TRUSTED_CONTEXTS` or Google sync.
+  - Major refactors of the reading card UI.
+- Update `AGENTS.md` or `docs/` in the same PR as any change to architecture, contracts or commands.
+
+Core references:
+
+- Implementation: [architecture and data flow](docs/architecture.md), [model calls](docs/model-calling.md), [UI review](docs/ui-review.md).
+- Data: [privacy and permissions](docs/privacy.md), [Google Drive sync setup](docs/google-sync-setup.md).
+- Project: [development and tests](docs/development.md), [troubleshooting](docs/troubleshooting.md), [releases](docs/releases.md), [roadmap](docs/roadmap.md).
+
 ## Product contract
 
 - The product helps readers regain understanding of English articles while retaining optional learning and contextual history.
@@ -35,7 +52,7 @@
 - Read `docs/development.md`, `CONTRIBUTING.md` and the relevant source before changing behavior.
 - Prefer existing dependencies. Keep vendored skill source/provenance/licenses unchanged.
 - The root MIT license does not relicense the noncommercial DevKit or modifications incorporated into its runtime. Preserve all notices and document adaptation changes.
-- Run the narrow checks the change needs; then the required CI gates. Browser tests use isolated profiles and synthetic services. Keep human-confirmed service behavior separate from mocks.
+- Browser tests use isolated profiles and synthetic services. Keep human-confirmed service behavior separate from mocks.
 - Run `npm run verify:repo` before publication. Never stage private discovery notes, historical personal screenshots, credentials, browser profiles or exports.
 - GitHub Releases are built from clean tracked source plus generated distribution files, with a checksum and version/client-ID checks. Never upload a historical local ZIP without re-auditing it.
 - On every release, keep all three distribution surfaces synchronized: (1) GitHub Release (`vX.Y.Z` tag and archive), (2) Chrome Web Store (`npm run package:store`, item `banjmjolcpgknnlnkkbghnegkenohofp`, listing copy/screenshots/privacy URL), and (3) the official product site (`site/contextreader/`, deployed via `npm run deploy:site` to `https://foolish-han.cn/products/contextreader/`).
