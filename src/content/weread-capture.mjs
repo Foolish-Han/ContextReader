@@ -24,9 +24,11 @@
   const readerPage = () => location.pathname.startsWith('/web/reader/');
   const cssText = (value, maximum = 500) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, maximum) : '';
   const send = payload => { try { post({ channel: CHANNEL, ...payload }, origin); } catch { /* The host page must keep working. */ } };
-  function schedule(delay = 60) {
-    if (enabled && timer === null) timer = setTimeout(publish, delay);
+  function schedule() {
+    if (enabled && timer === null) timer = requestAnimationFrame(publish);
   }
+  const resize = new ResizeObserver(schedule);
+  const surface = '.readerChapterContent,.renderTargetCanvasContainer';
   function empty(state) {
     totalGlyphs -= state.glyphs.size;
     state.glyphs.clear(); state.output = []; state.dirty = true;
@@ -35,7 +37,7 @@
   function forgetParagraphs() {
     paragraphs.clear(); paragraphChars = 0; paragraphOutput = []; paragraphVersion++;
   }
-  function forgetAll() { states.clear(); totalGlyphs = 0; forgetParagraphs(); }
+  function forgetAll() { resize.disconnect(); states.clear(); totalGlyphs = 0; forgetParagraphs(); }
   function reconcilePage() {
     const next = location.pathname;
     if (page !== next) { page = next; forgetAll(); forceSnapshot = true; }
@@ -46,10 +48,12 @@
     if (!state) {
       if (states.size >= MAX_STATES) {
         const victim = [...states.keys()].find(c => typeof c.isConnected === 'boolean' && !c.isConnected) || states.keys().next().value;
+        if (victim instanceof HTMLCanvasElement) resize.unobserve(victim);
         empty(states.get(victim)); states.delete(victim);
       }
       state = { id: ++serial, width: canvas.width, height: canvas.height, glyphs: new Map(), dirty: true, blocked: false, version: 0 };
       states.set(canvas, state);
+      if (canvas instanceof HTMLCanvasElement) resize.observe(canvas);
     }
     if (state.width !== canvas.width || state.height !== canvas.height) {
       reset(state); state.width = canvas.width; state.height = canvas.height;
@@ -75,6 +79,10 @@
     state.glyphs.set(key, glyph); state.dirty = true;
   }
   function record(ctx, text, x, y, maxWidth) {
+    const canvas = ctx.canvas;
+    // A detached default-size font probe is not a page. Keep pre-painted
+    // pages (including display:none columns) and OffscreenCanvas copies.
+    if (canvas.isConnected === false && canvas.width <= 300 && canvas.height <= 150 && !canvas.closest(surface)) return;
     if (!reconcilePage() || ctx.globalAlpha === 0) return;
     const state = stateFor(ctx.canvas);
     if (state.blocked) return;
@@ -104,6 +112,13 @@
     };
     if (![glyph.x, glyph.y, glyph.width, glyph.height, glyph.scaleX, glyph.scaleY, glyph.baseline].every(finite)
       || Math.max(Math.abs(glyph.x), Math.abs(glyph.y), glyph.width, glyph.height) > 1e7) { invalidate(state); return; }
+    // Retain the run's actual advance (kerning, ligatures and maxWidth),
+    // distributing it by measured Latin advances rather than equal boxes.
+    if (/^[a-z]{2,}$/iu.test(text) && metric.width > 0) {
+      let width = 0;
+      const ends = Array.from(text, letter => width += ctx.measureText(letter).width);
+      if (width > 0) glyph.advances = ends.map(end => end / width);
+    }
     put(state, glyph); schedule();
   }
   function erase(state, left, top, right, bottom) {
@@ -113,8 +128,8 @@
       && glyph.y < bottom && glyph.y + glyph.height > top) { state.glyphs.delete(key); totalGlyphs--; state.dirty = true; }
   }
   function clear(ctx, x, y, width, height) {
-    if (!reconcilePage()) return;
-    const state = states.get(ctx.canvas); if (!state) return;
+    const state = states.get(ctx.canvas);
+    if (!state || !state.blocked && !state.glyphs.size || !reconcilePage()) return;
     const m = axisMatrix(ctx);
     if (!m || ![x, y, width, height].every(finite)) { invalidate(state); return; }
     const x1 = m.a * x + m.e, y1 = m.d * y + m.f, x2 = x1 + width * m.a, y2 = y1 + height * m.d;
@@ -153,7 +168,9 @@
         try {
           if (name === 'fillText') record(this, ...args);
           else if (name === 'clearRect' || name === 'fillRect') clear(this, ...args);
-          else if (name === 'drawImage') copy(this, args[0], args.slice(1));
+          else if (name === 'drawImage') {
+            if (states.has(args[0]) || states.has(this.canvas)) copy(this, args[0], args.slice(1));
+          }
           else if (reconcilePage()) { const state = states.get(this.canvas); if (state) { name === 'reset' ? reset(state) : invalidate(state); schedule(); } }
         } catch { /* Instrumentation must never interrupt the native renderer. */ }
         return result;
@@ -178,15 +195,15 @@
   function publish() {
     timer = null; reconcilePage();
     const canvases = [];
-    if (enabled && readerPage()) for (const [canvas, state] of states) {
-      if (canvases.length >= MAX_VISIBLE) break;
-      if (!canvas.isConnected || typeof canvas.getBoundingClientRect !== 'function'
-        || !canvas.closest('.readerChapterContent,.renderTargetCanvasContainer')) continue;
+    const pages = enabled && readerPage() ? document.querySelectorAll('.readerChapterContent canvas,.renderTargetCanvasContainer canvas') : [];
+    for (const [index, canvas] of pages.entries()) {
+      const state = states.get(canvas);
+      if (!state) continue;
       stateFor(canvas);
       if (state.blocked || !state.glyphs.size) continue;
       const r = canvas.getBoundingClientRect(), css = getComputedStyle(canvas);
       if (!r.width || !r.height || ![r.left, r.top, r.width, r.height].every(finite)
-        || r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight
+        || r.right <= 0 || r.left >= innerWidth
         || css.visibility !== 'visible' || css.display === 'none' || css.opacity === '0') continue;
       if (state.dirty) {
         state.output = [...state.glyphs.values()].filter(g => g.x >= -.5 && g.y + g.height > 0 && g.x < canvas.width && g.y < canvas.height);
@@ -194,11 +211,18 @@
         if (signature !== state.outputSignature) { state.version++; state.outputSignature = signature; }
         state.dirty = false;
       }
-      canvases.push({ id: state.id, width: canvas.width, height: canvas.height,
+      canvases.push({ id: state.id, index, width: canvas.width, height: canvas.height,
         rect: { left: r.left, top: r.top, width: r.width, height: r.height },
         fontFamily: cssText(css.fontFamily, 500), glyphs: state.output || [], version: state.version });
     }
-    const signature = JSON.stringify([enabled, page, paragraphVersion, canvases.map(c => [c.id, c.width, c.height, c.rect, c.fontFamily, c.version])]);
+    // Keep adjoining vertical fragments across a viewport boundary. The
+    // isolated side tracks CSS translation and scaling without a bridge round trip.
+    if (canvases.length > MAX_VISIBLE) {
+      const distance = ({rect}) => Math.max(0, rect.top - innerHeight, -rect.top - rect.height);
+      canvases.sort((a,b) => distance(a) - distance(b)).length = MAX_VISIBLE;
+      canvases.sort((a,b) => a.index - b.index);
+    }
+    const signature = JSON.stringify([enabled, page, paragraphVersion, canvases.map(c => [c.id, c.index, c.width, c.height, c.fontFamily, c.version])]);
     if (!forceSnapshot && signature === lastSignature) return;
     forceSnapshot = false; lastSignature = signature;
     send({ type: 'snapshot', revision: ++revision, page, canvases, paragraphs: paragraphOutput });
@@ -264,13 +288,13 @@
       || event.data.type !== 'capture' || typeof event.data.enabled !== 'boolean') return;
     const next = event.data.enabled;
     if (!next) {
-      enabled = false; forgetAll(); clearTimeout(timer); timer = null; clearInterval(poll); poll = null;
+      enabled = false; forgetAll(); cancelAnimationFrame(timer); timer = null; clearInterval(poll); poll = null;
       forceSnapshot = true; publish();
     } else {
       enabled = true; forceSnapshot = true; reconcilePage();
       const source = document.getElementById('preRenderContent'); if (source) collectParagraphs(source);
-      if (poll === null) poll = setInterval(() => schedule(0), 1000);
-      schedule(0);
+      if (poll === null) poll = setInterval(schedule, 1000);
+      schedule();
     }
   });
   for (const type of ['resize', 'scroll', 'popstate', 'hashchange']) window.addEventListener(type, () => schedule(), { passive: true, capture: type === 'scroll' });

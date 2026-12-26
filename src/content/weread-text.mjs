@@ -49,6 +49,41 @@ function paragraphForLine(line,paragraphs) {
   return found;
 }
 
+function measuredGlyphs(raw,clipped) {
+  const ends=raw.advances;
+  if(clipped||!Array.isArray(ends)||ends.length!==raw.text.length||ends.at(-1)!==1||
+    !/^[a-z]{2,}$/iu.test(raw.text)||!ends.every((end,i)=>finite(end)&&end>(ends[i-1]??0)))return [raw];
+  return ends.map((end,i)=>{
+    const start=ends[i-1]??0;
+    return {...raw,text:raw.text[i],x:raw.x+raw.width*start,width:raw.width*(end-start),runStart:i===0,runEnd:end===1};
+  });
+}
+
+// A line wrap at a bitmap seam is evidence of continuity, not a complete
+// source paragraph. Never join columns, gaps, indents, clipped or missing pages.
+function attachFragments(scopes) {
+  function continues(a,b) {
+    if(a.fullContext||b.fullContext||a.source.url!==b.source.url||a.boundaries.end!=='canvas-end'||b.boundaries.start!=='canvas-start')return false;
+    const last=a.lines.at(-1),first=b.lines[0],em=last.rect.height;
+    const gap=b.page.top-a.page.bottom;
+    return b.order===a.order+1&&Math.abs(a.page.left-b.page.left)<em/2&&Math.abs(a.page.width-b.page.width)<em/2&&
+      Math.abs(gap)<=em&&a.page.bottom-last.rect.bottom<=em*1.5&&first.rect.top-b.page.top<=em*1.5&&
+      Math.abs(first.rect.height-em)<em*.2&&Math.abs(first.left-a.margin)<em*.5&&Math.abs(first.left-b.margin)<em*.5&&
+      !last.glyphs.at(-1).clipped&&!first.glyphs[0].clipped&&!/[.!?…。！？-]["'’”)]*\s*$/u.test(a.text);
+  }
+  for(let i=0;i<scopes.length;){
+    const start=i++;
+    while(i<scopes.length&&continues(scopes[i-1],scopes[i]))i++;
+    if(i===start+1)continue;
+    const parts=scopes.slice(start,i),text=parts.map(s=>norm(s.text)).join(' ');
+    let at=0;
+    for(const scope of parts){
+      const end=at+norm(scope.text).length;
+      scope.fragmentContext={text,start:at,end};at=end+1;
+    }
+  }
+}
+
 /** Build geometry-bounded paragraph fragments; no absent words or spaces are inferred. */
 export function buildWeReadScopes(canvases, source={}, paragraphs=source.paragraphs) {
   if (!Array.isArray(canvases)) return [];
@@ -56,7 +91,7 @@ export function buildWeReadScopes(canvases, source={}, paragraphs=source.paragra
   const ordered=canvases.slice(0,16).map((canvas,index)=>({canvas,index,rect:rectangle(canvas?.rect)}))
     .filter(item=>item.rect&&item.rect.width>0&&item.rect.height>0)
     .sort((a,b)=>Math.abs(a.rect.left-b.rect.left)>4?a.rect.left-b.rect.left:a.rect.top-b.rect.top||a.index-b.index);
-  for(const {canvas,index,rect} of ordered){
+  for(const [order,{canvas,index,rect}] of ordered.entries()){
     if (![canvas.width,canvas.height].every(n=>finite(n)&&n>0)||!Array.isArray(canvas.glyphs)||canvas.glyphs.length>LIMIT) continue;
     const rx=rect.width/canvas.width,ry=rect.height/canvas.height,glyphs=[];
     let invalid=false;
@@ -64,9 +99,12 @@ export function buildWeReadScopes(canvases, source={}, paragraphs=source.paragra
       if(!raw||typeof raw.text!=='string'||!raw.text.length||raw.text.length>1600||unsupportedText(raw.text)||
         ![raw.x,raw.y,raw.width,raw.height,raw.baseline].every(finite)||raw.width<0||raw.height<=0){invalid=true;break;}
       if(raw.x+raw.width<=0||raw.y+raw.height<=0||raw.x>=canvas.width||raw.y>=canvas.height) continue;
-      const glyphRect=rectangle({left:rect.left+raw.x*rx,top:rect.top+raw.y*ry,width:raw.width*rx,height:raw.height*ry});
-      glyphs.push({...raw,rect:glyphRect,cssBaseline:rect.top+raw.baseline*ry,
-        clipped:raw.x<-.5||raw.y<-.5||raw.x+raw.width>canvas.width+.5||raw.y+raw.height>canvas.height+.5});
+      const clipped=raw.x<-.5||raw.y<-.5||raw.x+raw.width>canvas.width+.5||raw.y+raw.height>canvas.height+.5;
+      if(glyphs.length+(raw.advances?raw.text.length:1)>LIMIT){invalid=true;break;}
+      for(const g of measuredGlyphs(raw,clipped)){
+        const glyphRect=rectangle({left:rect.left+g.x*rx,top:rect.top+g.y*ry,width:g.width*rx,height:g.height*ry});
+        glyphs.push({...g,rect:glyphRect,cssBaseline:rect.top+g.baseline*ry,clipped});
+      }
     }
     // A partially decoded canvas would silently join the words around a bad run.
     if(invalid||!glyphs.length) continue;
@@ -80,6 +118,14 @@ export function buildWeReadScopes(canvases, source={}, paragraphs=source.paragra
     for(const line of lines){line.glyphs.sort((a,b)=>a.rect.left-b.rect.left);line.rect=union(line.glyphs.map(g=>g.rect));line.left=line.glyphs.find(g=>/\S/u.test(g.text))?.rect.left??line.rect.left;line.sourceParagraph=paragraphForLine(line,authoritative);}
     const gaps=lines.slice(1).map((line,i)=>line.baseline-lines[i].baseline).filter(n=>n>0);
     const normalGap=median(gaps),normalLeft=Math.min(...lines.map(line=>line.left));
+    let pageSource=cleanSource;
+    if(source.horizontal&&cleanSource.url){
+      const heading=norm(lines[0].glyphs.map(g=>g.text).join(''));
+      const chapter=norm(canvas.chapter||source.chapter)||heading;
+      const url=new URL(cleanSource.url);
+      url.searchParams.set('cr_chapter',fingerprint(chapter));
+      pageSource={url:url.href,title:source.chapter||canvas.chapter?norm(`${cleanSource.title} ${chapter}`).slice(0,240):cleanSource.title};
+    }
     let paragraph=[],paragraphIndex=0,boundary='canvas-start';
     const flush=endBoundary=>{
       if(!paragraph.length)return;
@@ -91,8 +137,8 @@ export function buildWeReadScopes(canvases, source={}, paragraphs=source.paragra
         for(const glyph of line.glyphs){const mappedGlyph={...glyph,start:text.length,end:text.length+glyph.text.length};mapped.push(mappedGlyph);lineGlyphs.push(mappedGlyph);text+=glyph.text;}
         mappedLines.push({...line,start,end:text.length,glyphs:lineGlyphs});
       }
-      const canvasId=String(canvas.id??index),id='weread-'+fingerprint(JSON.stringify([cleanSource.url,canvasId,paragraphIndex++,text]));
-      const scope={id,canvasId,text,glyphs:mapped,lines:mappedLines,rect:union(mapped.map(g=>g.rect)),source:cleanSource,
+      const canvasId=String(canvas.id??index),id='weread-'+fingerprint(JSON.stringify([pageSource.url,canvasId,paragraphIndex++,text]));
+      const scope={id,canvasId,text,glyphs:mapped,lines:mappedLines,rect:union(mapped.map(g=>g.rect)),source:pageSource,page:rect,order,margin:normalLeft,
         partial:true,boundaries:{start:boundary,end:endBoundary},contextStatus:'visible-fragment'};
       attachParagraph(scope,authoritative);scopes.push(scope);
       paragraph=[];boundary=endBoundary;
@@ -110,6 +156,7 @@ export function buildWeReadScopes(canvases, source={}, paragraphs=source.paragra
     }
     flush('canvas-end');
   }
+  attachFragments(scopes);
   return scopes;
 }
 
@@ -117,7 +164,7 @@ function validRange(scope, start, end) {
   return !!scope&&typeof scope.text==='string'&&Number.isInteger(start)&&Number.isInteger(end)&&start>=0&&end>start&&end<=scope.text.length;
 }
 
-/** Exact per-line rectangles; a partial multi-character drawing run is unknown. */
+/** Measured Latin runs have character boundaries. Other runs remain indivisible. */
 export function rectsForWeReadRange(scope, start, end) {
   if(!validRange(scope,start,end))return [];
   const glyphs=scope.glyphs.filter(g=>g.start<end&&g.end>start);
@@ -163,9 +210,17 @@ function candidatesForRect(scopes,rect) {
   // Native DOM widths are quantized to CSS pixels independently of the canvas
   // scale. Prefer the half-pixel precision tier when available; at narrow widths
   // a shifted neighbouring substring can otherwise fit the broad 1px allowance.
-  // Multiple precise candidates remain ambiguous, never a lexical best guess.
   const precise=candidates.filter(candidate=>candidate.widthError<=.5);
-  return precise.length?precise:candidates;
+  const tier=precise.length?precise:candidates;
+  const snapped=tier.filter(c=>c.glyphs[0].runStart!==false&&c.glyphs.at(-1).runEnd!==false);
+  if(snapped.length)return snapped;
+  // Equal-width letters inside one measured run can both fall in the native
+  // translation tolerance. Use the closest advance only within that run;
+  // ties, separate draws and overlapping pages remain ambiguous.
+  const run=tier[0]?.glyphs[0].advances;
+  if(!run||tier.length<2||!tier.every(c=>c.scopeIndex===tier[0].scopeIndex&&c.glyphs.every(g=>g.advances===run)))return tier;
+  const distance=Math.min(...tier.map(c=>Math.abs(c.dx)));
+  return tier.filter(c=>Math.abs(c.dx)===distance);
 }
 
 /** Native selection rectangles must identify one uninterrupted glyph sequence. */
@@ -197,9 +252,10 @@ export function selectionFromWeReadRects(scopes, selectionRects) {
 }
 
 function mappedContext(scope,start,end) {
-  if(scope.fullContext){
+  const context=scope.fullContext||scope.fragmentContext;
+  if(context){
     const prefix=scope.text.slice(0,start),at=norm(prefix).length+(/\s$/u.test(prefix)&&norm(prefix)?1:0);
-    return {text:scope.fullContext.text,start:scope.fullContext.start+at,end:scope.fullContext.start+at+norm(scope.text.slice(start,end)).length};
+    return {text:context.text,start:context.start+at,end:context.start+at+norm(scope.text.slice(start,end)).length};
   }
   if(!scope.parts)return null;
   const first=scope.parts.find(p=>p.start<=start&&p.end>start),last=scope.parts.find(p=>p.start<end&&p.end>=end);
@@ -217,14 +273,17 @@ function mappedContext(scope,start,end) {
 /** Project a saved full-paragraph occurrence back onto its captured page fragment. */
 export function locateWeReadRequest(scopes,request) {
   if(!Array.isArray(scopes)||!request)return null;
-  if(request.source?.url&&scopes.some(scope=>scope.source.url!==safeUrl(request.source.url)))return null;
+  if(request.source?.url){
+    const url=safeUrl(request.source.url);
+    scopes=scopes.filter(s=>s.source.url===url);
+  }
   const found=[];
   for(const scope of scopes){
-    if(request.source?.url&&safeUrl(request.source.url)!==scope.source.url)continue;
-    if(!scope.fullContext){const match=locateOccurrence(scope.text,request);if(match&&rectsForWeReadRange(scope,match.start,match.end).length)found.push({scope,...match});continue;}
-    const match=locateOccurrence(scope.fullContext.text,request),map=normalizeMap(scope.text);
-    if(!match||match.start<scope.fullContext.start||match.end>scope.fullContext.end)continue;
-    const start=map.starts[match.start-scope.fullContext.start],end=map.ends[match.end-scope.fullContext.start-1];
+    const context=scope.fullContext||scope.fragmentContext;
+    if(!context){const match=locateOccurrence(scope.text,request);if(match&&rectsForWeReadRange(scope,match.start,match.end).length)found.push({scope,...match});continue;}
+    const match=locateOccurrence(context.text,request),map=normalizeMap(scope.text);
+    if(!match||match.start<context.start||match.end>context.end)continue;
+    const start=map.starts[match.start-context.start],end=map.ends[match.end-context.start-1];
     if(rectsForWeReadRange(scope,start,end).length)found.push({scope,start,end});
   }
   if(found.length===1)return found[0];

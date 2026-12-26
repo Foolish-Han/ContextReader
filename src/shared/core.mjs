@@ -123,6 +123,15 @@ export function extractSentence(text,start,end,maxLen=2200) {
   let lo=first.index,hi=last.index+last.segment.length;
   while(lo>0&&isFalseSentenceBreak(input,lo))lo=segments.containing(lo-1).index;
   while(hi<length&&isFalseSentenceBreak(input,hi)){const next=segments.containing(hi);hi=next.index+next.segment.length;}
+  // Some books omit the space after sentence punctuation. Split inside the
+  // touched segments only; keep offsets in the original string and respect titles.
+  const firstBoundary=lo;
+  for(const match of input.slice(lo,hi).matchAll(/[.!?](?=[A-Z][a-z])/gu)){
+    const boundary=firstBoundary+match.index+1;
+    if(isFalseSentenceBreak(input,boundary)||/(?:https?:\/\/|www\.|@)\S*$/iu.test(input.slice(lo,boundary)))continue;
+    if(boundary<=from)lo=boundary;
+    else if(boundary>=to){hi=boundary;break;}
+  }
   if(hi-lo>limit){lo=Math.max(lo,Math.min(hi-limit,from-Math.floor((limit-(to-from))/2)));hi=lo+limit;}
   return norm(input.slice(lo,hi));
 }
@@ -203,7 +212,10 @@ export function passageCandidateRequest(snippet,candidate){
 export function errorText(error) { return String(error?.message || error || '请求未完成。').replace(/(?:sk-[\w-]{8,}|Bearer\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+)/gi, '[已隐藏]').slice(0, 500); }
 export function sourceLabel(source) {
   if(isZoteroSourceUrl(source?.url))return norm(source?.title)||'Zotero 文献';
-  try { return new URL(source.url).hostname.replace(/^www\./, ''); } catch { return source?.title || '原文'; }
+  try {
+    const host=new URL(source.url).hostname;
+    return X_HOSTS.has(host)?'x.com':host.replace(/^www\./, '');
+  } catch { return source?.title || '原文'; }
 }
 export function emptyLibrary() { return { version: VERSION, entries: [], contexts: [], snippets: [] }; }
 export function expressionKind(expression){

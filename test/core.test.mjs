@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeMatcher,contextKey,sanitizeRequest,providerIdentity,safeUrl,validateEndpoint,escapeHtml,emptyLibrary,surroundings,normalizeIpa,cleanPronunciationUncertainty,extractSentence,canonicalizeSourceUrl,equivalentOrigin,matchRetainedTokens } from '../src/shared/core.mjs';
+import { makeMatcher,contextKey,sanitizeRequest,providerIdentity,safeUrl,validateEndpoint,escapeHtml,emptyLibrary,surroundings,normalizeIpa,cleanPronunciationUncertainty,extractSentence,canonicalizeSourceUrl,equivalentOrigin,matchRetainedTokens,sourceLabel } from '../src/shared/core.mjs';
 import { createRepository } from '../src/shared/store.mjs';
 import { parseResult } from '../src/shared/model.mjs';
 const request=sanitizeRequest({kind:'term',selected:'honed',sentence:'Her skills can be honed.',context:'Her skills can be honed.',source:{url:'https://example.com/post?utm_source=test',title:'Example'}});
@@ -110,6 +110,17 @@ test('sentence selection merges abbreviations, initials and numbers without swal
  assert.equal(extractSentence(paragraph,paragraph.indexOf('Next'),paragraph.length),'Next paragraph.');
 });
 
+test('tight book punctuation respects titles and sentence boundaries without changing offsets',()=>{
+ const text='Mr.Bennet told his wife.However,Mrs.Long disagreed!Then they left.';
+ const sentence=pick=>extractSentence(text,text.indexOf(pick),text.indexOf(pick)+pick.length);
+ assert.equal(sentence('Bennet'),'Mr.Bennet told his wife.');
+ assert.equal(sentence('Long'),'However,Mrs.Long disagreed!');
+ assert.equal(sentence('wife.However'),'Mr.Bennet told his wife.However,Mrs.Long disagreed!');
+ assert.equal(sentence('Then'),'Then they left.');
+ const technical='See e.g.Example 3.14 in the U.S.Senate at https://www.Example.org.';
+ assert.equal(extractSentence(technical,technical.indexOf('Senate'),technical.indexOf('Senate')+6),technical);
+});
+
 test('sentence selection spans exactly the touched sentences and bounds long text around the actual selection',()=>{
  const block='First sentence. A second claim is here. Now the third! The fourth ends.';
  const start=block.indexOf('claim'),end=block.indexOf('third')+5;
@@ -125,6 +136,7 @@ test('sentence selection spans exactly the touched sentences and bounds long tex
 
 test('source URLs canonicalize X post identity without changing existing cache or origin rules',()=>{
  for(const host of ['x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com'])for(const suffix of ['','/','/photo/1','/video/2/','/analytics','/quotes','/likes','/retweets']){
+  assert.equal(sourceLabel({url:`https://${host}/home`}), 'x.com');
   assert.equal(canonicalizeSourceUrl(`https://${host}/Alice/status/123${suffix}?s=20&t=share#media`),'https://x.com/alice/status/123');
   assert.ok(equivalentOrigin(`https://${host}/home`,'https://x.com/alice/status/123'));
  }

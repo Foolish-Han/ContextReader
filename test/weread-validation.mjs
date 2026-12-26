@@ -95,6 +95,108 @@ async function snapshot(name){const path=join(out,name+'.png');await page.screen
 async function noToolbarOverlap(){const [a,b]=await Promise.all([page.locator('#context-reader-host').boundingBox(),page.locator('[data-wr-role="selectionToolbar"]').boundingBox()]);assert.ok(a&&b);assert.ok(a.x+a.width<=b.x||b.x+b.width<=a.x||a.y+a.height<=b.y||b.y+b.height<=a.y,'ContextReader must leave the native toolbar uncovered');}
 async function settledCard(){await page.locator('#context-reader-host').evaluate(async host=>{let last='',stable=0;for(let n=0;n<120;n++){await new Promise(requestAnimationFrame);const r=host.getBoundingClientRect(),next=[r.x,r.y,r.width,r.height].join(',');stable=next===last?stable+1:0;last=next;if(stable>=6)return;}throw new Error('Reader card geometry did not settle');});}
 async function notifyPage(){await library.evaluate(async()=>{const tabs=await chrome.tabs.query({url:'https://weread.qq.com/*'});await Promise.all(tabs.map(t=>chrome.tabs.sendMessage(t.id,{type:'CR_INDEX_CHANGED'})));chrome.runtime.sendMessage({type:'CR_LIBRARY_CHANGED'}).catch(()=>{});});}
+async function verifyLayout(){
+ await page.evaluate(()=>{
+  document.body.style.minHeight='2100px';
+  const ranges=[...CSS.highlights.get('context-reader-known')].filter(r=>r.toString()==='fortune');
+  window.originalWords=ranges.map(r=>({range:r,node:r.startContainer}));
+ });
+ const check=async()=>page.evaluate(async()=>{
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  const ranges=[...CSS.highlights.get('context-reader-known')].filter(r=>r.toString()==='fortune');
+  return originalWords.map(({node,range},i)=>{
+   const canvas=document.querySelectorAll('canvas')[i],rect=canvas.getBoundingClientRect();
+   return {stable:node===ranges[i]?.startContainer&&node.isConnected&&range.toString()==='fortune',
+    aligned:Math.abs(ranges[i].getBoundingClientRect().top-rect.top-(i?60:136)+10)<6,
+    heights:[...ranges[i].getClientRects()].map(r=>Math.round(r.height))};
+  });
+ });
+ await page.evaluate(()=>scrollBy(0,350));
+ for(const word of await check()){assert.ok(word.stable&&word.aligned);assert.equal(word.heights.length,1);}
+ await page.setViewportSize({width:960,height:720});
+ for(const word of await check())assert.ok(word.stable&&word.aligned);
+ await page.evaluate(()=>scrollTo(0,0));await page.setViewportSize({width:1480,height:1000});
+ for(const word of await check())assert.ok(word.stable&&word.aligned);
+ await nativeDrag('fortune');await card();
+ const side=await page.locator('#context-reader-host').boundingBox(),last=await page.locator('canvas').last().boundingBox();
+ assert.ok(side.x>=last.x+last.width,'the empty right margin is preferred over the next lines');
+ await page.keyboard.press('Escape');await page.locator('#context-reader-host').waitFor({state:'detached'});
+ assert.ok(await page.locator('.wr_selection').count());
+ assert.equal(await page.locator('#context-reader-weread-text').evaluate(el=>getComputedStyle(el).opacity),'1');
+ await dismissNative();
+ await page.setViewportSize({width:1280,height:1000});
+ await page.evaluate(()=>document.body.style.removeProperty('min-height'));
+ pass('scroll and responsive reflow preserve live word nodes, single-height ranges, sidebar placement and visible marks after Escape');
+}
+
+async function verifyHorizontal(){
+ page=await context.newPage();
+ await page.addInitScript(extensionOrigin=>{
+  if(location.origin===extensionOrigin)window.addEventListener('message',e=>{
+   if(e.source===parent&&e.data.type==='cr-init')window.cardRequest=e.data.payload.request;
+  });
+ },origin);
+ await page.goto(fixtureUrl);
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);
+ await page.evaluate(()=>{
+  document.querySelector('#preRenderContainer').remove();
+  document.body.classList.add('wr_horizontalReader','wr_whiteTheme');
+  document.body.style.cssText='color:rgb(238,240,244);background:transparent';
+  const chapter=document.createElement('div');chapter.className='readerCatalog_list_item_selected';chapter.textContent='Chapter One';document.body.append(chapter);
+  fixture.glyphs=[];
+  for(const canvas of document.querySelectorAll('canvas')){
+   canvas.style.display='none';canvas.width=canvas.width;
+   const ctx=canvas.getContext('2d');ctx.scale(2,2);ctx.font='20px Georgia';ctx.textBaseline='middle';
+   if(canvas!==document.querySelector('canvas')){
+    canvas.style.fontFamily='monospace';ctx.font='20px "Unloaded book face"';
+   }
+   let x=28;
+   for(const text of ['A',' ','littl','e',' ','fi','e','l','d',' ','f','o','r','t','u','n','e','.']){
+    ctx.fillText(text,x,60);const width=ctx.measureText(text).width;fixture.glyphs.push({canvas,text,x,y:60,width});x+=width;
+   }
+  }
+  for(let i=0;i<24;i++){
+   const probe=document.createElement('canvas').getContext('2d');probe.font='14px Arial';probe.fillText('abcdefghijklmnopqrstuvwxyz',0,10);probe.fillRect(0,0,20,20);
+  }
+ });
+ await page.waitForFunction(()=>!document.querySelector('[data-cr-weread-glyph]'));
+ await page.evaluate(()=>document.querySelectorAll('canvas').forEach(c=>c.style.removeProperty('display')));
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')||[]].filter(r=>r.toString()==='fortune').length===2);
+ assert.equal(await page.locator('[data-cr-weread-canvas]').count(),2);
+ const widths=await page.evaluate(()=>{
+  const marks=[...CSS.highlights.get('context-reader-known')].filter(r=>r.toString()==='fortune');
+  return [...document.querySelectorAll('canvas')].map(canvas=>{
+   const run=fixture.glyphs.filter(g=>g.canvas===canvas).slice(-8,-1).map(nativeRect);
+   const mirror=marks.map(r=>r.getBoundingClientRect()).find(r=>Math.abs(r.left-run[0].left)<1);
+   return [mirror.width,run.at(-1).right-run[0].left];
+  });
+ });
+ for(const [mirror,native] of widths)assert.ok(Math.abs(mirror-native)<1,`word width ${mirror} must match canvas ${native} even with a missing font`);
+ const selectRun=async()=>{
+  const box=await page.evaluate(()=>nativeRect(fixture.glyphs.find(g=>g.text==='littl')));
+  await page.mouse.move(box.left+1,box.top+10);await page.mouse.down();
+  await page.mouse.move(box.left+box.width/2,box.top+10,{steps:8});await page.mouse.up();
+  const frame=await card();assert.equal(await frame.locator('.selection-preview').innerText(),'little');
+  await frame.getByText('已补全选区里截断的词。',{exact:true}).waitFor();
+  const request=await frame.evaluate(()=>window.cardRequest);await closeCard();await dismissNative();return request;
+ };
+ const first=await selectRun();assert.match(first.source.title,/Chapter One/);assert.equal(first.context,'A little field fortune.');
+ await page.evaluate(()=>document.querySelector('.readerCatalog_list_item_selected').textContent='Chapter Two');
+ const second=await selectRun();assert.notEqual(first.source.url,second.source.url);assert.equal(page.url(),fixtureUrl);
+ const color=await page.evaluate(()=>getComputedStyle(document.body,'::highlight(context-reader-known)').backgroundColor);
+ await page.evaluate(()=>{document.body.classList.remove('wr_whiteTheme');document.querySelector('main').style.backgroundColor='rgb(16,17,18)';});
+ await page.waitForFunction(light=>getComputedStyle(document.body,'::highlight(context-reader-known)').backgroundColor!==light,color);
+ await page.evaluate(()=>{
+  const panel=document.createElement('div');panel.className='wr_float_panel_container';
+  panel.innerHTML='<div class="reader_float_panel_reviewDetail" style="position:fixed;top:380px;left:30px;background:white;color:black;font:24px Georgia"><span id="review-word">fortune</span></div>';
+  document.body.append(panel);
+ });
+ await page.waitForFunction(()=>[...CSS.highlights.get('context-reader-known')].some(r=>r.startContainer.parentElement.id==='review-word'));
+ await page.locator('#review-word').hover();const frame=await card();await frame.locator('.term-title').filter({hasText:'fortune'}).waitFor();
+ await closeCard();await page.close();
+ pass('prepainted dual columns survive detached font probes; merged run snaps to a word, chapter anchors, white-theme sampling and read-only review hover stay distinct');
+}
+
 async function waitSaved(){
  await Promise.race([learningRequest,new Promise((_,reject)=>{const timer=setTimeout(()=>reject(new Error('Learning request did not reach synthetic service')),30000);timer.unref();})]);
  // Await each RPC before testing its result, rather than a truthy Promise.
@@ -104,7 +206,9 @@ async function waitSaved(){
 }
 
 try{
- context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:1000},deviceScaleFactor:2,args:['--load-extension='+extension,'--disable-extensions-except='+extension]});
+ // The extension card runs in a separate renderer. Emulating DPR on just
+ // the tab gives it half the correct viewport on a 1x headless display.
+ context=await chromium.launchPersistentContext(join(out,'profile'),{channel:'chromium',headless:true,ignoreDefaultArgs:['--disable-extensions'],viewport:{width:1280,height:1000},deviceScaleFactor:2,args:['--force-device-scale-factor=2','--load-extension='+extension,'--disable-extensions-except='+extension]});
  context.on('page',p=>p.on('pageerror',e=>report.errors.push(e.message)));
  await context.route('**/api.openai.com/**',route=>route.abort());
  if(!live)await context.route('https://weread.qq.com/**',route=>route.fulfill({status:200,contentType:'text/html;charset=utf-8',body:fixture}));
@@ -136,6 +240,7 @@ try{
  await closeCard();await dismissNative();let marks=await page.evaluate(mirrorMarks);assert.ok(marks.length>=1);if(!live)assert.equal(marks.length,2);report.markCount=marks.length;
  const r=marks[0].rect;await page.mouse.move(r.x+r.width/2,r.y+r.height/2);frame=await card();await frame.locator('.term-title').filter({hasText:'fortune'}).waitFor();assert.equal(calls,2);pass('saved words highlight and hover reads the existing card with zero inference');await snapshot('saved-hover');await closeCard();
  if(!live){
+  await verifyLayout();
   await nativeDrag('fortune');await card();await page.locator('[data-wr-role="selectionToolbar"] .underlineBg').click();assert.equal(await page.evaluate(()=>window.fixture.nativeMarks),1);await page.locator('#context-reader-host').waitFor({state:'detached'});assert.equal(calls,2);pass('native marker handler runs unchanged and dismisses the ContextReader card');
   await nativeDrag('fortune');await card();await page.locator('[data-wr-role="selectionToolbar"] .review').click();await page.locator('#context-reader-host').waitFor({state:'detached'});const editor=page.locator('.reader_float_review_writer_editor_textarea');await editor.fill('Native draft survives background updates');await notifyPage();assert.equal(await editor.inputValue(),'Native draft survives background updates');assert.equal(await page.evaluate(()=>window.fixture.nativeThoughts),1);await page.locator('#close-native-writer').click();assert.equal(calls,2);pass('native thought editor keeps focus and draft through background updates without any note submission');
   await rpc('CR_IMPORT',{version:1,entries:[{id:'phrase-fixture',canonical:'follow a phrase',aliases:[],kind:'phrase',baseMeanings:['合成短语']}],contexts:[],snippets:[]});
@@ -148,6 +253,7 @@ try{
   // A fresh navigation per viewport/theme tests the real reading path without
   // changing DevTools device metrics on a previously active cross-process card.
   await page.close();
+  await verifyHorizontal();
   for(const colorScheme of ['light','dark'])for(const width of [1280,390]){
     await library.evaluate(appearance=>chrome.storage.local.set({appearance}),colorScheme);
     page=await context.newPage();
