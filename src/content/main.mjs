@@ -265,12 +265,14 @@ import {getWeReadAdapter} from './weread.mjs';
     }
     if(message.type==='cr-pin')pinCard();
     if(message.type==='cr-shortcuts'&&message.layer===activeLayerIndex)cardKeys=message.active?message:null;
-    if(message.type==='cr-jump')jumpRelative(message.direction);
     if(message.type==='cr-switch-layer')switchLayer(message.index);
     if(message.type==='cr-background'){pinned=false;window.getSelection()?.removeAllRanges();}
-    // Let the out-of-process iframe finish dispatching the closing click
-    // before detaching its input target. Never close a replacement card.
-    if(message.type==='cr-close')requestAnimationFrame(()=>{if(event.source===frame?.contentWindow)close();});
+    // Finish the cross-process click or key event before replacing its target.
+    if(message.type==='cr-close'||message.type==='cr-jump')requestAnimationFrame(()=>{
+      if(event.source!==frame?.contentWindow)return;
+      if(message.type==='cr-jump')jumpRelative(message.direction);
+      else close();
+    });
   });
   function selectionPayload(text,range,kind){
     if(weread?.containsRange(range)){const request=weread.requestForRange(range,kind);if(request)return request;}

@@ -164,9 +164,11 @@ async function verifyLayeredReading(library){
  await close(frame);
  frame=await hover('rolling');
  await frame.getByRole('heading',{name:'roll out',exact:true}).waitFor();
- const replaced=page.waitForEvent('framenavigated',{predicate:f=>isCardFrame(f)&&f!==frame});
- const wordPoint=await point('out');await page.mouse.move(wordPoint.x,wordPoint.y);
- await replaced;
+ const wordPoint=await point('out');
+ await Promise.all([
+  page.waitForEvent('framenavigated',{predicate:f=>isCardFrame(f)&&f!==frame,timeout:15000}),
+  page.mouse.move(wordPoint.x,wordPoint.y),
+ ]);
  frame=await waitCardFrame(page);await frame.getByRole('heading',{name:'out',exact:true}).waitFor();
  assert.equal(await pills(frame).first().getAttribute('aria-pressed'),'true');
  await close(frame);
@@ -686,8 +688,14 @@ async function verifyRecurrence(library){
  await clickFrameControl(page,card,'#undo-stage');await page.waitForFunction(()=>CSS.highlights.get('context-reader-dimmed')?.size===4);
  await clickFrameControl(page,card,'[data-stage=active]');await page.waitForFunction(()=>CSS.highlights.get('context-reader-dimmed')?.size===2);
  const jump=async key=>{
-  const detached=page.waitForEvent('framedetached',{predicate:f=>f===card});
-  await page.keyboard.press(key);await detached;
+  // Clicking a button doesn't focus it on every platform. Exercise the iframe path explicitly.
+  const button=card.locator('[data-stage=active][aria-pressed=true]');
+  await button.focus();
+  assert.ok(await button.evaluate(el=>document.hasFocus()&&document.activeElement===el),key+' starts inside the card');
+  await Promise.all([
+   page.waitForEvent('framedetached',{predicate:f=>f===card,timeout:15000}),
+   page.keyboard.press(key),
+  ]);
   return waitCardFrame(page);
  };
  card=await jump('Alt+j');await card.locator('.term-title').filter({hasText:'boil down to'}).waitFor();
@@ -699,6 +707,8 @@ async function verifyRecurrence(library){
  assert.ok(hit.height>hit.viewport&&hit.top>=0&&hit.bottom<=hit.viewport,JSON.stringify(hit));
  pass('Alt+J keeps the matched range in view inside a tall paragraph with reduced motion');
  card=await jump('Alt+k');await card.locator('#reveal').waitFor();
+ assert.equal(await card.locator('.term-title').innerText(),'pick up');
+ pass('Alt+J and Alt+K from a focused card button navigate the owning page in both directions');
  await settleFrame(page,card);await card.locator('#reveal').hover();
  await card.locator('.context-meaning').waitFor();
  await page.keyboard.press('Escape');await page.locator('#context-reader-host').waitFor({state:'detached'});

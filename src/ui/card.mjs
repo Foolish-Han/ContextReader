@@ -104,8 +104,16 @@ root.addEventListener('pointerleave',()=>{if(interactionActive)finishInteraction
 document.addEventListener('pointerup',finishInteraction,{capture:true});
 document.addEventListener('pointercancel',finishInteraction,{capture:true});
 root.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)&&event.target.closest('button,summary'))beginInteraction();},{capture:true});
-document.addEventListener('keyup',event=>{if(['Enter',' '].includes(event.key))finishInteraction();},{capture:true});
-window.addEventListener('blur',finishInteraction);
+// A jump replaces this iframe. Keep it alive for both halves of the trusted key press.
+let jumpKey;
+document.addEventListener('keyup',event=>{
+  if(['Enter',' '].includes(event.key))finishInteraction();
+  if(!event.isTrusted||!jumpKey||event.code!==jumpKey)return;
+  jumpKey=null;
+  if(!event.isComposing&&event.keyCode!==229&&!editing(event.target))
+    parentMessage('cr-jump',{direction:event.code==='KeyJ'?1:-1});
+},{capture:true});
+window.addEventListener('blur',()=>{jumpKey=null;finishInteraction();});
 
 function naturalHeight(){
   const bodyH=Math.ceil(document.body.getBoundingClientRect().height);
@@ -127,7 +135,7 @@ document.addEventListener('keydown',event=>{
   if(event.ctrlKey||event.metaKey||editing(event.target))return;
   if(event.altKey){
     if(!event.shiftKey&&['KeyJ','KeyK'].includes(event.code)){
-      event.preventDefault();parentMessage('cr-jump',{direction:event.code==='KeyJ'?1:-1});
+      event.preventDefault();jumpKey=event.code;
     }
     return;
   }
