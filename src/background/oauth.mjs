@@ -9,7 +9,54 @@ const LOCAL='chatgptAccounts',SESSION='chatgptSession';
 const JWKS_CACHE_MS=600000,JWKS_COOLDOWN_MS=30000;
 const failure=(code,message)=>Object.assign(new Error(message),{code});
 const random=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
-const publicError=error=>({code:error.code||'connection_error',message:({access_denied:'本次登录或订阅授权未获允许。',invalid_grant:'授权已失效，请重新登录。',cancelled:'本次登录已取消。',account_mismatch:'登录账号与所选账号不同，请选择原账号或添加账号。',expired:'登录已超时，请重新登录。',invalid_id_token:'无法验证 ChatGPT 身份，请重新登录。',identity_verification_unavailable:'暂时无法读取 OpenAI 身份验证密钥，请检查网络或代理后重试。',network_error:'无法连接 OpenAI，请检查网络或代理后重试。',loopback_unavailable:'本机回调端口 43821 已被占用，请关闭冲突程序后重试。'})[error.code]||'ChatGPT 连接未完成，请重试登录。'});
+const messages={
+ access_denied:'授权页面未允许本次请求，请重新登录并允许授权。',invalid_grant:'授权已失效，请从设置重新登录。',
+ cancelled:'本次登录已取消。',account_mismatch:'登录账号与所选账号不同，请切回原账号或在设置中添加账号。',
+ expired:'授权已超时，请回到设置重新发起。',interrupted:'授权被中断，请回到设置重新发起。',
+ invalid_id_token:'无法验证 ChatGPT 身份，请重新登录。',identity_verification_unavailable:'无法读取身份验证密钥，请检查网络或代理能否访问 auth.openai.com。',
+ network_error:'无法连接 OpenAI，请检查网络或代理能否访问 auth.openai.com。',
+ loopback_unavailable:'本机回调端口 43821 已被占用，请关闭冲突程序后重试。',
+ invalid_response:'未收到有效的授权回执，请重新登录。',service_error:'授权服务暂时不可用，请稍后重新登录。',
+ connection_error:'连接未完成，请返回设置重新登录。',credential_storage_unavailable:'无法保存本机凭据，请检查设备存储后重试。',
+};
+function publicError(error,provider='chatgpt'){
+ const code=typeof error?.code==='string'&&Object.hasOwn(messages,error.code)?error.code:'connection_error';
+ const message=provider==='openrouter'&&code==='network_error'?'请检查网络或代理能否访问 openrouter.ai。':
+  provider==='openrouter'&&code==='loopback_unavailable'?'无法启动本机回调监听，请检查本机网络权限后重试。':messages[code];
+ return {code,message};
+}
+
+// Never serialize an authorization attempt, profile, or upstream error into a receipt.
+function createResults(storage,now){
+ const slot='lastOAuthResult';
+ let queue=Promise.resolve();
+ function receipt(value){
+  const valid=['chatgpt','openrouter'].includes(value?.provider)&&['pending','complete','error','cancelled'].includes(value.status)&&Number.isFinite(value.completedAt)&&value.completedAt+900000>now();
+  const provider=valid?value.provider:'',status=valid?value.status:'idle';
+  const email=status==='complete'&&provider==='chatgpt'&&typeof value.email==='string'&&/^[^\s@<>]+@[^\s@<>]+$/.test(value.email)?value.email:'';
+  const error=status==='error'||status==='cancelled'?publicError({code:value.errorCode},provider):null;
+  return {provider,status,sharing:status==='complete'&&value.sharing===true,email,
+    label:provider==='chatgpt'?'ChatGPT':provider==='openrouter'?'OpenRouter':'',
+    errorCode:error?.code||'',errorMessage:error?.message||'',completedAt:valid?value.completedAt:0};
+ }
+ async function read(){
+  const value=(await storage.get(slot))[slot];
+  const result=receipt(value);
+  if(result.status==='pending'&&result.completedAt+600000<=now())return receipt({...result,status:'error',errorCode:'expired'});
+  return result;
+ }
+ const set=(provider,status,fields={})=>storage.set({[slot]:receipt({...fields,provider,status,completedAt:now()})});
+ function begin(provider){
+  const next=queue.then(async()=>{
+   const current=await read();
+   if(current.status==='pending'&&current.provider!==provider)throw failure('connection_busy','另一个登录正在进行，请先完成或取消。');
+   await set(provider,'pending');
+  });
+  queue=next.catch(()=>{});
+  return next;
+ }
+ return {read,set,begin,clear:()=>storage.set({[slot]:null})};
+}
 
 export function createOAuth({
   localStorage,
@@ -27,6 +74,7 @@ export function createOAuth({
   ResponseCtor=globalThis.Response,
 }={}){
  const refreshes=new Map(),keys=new Map();
+ const results=createResults(sessionStorage,now);
  let discoveryPromise,serial=Promise.resolve(),activeExchange=false,controller,activeAttemptId,migration;
  const exclusive=fn=>{const next=serial.then(fn);serial=next.catch(()=>{});return next;};
  const local=async()=>({profiles:[],...(await localStorage.get(LOCAL))[LOCAL]});
@@ -115,6 +163,8 @@ export function createOAuth({
  async function state(){return snapshot(await local(),await session());}
  async function begin(input={}){return exclusive(async()=>{
   const current=await session();if(current.attempt?.status==='pending'&&current.attempt.created+600000>now())throw failure('connection_busy','另一个登录正在进行，请先完成或取消。');
+  await results.begin('chatgpt');
+  try{
   const meta=await local(),previous=meta.profiles.find(p=>p.id===input.profileId);
   if(input.profileId&&!previous)throw failure('account_mismatch','所选账号已不存在，请添加账号。');
   meta.hostId||='urn:uuid:'+crypto.randomUUID();await saveLocal(meta);
@@ -128,6 +178,7 @@ export function createOAuth({
   current.attempt={id,status:'pending',created:now(),tabId:handle.tabId,profileId:previous?.id||crypto.randomUUID(),clientId:previous?.clientId,subject:previous?.subject,verifier,nonce};await saveSession(current);
   try{if(handle.navigate)await handle.navigate(url.href);}catch(error){delete current.attempt;await saveSession(current);await closeAuth(handle.tabId).catch(()=>{});throw error;}
   return {attemptId:id};
+  }catch(error){await results.set('chatgpt','error',{errorCode:error.code});throw error;}
  });}
  async function callback(details){
   if(details.type!=='main_frame'||details.frameId!==0)return false;
@@ -154,7 +205,11 @@ export function createOAuth({
     controller.signal.throwIfAborted();
     Object.assign(profile,{subject:connection.subject,identity:connection.identity,label:connection.identity.email||connection.identity.name||'ChatGPT 账号'});meta.selected=profile.id;
     current.connections[profile.id]=connection;current.attempt.status='complete';await saveSession(current);await saveLocal(meta);
-   }catch(error){current.attempt.status=error.code==='cancelled'?'cancelled':'error';current.attempt.error=publicError(error);await saveSession(current);}
+    await results.set('chatgpt','complete',{email:connection.identity.email,sharing:connection.scopes.includes('chatgpt.tokens.use.direct')});
+   }catch(error){
+    current.attempt.status=error.code==='cancelled'?'cancelled':'error';current.attempt.error=publicError(error);await saveSession(current);
+    await results.set('chatgpt',current.attempt.status,{errorCode:current.attempt.error.code});
+   }
    finally{activeExchange=false;activeAttemptId=undefined;controller=undefined;}
    return true;
   });
@@ -162,15 +217,23 @@ export function createOAuth({
  async function poll(id){return exclusive(async()=>{
   const current=await session(),attempt=current.attempt;if(!attempt||attempt.id!==id)return {status:'expired'};
   if((attempt.status==='pending'&&attempt.created+600000<=now())||(attempt.status==='exchanging'&&!activeExchange)){
-   current.attempt={id:attempt.id,status:'error',error:{code:'interrupted',message:'登录已超时或被中断，请重新登录。'}};await saveSession(current);
+   const code=attempt.status==='pending'?'expired':'interrupted';
+   current.attempt={id:attempt.id,status:'error',error:publicError({code})};await saveSession(current);
+   await results.set('chatgpt','error',{errorCode:code});
   }
   const result=current.attempt;return {status:result.status==='exchanging'?'pending':result.status,...(result.error?{error:result.error}:{}),...(result.status==='complete'?{session:(await state()).session}:{})};
  });}
  async function cancel(id){if(activeAttemptId===id)controller?.abort();return exclusive(async()=>{
-  const current=await session();if(current.attempt?.id===id){const tabId=current.attempt.tabId;current.attempt={id,status:'cancelled'};await saveSession(current);if(tabId!==undefined)await closeAuth(tabId).catch(()=>{});}return {cancelled:true};
+  const current=await session();
+  if(current.attempt?.id===id&&current.attempt.status!=='complete'){
+   const tabId=current.attempt.tabId;current.attempt={id,status:'cancelled'};await saveSession(current);
+   await results.set('chatgpt','cancelled',{errorCode:'cancelled'});
+   if(tabId!==undefined)await closeAuth(tabId).catch(()=>{});
+  }
+  return {cancelled:true};
  });}
  async function tabClosed(tabId){const current=await session();if(current.attempt?.tabId===tabId&&current.attempt.status==='pending')await cancel(current.attempt.id);}
- async function select(id){controller?.abort();return exclusive(async()=>{const meta=await local();if(!meta.profiles.some(p=>p.id===id))throw failure('account_mismatch','所选账号已不存在。');const current=await session();if(current.attempt?.status==='pending'){const {id:attemptId,tabId}=current.attempt;current.attempt={id:attemptId,status:'cancelled'};await saveSession(current);if(tabId!==undefined)await closeAuth(tabId).catch(()=>{});}meta.selected=id;await saveLocal(meta);return state();});}
+ async function select(id){controller?.abort();return exclusive(async()=>{const meta=await local();if(!meta.profiles.some(p=>p.id===id))throw failure('account_mismatch','所选账号已不存在。');const current=await session();if(current.attempt?.status==='pending'){const {id:attemptId,tabId}=current.attempt;current.attempt={id:attemptId,status:'cancelled'};await saveSession(current);if(tabId!==undefined)await closeAuth(tabId).catch(()=>{});}await results.clear();meta.selected=id;await saveLocal(meta);return state();});}
  async function access(profileId,{signal}={}){
   const meta=await local(),current=await session(),connection=current.connections[profileId],profile=meta.profiles.find(p=>p.id===profileId);
   if(profileId&&meta.selected===profileId&&refreshes.has(profileId))return refreshes.get(profileId);
@@ -224,6 +287,7 @@ export function createOAuth({
  async function disconnect(profileId){controller?.abort();return exclusive(async()=>{
   const meta=await local(),current=await session(),profile=meta.profiles.find(p=>p.id===profileId);
   if(!profileId||meta.selected!==profileId)throw failure('account_mismatch','账号已切换，请重新选择后退出。');
+  await results.clear();
   const token=current.connections[profileId]?.pendingRefresh?.refreshToken||current.connections[profileId]?.refreshToken;delete current.connections[profileId];
   if(current.attempt){const tabId=current.attempt.tabId;delete current.attempt;await saveSession(current);if(tabId!==undefined)await closeAuth(tabId).catch(()=>{});}else await saveSession(current);
   // Keep the account/client mapping for later reauthorization on this host.
@@ -231,7 +295,15 @@ export function createOAuth({
   if(token)try{const config=await discovery();if(!config.revocation_endpoint)throw new Error();const response=await request(config.revocation_endpoint,{method:'POST',redirect:'error',signal:AbortSignalCtor.timeout(15000),headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:profile.clientId,token,token_type_hint:'refresh_token'})});if(!response.ok)throw new Error();}catch{throw failure('revocation_failed','已清除本机登录，但无法确认远程撤销。可在 ChatGPT 设置中撤销应用授权。');}
   return state();
  });}
- return {state,begin,callback,poll,cancel,tabClosed,select,access,disconnect};
+ async function lastResult(){
+  const result=await results.read();
+  if(result.provider==='chatgpt'&&result.status==='pending'&&!activeExchange){
+   const attempt=(await sessionStorage.get(SESSION))[SESSION]?.attempt;
+   if(attempt?.status==='exchanging'&&!activeExchange){await poll(attempt.id);return results.read();}
+  }
+  return result;
+ }
+ return {state,begin,callback,poll,cancel,tabClosed,select,access,disconnect,results,lastResult};
 }
 
 export function createBrowserOAuth({chrome,fetch:request=(...args)=>globalThis.fetch(...args),now=Date.now,vault=createCredentialVault()}={}){

@@ -6,7 +6,7 @@ const stream=()=>new Response('data: '+JSON.stringify({type:'response.output_tex
 
 test('OAuth inference goes directly to the public Responses route and never uses a configured API key',async t=>{
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});let calls=0,body;
- globalThis.fetch=async(request,init)=>{calls++;assert.equal(String(request),'https://api.openai.com/v1/responses');const headers=new Headers(init.headers);assert.equal(headers.get('authorization'),'Bearer synthetic-oauth-access');body=JSON.parse(init.body);return stream();};
+ globalThis.fetch=async(request,init)=>{calls++;assert.equal(init.redirect,'error');assert.equal(String(request),'https://api.openai.com/v1/responses');const headers=new Headers(init.headers);assert.equal(headers.get('authorization'),'Bearer synthetic-oauth-access');body=JSON.parse(init.body);return stream();};
  const result=await infer({mode:'oauth',model:'account-visible-model',baseUrl:'https://never-use-this.invalid',protocol:'chat'},'api-key-must-not-be-used','quick',input,{authorize:async()=>({accessToken:'synthetic-oauth-access',profileId:'one'})});assert.equal(result.provider,'openai-sdk-oauth');assert.equal(result.data.meaning,datum.meaning);assert.equal(body.stream,true);assert.equal(body.store,false);assert.equal(Array.isArray(body.input),true);assert.equal(body.input[0].role,'user');assert.equal(body.conversation,undefined);assert.equal(body.previous_response_id,undefined);assert.equal(calls,1);
  await assert.rejects(infer({mode:'oauth',model:'visible'},'api-key-must-not-be-used','quick',input,{authorize:async()=>{throw new Error('sharing_not_enabled');}}),/sharing_not_enabled/);assert.equal(calls,1);
 });
@@ -20,7 +20,7 @@ test('learning JSON mode declares JSON in the user input and validates the compl
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});let body;
  const learning={usage:'hone 搭配 skills 表示磨练技能。',memory:'把练习想成磨刀。',etymology:'',etymologySource:'',examples:[{english:'Practice hones skills.',chinese:'练习磨练技能。'},{english:'She honed her craft.',chinese:'她磨练了技艺。'}]};
  globalThis.fetch=async(_url,init)=>{body=JSON.parse(init.body);return new Response('data: '+JSON.stringify({type:'response.output_text.delta',delta:JSON.stringify(learning)})+'\n\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{}}})+'\n\n',{headers:{'Content-Type':'text/event-stream'}});};
- const result=await infer({mode:'oauth',model:'gpt-6-luna'},'','learn',{canonical:'hone'},{authorize:async()=>({accessToken:'synthetic-access',profileId:'one'})});
+ const result=await infer({mode:'oauth',oauthModel:'quick-only',oauthLearnModel:'gpt-6-luna'},'','learn',{canonical:'hone'},{authorize:async()=>({accessToken:'synthetic-access',profileId:'one'})});
  assert.equal(body.text.format.type,'json_object');assert.match(body.input[0].content,/JSON/);assert.match(body.instructions,/JSON 的结构/);assert.equal(body.model,'gpt-6-luna');assert.deepEqual(result.data,learning);
 });
 

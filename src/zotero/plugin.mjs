@@ -1,6 +1,7 @@
 import {digest,errorText} from '../shared/core.mjs';
 import {createRepository} from '../shared/store.mjs';
 import {createOAuth,OAUTH_CALLBACK} from '../background/oauth.mjs';
+import {createOpenRouterAuth} from '../background/openrouter-pkce.mjs';
 import {createGoogleDrive} from '../background/google-drive.mjs';
 import {createCloudSync} from '../background/cloud-sync.mjs';
 import {createEngine} from '../background/engine.mjs';
@@ -26,6 +27,7 @@ function randomTokenHex(cryptoObj){
 export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
   let started=false,stopped=false;
   let taskWakeTimer=null,cloudWakeTimer=null,prefPaneID=null;
+  let openRouterAuth;
   const menuIDs=[];
   const uiSubscribers=new Set();
   const activeOAuthLoopbacks=new Map();
@@ -257,6 +259,11 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
       getCardUrl:()=>RESOURCE_BASE+'card.html',
     });
 
+    openRouterAuth=createOpenRouterAuth({
+      sessionStorage:sessionStore,cryptoObj:apis.crypto,fetcher:apis.fetch,
+      AbortSignalCtor:apis.AbortSignal,AbortControllerCtor:apis.AbortController,
+      startLoopbackListener,launchURL:url=>Zotero.launchURL(url),
+    });
     engine=createEngine({
       repository,
       settingsStore:{
@@ -288,7 +295,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
           return refs[await digest('context-reader-key-reference:'+key)]||'';
         },
       },
-      oauth,
+      oauth,openRouterAuth,
       oauthAttemptStore:{
         get:async()=>(await sessionStore.get('oauthAttemptId')).oauthAttemptId||'',
         set:async val=>sessionStore.set({oauthAttemptId:val}),
@@ -319,6 +326,11 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
       isPrivateSender:()=>true,
       extraDispatch:async(type,payload,_sender,{publicPhase})=>{
         if(publicPhase)return undefined;
+        if(type==='CR_ZOTERO_RESCAN'){
+          await readerController.refreshIndex();
+          readerController.rescanAll();
+          return readerController.stats();
+        }
         if(type==='CR_ZOTERO_STATE'){
           const gCfg=await getGoogleDesktopConfig();
           return {
@@ -425,6 +437,7 @@ export function createZoteroPlugin({id,version,rootURI,bundledGoogle={}}){
 
   function shutdown(){
     stopped=true;
+    openRouterAuth?.cancel();
     apis?.dispose();
     repository?.onKnowledgeChange(()=>{});
     if(taskWakeTimer){try{apis?.clearInterval(taskWakeTimer);}catch{}taskWakeTimer=null;}
