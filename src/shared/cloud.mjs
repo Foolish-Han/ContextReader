@@ -143,12 +143,13 @@ function winner(a,b,name){if(!a)return b;if(!b)return a;
  if(name==='edited'||name==='manualReading')return {...selected,value:!!a.value||!!b.value};
  return selected;
 }
-// Compare a legacy pause with the four-state register without turning a
-// legacy unpause into a downgrade of an internalized or dimmed entry.
+// A read projection, not a register: a legacy unpause can leave a dimmed or
+// internalized stage intact without becoming the author of that stage.
 function pairedStage({stage,paused}){
- if(stage&&winner(stage,paused,'stage')===stage)return stage;
- const value=paused.value?'paused':stage&&stage.value!=='paused'?stage.value:'active';
- return {...paused,value};
+ const latest=winner(stage,paused,'stage');
+ if(latest===stage)return {value:stage.value,manual:stage.manual};
+ const retained=stage&&stage.value!=='paused'?stage.value:'active';
+ return {value:paused.value?'paused':retained,manual:paused.manual};
 }
 function languageDigest(parts,value){
  if(otherPair(value))parts.push(entryTargetLang(value),entryNativeLang(value));
@@ -246,16 +247,20 @@ export async function captureCloud(before,d){
 }
 export function cloudEnvelope(d){
  const m=meta(d),docs=Object.values(m.documents);
- // A long deleted key still needs a representable tombstone; never drop it.
- const version=docs.some(doc=>doc.key.length>160)?2:knowledgeVersion(d);
+ // v1 has just one clock. Collapsing a retained manual stage and a later
+ // legacy unpause would re-author even an explicit active at the relay.
+ const requiresV2=docs.some(({key,fields:{stage,paused}})=>key.length>160||
+  stage?.manual&&stage.value!=='paused'&&paused.manual&&!paused.value&&stampOrder(stage.stamp,paused.stamp)!==0);
+ const version=requiresV2?2:knowledgeVersion(d);
  const documents=docs.map(doc=>{
   if(!doc.present.value)return {...doc,fields:{}};
   const fields={...doc.fields};
-  if(doc.group==='entries'){
-   const stage=pairedStage(fields);
-   fields.stage=stage;fields.paused={...stage,value:stage.value==='paused'};
+  // Relay the two independently merged registers verbatim. In v1 an explicit
+  // manual false means "set active"; do not upgrade a legacy unpause to it.
+  if(version===1){
+   if(fields.paused?.manual&&!fields.paused.value&&!fields.stage?.manual)fields.paused={value:false,stamp:fields.paused.stamp};
+   for(const key of optional[doc.group])delete fields[key];
   }
-  if(version===1)for(const key of optional[doc.group])delete fields[key];
   return {...doc,fields};
  });
  const componentRegisters=Object.entries(m.entryComponents).filter(([id,register])=>{

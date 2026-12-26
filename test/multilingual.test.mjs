@@ -103,6 +103,24 @@ test('homographs stay separate through import, Drive merge and language-filtered
  }
 });
 
+test('regenerating a legacy context retains aliases only for the implicit en × zh-CN pair',async()=>{
+ const word={canonical:'gift',surface:'gift',meaning:'礼物',baseMeanings:['礼物']};
+ const legacy={version:1,entries:[{id:'gift',...word,kind:'word',aliases:['gift'],contextCount:1,paused:false}],
+  contexts:[{id:'old',entryId:'gift',hash:'zh-hash-1',hashAliases:['zh-alias'],selected:'gift',surface:'gift',meaning:'礼物',context:'A gift.',sentence:'A gift.',source}],snippets:[]};
+ for(const native of ['zh-CN','ja']){
+  const db=createRepository({read:async()=>structuredClone(legacy),write:async()=>{}});
+  const meaning=native==='ja'?'贈り物':'礼品';
+  await db.saveTerm({...word,meaning},term('gift','en',native),'fresh',{},'gift',{replace:true,contextId:'old'});
+  const {current}=await db.cached('fresh','gift');
+  assert.equal(current.id,'old');assert.equal(current.nativeLanguage,native);assert.equal(current.meaning,meaning);
+  for(const hash of ['zh-hash-1','zh-alias']){
+   const cached=await db.cached(hash,'gift');
+   if(native==='ja')assert.equal(cached,null);
+   else assert.equal(cached.current.meaning,'礼品');
+  }
+ }
+});
+
 test('manual stages are reversible and never silently undone by unpause, learning or passive saves',async()=>{
  const repo=repository(),request=term('word'),word={canonical:'word',surface:'word'}, {entry}=await repo.saveTerm(word,request,'original',{});
  assert.equal(entryStage({paused:true}),'paused');assert.equal(entryStage(entry),'active');

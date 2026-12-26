@@ -49,6 +49,24 @@ test('only a targeted explanation can compare up to three minimal sense summarie
  const current=await wait(async()=>(await h.queue.get(task.id)).data?.current);
  assert.equal(current.matchedSenseId,knownSenses[0].id);assert.equal(current.senseRelation,'nuance');
 });
+test('regeneration reserves previous for the replaced context and all three sense slots for other history',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,0,1)});
+ for(const count of [0,3]){
+  const h=harness(),req=request('bank','She went to the bank.');
+  const seed=output('bank').data.expression;
+  for(let i=0;i<count;i++)await h.repository.saveTerm({...seed,meaning:`history ${i}`,matchedSenseId:`s${i}`},request('bank',`Earlier ${i}: bank.`),`past-${i}`,{});
+  t.mock.timers.tick(1000);
+  const {entry}=await h.repository.saveTerm({...seed,meaning:'old meaning',matchedSenseId:'self',register:'formal'},req,'old',{});
+  const {current}=await h.repository.cached('old');
+  const {task}=await h.queue.regenerate({request:{...req,entryId:entry.id},contextId:current.id});
+  await wait(()=>h.calls.length===1);
+  const {previous,knownSenses}=h.calls[0].payload;
+  assert.equal(previous.meaning,'old meaning');
+  if(count)assert.deepEqual(knownSenses.map(s=>s.id).sort(),['s0','s1','s2']);
+  else assert.equal(knownSenses,undefined);
+  await h.queue.cancel(task.id);
+ }
+});
 test('mixed-script passage candidates are filtered against the submitted target language',async()=>{
  const h=harness(),text='我们学习context这个词。',req={...request(text,text),kind:'passage'};
  const {task}=await h.queue.submit(req);await wait(()=>h.calls.length===1);

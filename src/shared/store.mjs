@@ -1,6 +1,6 @@
 import {emptyLibrary,keyOf,norm,safeUrl,surroundings,expressionKind,canonicalizeSourceUrl,sourceOriginKey,normalizeIpa,cleanComponents,
   ENTRY_STAGES,entryStage,metadata,GLOSS_FIELDS,SENSE_FIELDS,singleReading,senseId} from './core.mjs';
-import {entryIdentityKey,entryTargetLang,languagePair,normalizeTargetLanguage} from './languages.mjs';
+import {entryIdentityKey,entryTargetLang,entryNativeLang,languagePair,normalizeTargetLanguage} from './languages.mjs';
 import {formKey} from './text.mjs';
 import {collapsedPhrase,lexicalEntry,paintForms,restoredTermOccurrence} from './lexical-identity.mjs';
 import {captureCloud,cloudEnvelope,mergeCloud,cloudContextKey,cloudSnippetKey,recordSnippetDeletion,
@@ -232,7 +232,7 @@ export function createRepository(adapter) {
       uncertainty:expression.uncertainty||'',provider,...metadata(expression,contextFields)};
     if(previous){
       for(const key of contextFields)if(previous[key]&&!result[key])result[key]='';
-      const aliases=previous.nativeLanguage&&previous.nativeLanguage!==pair.nativeLanguage?[]:[previous.hash,...(previous.hashAliases||[])];
+      const aliases=entryTargetLang(previous)===pair.targetLanguage&&entryNativeLang(previous)===pair.nativeLanguage?[previous.hash,...(previous.hashAliases||[])]:[];
       Object.assign(previous,result,{hashAliases:[...new Set(aliases)],updatedAt:now});
     }else if(!data.contexts.some(c=>c.entryId===entry.id&&c.hash===hash)){
       data.contexts.push({id:crypto.randomUUID(),entryId:entry.id,...result,selected:request.selected,surface,sentence:request.sentence,

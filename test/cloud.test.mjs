@@ -49,6 +49,46 @@ test('v1 identities remain byte-for-byte stable; only non-default pairs salt con
  const active=await envelope(b);checkV075(active);await a.mergeCloud([active]);
  assert.equal((await a.index())[0].stage,'active');
 });
+test('three peers converge across relays without lending an unpause clock to a retained stage',async t=>{
+ let time=100000;t.mock.method(Date,'now',()=>time);
+ const a=repository(),c=repository(),{entry}=await save(a);
+ const b=await envelope(a);checkV075(b);
+ time=102000;await a.setStage(entry.id,'internalized');
+ const marked=await envelope(a);await c.mergeCloud([marked]);
+ time=104000;await c.setStage((await c.index())[0].id,'active');
+ const active=await envelope(c);
+ const moreRecent=repository();await moreRecent.mergeCloud([active]);
+ time=105500;await moreRecent.setStage((await moreRecent.index())[0].id,'dimmed');
+ const dimmed=await envelope(moreRecent);
+ entryFields(b).paused={value:false,stamp:[106000,'legacy-b']};
+ await a.mergeCloud([b]);
+ const relayed=await envelope(a);
+ assert.deepEqual(entryFields(relayed).stage,entryFields(marked).stage);
+ assert.deepEqual(entryFields(relayed).paused.stamp,entryFields(b).paused.stamp);
+ await c.mergeCloud([relayed]);
+ assert.equal((await c.index())[0].stage,'active');
+
+ // Relay after the first two deliveries for every permutation, including
+ // forwarding B alone. A late, older pause must not survive B's unpause.
+ const stale=structuredClone(b);entryFields(stale).paused={value:true,stamp:[105000,'legacy-b']};
+ const legacyRelay=repository();await legacyRelay.mergeCloud([b]);
+ const unpaused=await envelope(legacyRelay);
+ for(const order of [[marked,unpaused,active],[marked,active,unpaused],[unpaused,marked,active],
+                     [unpaused,active,marked],[active,marked,unpaused],[active,unpaused,marked]]){
+  const relay=repository(),receiver=repository();
+  await relay.mergeCloud(order.slice(0,2));
+  await receiver.mergeCloud([order[2],await envelope(relay)]);
+  const [current]=await receiver.index();
+  assert.equal(current.stage,'active');assert.equal(current.paused,false);
+  const forwarded=entryFields(await envelope(receiver));
+  assert.deepEqual(forwarded.stage.stamp,entryFields(active).paused.stamp);
+  assert.deepEqual(forwarded.paused.stamp,entryFields(b).paused.stamp);
+  await receiver.mergeCloud([stale]);
+  assert.equal((await receiver.index())[0].stage,'active');
+  await receiver.mergeCloud([dimmed]);
+  assert.equal((await receiver.index())[0].stage,'dimmed');
+ }
+});
 test('manual lifecycle edits beat a skewed default, but later legacy pause/unpause stays reversible',async t=>{
  const a=repository(),b=repository(),{entry}=await save(a);
  await a.setStage(entry.id,'internalized');

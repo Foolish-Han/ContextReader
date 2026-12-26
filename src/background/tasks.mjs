@@ -18,8 +18,8 @@ function occurrenceKey(request,config){
  const {targetLanguage,nativeLanguage}=languagePair(config);
  return contextKey(request,targetLanguage==='en'&&nativeLanguage==='zh-CN'?'':`${targetLanguage}:${nativeLanguage}`);
 }
-function knownSenses(contexts,entryId){
- const recent=contexts.filter(c=>c.entryId===entryId&&c.meaning).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+function knownSenses(contexts,entryId,replaceContextId){
+ const recent=contexts.filter(c=>c.entryId===entryId&&c.id!==replaceContextId&&c.meaning).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
  const senses=new Map();
  for(const c of recent){
   const id=senseId(c);
@@ -274,7 +274,7 @@ export function createTaskQueue({repository,getSettings,getCredential,runInferen
     if(e){
      if(entryTargetLang(e)!==entryTargetLang(t.config))throw failure('目标语言已改变，请切回原语言后重试。','model');
      payload.target={canonical:e.canonical,kind:e.kind};
-     const senses=knownSenses(d.contexts,e.id);
+     const senses=knownSenses(d.contexts,e.id,t.replaceContextId);
      if(senses.length)payload.knownSenses=senses;
     }
     if(t.regenerate){
