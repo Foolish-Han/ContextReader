@@ -1,5 +1,5 @@
 import {safeUrl,norm} from '../shared/core.mjs';
-import {buildWeReadScopes,selectionFromWeReadRects,requestForWeReadSelection,locateWeReadRequest} from './weread-text.mjs';
+import {buildWeReadScopes,rectsForWeReadRange,selectionFromWeReadRects,requestForWeReadSelection,locateWeReadRequest} from './weread-text.mjs';
 
 const CHANNEL='context-reader-weread',ROOT='context-reader-weread-text';
 const READER_SURFACE='.readerChapterContent,.renderTargetCanvasContainer';
@@ -14,19 +14,36 @@ const EDITOR='input,textarea,select,[contenteditable]:not([contenteditable="fals
 const own=node=>!!(node.nodeType===1?node:node.parentElement)?.closest('#'+ROOT+',#context-reader-host');
 const rectOf=e=>e.getBoundingClientRect();
 const visible=e=>{const r=rectOf(e),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility==='visible'&&s.opacity!=='0';};
-const boxes=selector=>[...document.querySelectorAll(selector)].filter(visible).map(rectOf);
+// WeRead keeps full-page, pointer-transparent panel shells mounted even
+// when closed. Native selection boxes and canvases need no pointer target.
+const interactive=e=>visible(e)&&getComputedStyle(e).pointerEvents!=='none';
+const boxes=(selector,accept=visible)=>[...document.querySelectorAll(selector)].filter(accept).map(rectOf);
 const union=rects=>{const left=Math.min(...rects.map(r=>r.left)),top=Math.min(...rects.map(r=>r.top)),right=Math.max(...rects.map(r=>r.right)),bottom=Math.max(...rects.map(r=>r.bottom));return {left,top,right,bottom,width:right-left,height:bottom-top};};
 export const getWeReadAdapter=()=>globalThis.__contextReaderWeReadAdapter;
 
-// One text node per continuous word, not a stack of alternating element and
-// text rectangles for every letter. Justification gaps retain their own origin.
+// Keep the searchable mirror transparent. Only ordinary row boxes paint over
+// the canvas; generated ink never adds text to a range across two pages.
+function markStyles(types,dark){
+ const row=`#${ROOT} [data-cr-weread-mark]`;
+ const unit=length=>`calc(${length} * var(--cr-bitmap-unit))`;
+ return `${row}{all:initial;position:absolute;pointer-events:none;user-select:none;overflow:clip;}
+ ${row} [data-cr-ink]::before{content:attr(data-cr-ink);}
+ `+Object.entries(types).map(([kind,type])=>{
+  const {background,ink,underline}=type[dark?'dark':'light'];
+  const line=type.line==='wavy'?
+   `background-image:url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"><path d="M0 3 Q2 0 4 3 T8 3" fill="none" stroke="${underline}" stroke-width="1.5"/></svg>`)}");background-repeat:repeat-x;background-position:left bottom;background-size:${unit('8px')} ${unit('4px')};padding-bottom:${unit('2px')};`:
+   `border-bottom:${unit(type.line==='double'?'3px':type.thickness)} ${type.line} ${underline};`;
+  return `#${ROOT} [data-cr-weread-mark="${kind}"]{background-color:${background};color:${ink};z-index:${type.priority};${line}}`;
+ }).join('')+`@media(forced-colors:active){${row}{background:Highlight!important;color:HighlightText!important;border-color:HighlightText!important;}}`;
+}
+
 function renderScope(scope,canvas,measure){
  const p=document.createElement('p'),records=[];
  p.dataset.crWereadScope=scope.id;p.lang='en';
  p.style.cssText='all:initial;position:absolute;inset:0;pointer-events:none;color:transparent;white-space:pre;user-select:none;';
- function append(span,start,end){
+ function append(span,start,end,glyph){
   const node=document.createTextNode(scope.text.slice(start,end));
-  span.dataset.crWereadGlyph='';span.append(node);p.append(span);records.push({node,start,end});
+  span.dataset.crWereadGlyph='';span.append(node);p.append(span);records.push({node,start,end,glyph});
  }
  const glyphs=scope.glyphs;
  for(let i=0;i<glyphs.length;){
@@ -52,10 +69,12 @@ function renderScope(scope,canvas,measure){
   measure.fontKerning=span.style.fontKerning;
   measure.letterSpacing=span.style.letterSpacing;measure.wordSpacing=span.style.wordSpacing;
   const metric=measure.measureText(scope.text.slice(g.start,last.end));
-  const width=last.x+last.width-g.x,height=metric.fontBoundingBoxAscent+metric.fontBoundingBoxDescent||g.height/g.scaleY;
+  // The captured box is one em; fitting the font's full ascent/descent into
+  // that em would compress the ink, especially with WeRead's fallback fonts.
+  const width=last.x+last.width-g.x,height=g.height/g.scaleY;
   span.style.left=g.x+'px';span.style.top=g.y+'px';span.style.lineHeight=height+'px';span.style.height=height+'px';
-  span.style.transform=`scale(${metric.width?width/metric.width:g.scaleX},${g.height/height})`;
-  append(span,g.start,last.end);
+  span.style.transform=`scale(${metric.width?width/metric.width:g.scaleX},${g.scaleY})`;
+  append(span,g.start,last.end,g);
  }
  return {p,records};
 }
@@ -63,7 +82,7 @@ function renderScope(scope,canvas,measure){
 function placeCard(anchor,width,height){
  const vw=document.documentElement.clientWidth,vh=innerHeight;
  const pages=boxes(CANVASES).filter(r=>r.bottom>0&&r.top<vh&&r.right>0&&r.left<vw);
- const obstacles=boxes([TOOLBAR,CONTROLS,PANEL,REVIEW].join(',')).filter(r=>r.width<vw||r.height<vh);
+ const obstacles=boxes([TOOLBAR,CONTROLS,PANEL,REVIEW].join(','),interactive).filter(r=>r.width<vw||r.height<vh);
  // Choose the region independently of the iframe height so expanding the card
  // cannot oscillate between two viewport limits.
  function fit(left,side){
@@ -105,7 +124,7 @@ export function installWeReadAdapter(){
  // Read live obstacles rather than retaining a stale busy flag between gestures.
  const isBlocked=()=>dragging||writerVisible()||!!document.activeElement?.closest(EDITOR)||
   !document.querySelector(`:is(${REVIEW}):hover`)&&[...document.querySelectorAll(`.wr_selection,${TOOLBAR},${PANEL}`)]
-   .some(e=>visible(e)&&!e.matches(REVIEW)&&!e.querySelector(REVIEW));
+   .some(e=>(e.matches('.wr_selection')?visible(e):interactive(e))&&!e.matches(REVIEW)&&!e.querySelector(REVIEW));
  function source(){
   const horizontal=!!document.querySelector('.wr_horizontalReader')&&!/k[\da-f]+$/iu.test(location.pathname);
   const chapter=horizontal?norm(document.querySelector(CHAPTER)?.textContent):'';
@@ -123,13 +142,49 @@ export function installWeReadAdapter(){
   if(!first||!last)return null;
   const range=document.createRange();range.setStart(first.node,start-first.start);range.setEnd(last.node,end-last.start);return range;
  }
+ function endpoint(node,offset){
+  const id=node.parentElement?.closest('[data-cr-weread-scope]')?.dataset.crWereadScope;
+  const record=nodes.get(id)?.find(r=>r.node===node);
+  return record&&{id,offset:record.start+offset};
+ }
  function requestForRange(range,kind){
-  const scope=scopes.find(s=>nodes.get(s.id)?.some(r=>r.node===range.startContainer));
-  if(!scope)return null;
-  const records=nodes.get(scope.id),first=records.find(r=>r.node===range.startContainer),last=records.find(r=>r.node===range.endContainer);
-  if(!first||!last)return null;
-  const request=requestForWeReadSelection(scope,{start:first.start+range.startOffset,end:last.start+range.endOffset});
+  const first=endpoint(range.startContainer,range.startOffset),last=endpoint(range.endContainer,range.endOffset);
+  if(!first||first.id!==last?.id)return null;
+  const request=requestForWeReadSelection(scopes.find(s=>s.id===first.id),{start:first.offset,end:last.offset});
   return request&&{...request,...(kind?{kind}:{})};
+ }
+ function paintMark(mark,kind){
+  const {range}=mark,first=endpoint(range.startContainer,range.startOffset);
+  if(!first)return;
+  const last=endpoint(range.endContainer,range.endOffset);if(!last)return;
+  mark.rows=[];
+  for(let i=scopes.findIndex(s=>s.id===first.id);i>=0&&i<scopes.length;i++){
+   const scope=scopes[i],records=nodes.get(scope.id),item=layers.get(scope.canvasId);
+   const from=scope.id===first.id?first.offset:0,to=scope.id===last.id?last.offset:scope.text.length;
+   let cursor=0;
+   for(const rect of rectsForWeReadRange(scope,from,to,{bitmap:true})){
+    const row=document.createElement('span');row.dataset.crWereadMark=kind;
+    Object.assign(row.style,{left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px'});
+    // Reuse the measured advances and fallback fonts. The continuous background
+    // and underline belong to the row, never to these individually scaled runs.
+    while(cursor<records.length&&records[cursor].start<rect.end){
+     const {node,end,glyph}=records[cursor++];
+     if(end<=rect.start)continue;
+     const ink=node.parentElement.cloneNode(false);
+     delete ink.dataset.crWereadGlyph;ink.dataset.crInk=node.data;
+     Object.assign(ink.style,{left:glyph.x-rect.left+'px',top:glyph.y-rect.top+'px',color:'inherit'});
+     row.append(ink);
+    }
+    item.paint.append(row);mark.rows.push(row);
+   }
+   if(scope.id===last.id)break;
+  }
+ }
+ function paintMarks(marks=[],overlaps=[]){
+  if(!layers.size)return;
+  for(const mark of marks)paintMark(mark,mark.kind);
+  for(const mark of overlaps)paintMark(mark,'overlap');
+  for(const item of layers.values())item.overlay.replaceChildren(item.paint);
  }
  function follow(){
   layoutFrame=0;
@@ -137,8 +192,10 @@ export function installWeReadAdapter(){
    const rect=rectOf(element);
    if(!element.isConnected||!rect.width||!rect.height){layer.hidden=true;continue;}
    if(layer.hidden)layer.hidden=false;
-   const transform=`translate3d(${rect.left}px,${rect.top}px,0) scale(${rect.width/canvas.width},${rect.height/canvas.height})`;
+   const transform=`translate(${rect.left}px,${rect.top}px) scale(${rect.width/canvas.width},${rect.height/canvas.height})`;
    if(layer.style.transform!==transform)layer.style.transform=transform;
+   const unit=String(canvas.height/rect.height);
+   if(layer.style.getPropertyValue('--cr-bitmap-unit')!==unit)layer.style.setProperty('--cr-bitmap-unit',unit);
    if(['left','top','width','height'].some(k=>canvas.rect[k]!==rect[k])){canvas.rect=rect;geometryDirty=true;}
   }
  }
@@ -165,7 +222,9 @@ export function installWeReadAdapter(){
    if(!item){
     const layer=document.createElement('div');layer.dataset.crWereadCanvas=id;
     layer.style.cssText='position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none;';
-    root.append(layer);item={layer,ids:[]};layers.set(id,item);
+    const overlay=document.createElement('div');overlay.setAttribute('aria-hidden','true');
+    overlay.style.cssText='position:absolute;inset:0;pointer-events:none;overflow:hidden;';
+    root.append(layer);item={layer,overlay,paint:document.createDocumentFragment(),ids:[]};layers.set(id,item);
    }
    if(item.element!==element){if(item.element)resize.unobserve(item.element);resize.observe(element);item.element=element;}
    item.canvas=canvas;canvas.rect=rectOf(element);
@@ -185,7 +244,7 @@ export function installWeReadAdapter(){
    layer.style.width=canvas.width+'px';layer.style.height=canvas.height+'px';
    layer.replaceChildren(...parts.map(scope=>{
     const {p,records}=renderScope(scope,canvas,measure);nodes.set(scope.id,records);return p;
-   }));
+   }),item.overlay);
   }
   const page=JSON.stringify([...new Set(scopes.map(s=>s.source.url))]),pageChanged=page!==lastPage;lastPage=page;
   root.dataset.status=scopes.length?'ready':'waiting';root.dataset.glyphCount=String(scopes.reduce((n,s)=>n+s.glyphs.length,0));
@@ -241,7 +300,7 @@ export function installWeReadAdapter(){
  window.addEventListener('pointercancel',()=>{dragging=false;pendingSelection=false;},{capture:true,passive:true});
  window.addEventListener('focusin',event=>{if(!own(event.target)&&event.target.closest?.(EDITOR)){pendingSelection=false;emit('native');}},true);
  document.addEventListener('DOMContentLoaded',()=>{if(enabled&&lastSnapshot)render(lastSnapshot);},{once:true});
- const api={setEnabled,subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},selection:readSelection,requestForRange,placeCard,
+ const api={setEnabled,subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},selection:readSelection,requestForRange,placeCard,markStyles,paintMarks,
   containsRange:range=>!!range?.startContainer?.parentElement?.closest('#'+ROOT),blocked:isBlocked,
   surfaceElement:()=>document.querySelector(READER_SURFACE)||document.querySelector('.app_content'),
   visibleUrls:()=>[...new Set(scopes.map(s=>s.source.url))],
