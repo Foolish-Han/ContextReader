@@ -27,6 +27,19 @@ test('bitmap geometry maps to CSS pixels and preserves explicit spaces, ligature
   assert.equal(scope.contextStatus,'visible-fragment');assert.equal(scope.partial,true);
 });
 
+test('bitmap rows bridge fractional glyph gaps but never a line wrap, independently of scroll and zoom',()=>{
+  const page=canvas(['A good','fortune.'],{ratio:.5});
+  page.glyphs.forEach((g,i)=>{g.x+=i*.625;});
+  const project=()=>{
+    const [scope]=buildWeReadScopes([page],source),{start,end}=range(scope,'good\nfortune');
+    return rectsForWeReadRange(scope,start,end,{bitmap:true}).map(r=>[scope.text.slice(r.start,r.end),r.left,r.top,r.width,r.height]);
+  };
+  const expected=[['good',37.25,30,41.875,20],['fortune',23.75,60,73.75,20]];
+  assert.deepEqual(project(),expected);
+  page.rect.top-=350;page.rect.width*=.75;
+  assert.deepEqual(project(),expected);
+});
+
 test('only observed indentation and line gaps split paragraph fragments',()=>{
   const result=scopes([{text:'First paragraph.',x:20},{text:'continues here.',x:20},{text:'Indented paragraph.',x:45},{text:'its second line.',x:20},{text:'Separated line.',x:20,baseline:200}]);
   assert.equal(result.length,3);

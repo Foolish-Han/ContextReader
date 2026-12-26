@@ -122,6 +122,9 @@ const TRANSCRIPT_TEXT = 'span.ytAttributedStringHost,.segment-text';
 const TIMESTAMP = '.ytwTranscriptSegmentViewModelTimestamp,.segment-timestamp';
 const TRANSLATION = '[class*="immersive-translate"],[class^="lln-"],[class*=" lln-"],[class*="dualsub" i],immersive-translate-target-wrapper';
 const YT_CAPTION = '.ytp-caption-segment';
+const YT_CONTAINER = '.ytp-caption-window-container';
+const YT_WINDOW = `${YT_CONTAINER} .caption-window:has(${YT_CAPTION})`;
+const YT_LIFT = '--cr-caption-lift';
 const TT_CAPTION = '[data-e2e="video-closed-caption"]';
 const TT_DESCRIPTION = '[data-e2e="video-desc"],[data-e2e="browse-video-desc"]';
 const FB_MESSAGE = '[data-ad-preview="message"],[data-ad-comet-preview="message"]';
@@ -135,7 +138,11 @@ function rulesFor(host, document) {
       outside:'#preRenderContent,.wr-translation,.reader_float_review_writer,.readerWriteReviewPanel,.reader_toolbar_container,.review_section_toolbar_wrapper,.readerControls,.readerTopBar',
     };
     case 'youtube.com': return {
-      caption:YT_CAPTION, captionContainer:'.ytp-caption-window-container', selectable:YT_CAPTION,
+      caption:YT_CAPTION, captionContainer:YT_CONTAINER, selectable:YT_CAPTION,
+      captionStyles:`${YT_CONTAINER}{z-index:62!important;pointer-events:none!important}
+        ${YT_WINDOW}{z-index:62!important;translate:0 calc(-1 * var(${YT_LIFT},0px))!important}
+        ${YT_WINDOW}:has(${YT_CAPTION}:hover){-webkit-user-drag:none!important}
+        ${YT_CONTAINER} ${YT_CAPTION}{pointer-events:auto!important}`,
       blocks:`${TRANSCRIPT},${YT_CAPTION},#content-text,#description-inline-expander`,
       outside:`${TRANSLATION},${TIMESTAMP},.ytwTranscriptSegmentViewModelTimestampA11yLabel,#masthead-container,yt-lockup-view-model,ytd-chip-cloud-renderer,ytd-video-primary-info-renderer,tp-yt-paper-button,#actions,#owner,.ytp-chrome-bottom`,
     };
@@ -146,7 +153,7 @@ function rulesFor(host, document) {
     };
     case 'reddit.com': return {
       blocks:'[slot="title"],[slot="text-body"],[slot="comment"],[id$="-comment-rtjson-content"]',
-      outside:'faceplate-screen-reader-content,#right-sidebar-contents,aside,reddit-sidebar-nav,left-nav-top-section,flex-left-nav-container,reddit-header-large,shreddit-header,[slot="credit-bar"],shreddit-comment-action-row,shreddit-distinguished-post-tags,author-flair-event-handler,faceplate-hovercard',
+      outside:'time,faceplate-timeago,p.text-caption-1.text-neutral-content-weak,faceplate-screen-reader-content,#right-sidebar-contents,aside,reddit-sidebar-nav,left-nav-top-section,flex-left-nav-container,reddit-header-large,shreddit-header,[slot="credit-bar"],shreddit-comment-action-row,shreddit-distinguished-post-tags,author-flair-event-handler,faceplate-hovercard',
     };
     case 'github.com': return {
       blocks:GITHUB_BODY,
@@ -175,6 +182,39 @@ function rulesFor(host, document) {
     outside:'.subscribe-widget,.subscription-widget-wrap,.paywall,.post-ufi,.pencraft [role="dialog"]',
   };
   return {};
+}
+
+// Reserve the controls' footprint even while they fade out: waking the player
+// must not move the word out from under the pointer. Keep native transforms.
+function youtubeCaptionLayout(document) {
+  const windows=new Map();
+  let resize;
+  function place(){
+    for(const [caption,{player,bar}] of windows){
+      const box=caption.getBoundingClientRect(),controls=bar.getBoundingClientRect(),bounds=player.getBoundingClientRect();
+      const old=parseFloat(caption.style.getPropertyValue(YT_LIFT))||0;
+      const limit=Math.min(controls.top,bounds.bottom-controls.height)-6;
+      const lift=box.height&&controls.height?Math.max(0,Math.ceil(old+Math.min(box.bottom-limit,box.top-bounds.top))):0;
+      if(old!==lift)caption.style.setProperty(YT_LIFT,lift?lift+'px':'');
+    }
+  }
+  return active=>{
+    const current=new Set(active?document.querySelectorAll(YT_WINDOW):[]);
+    for(const [caption,{bar}] of windows){
+      if(current.has(caption)&&bar.isConnected)continue;
+      caption.style.removeProperty(YT_LIFT);windows.delete(caption);
+    }
+    resize?.disconnect();
+    for(const caption of current){
+      const player=caption.closest('.html5-video-player,#movie_player')||caption.closest(YT_CONTAINER).parentElement;
+      const bar=player.querySelector('.ytp-chrome-bottom');
+      if(!bar)continue;
+      windows.set(caption,{player,bar});
+      resize??=new ResizeObserver(place);
+      resize.observe(caption);resize.observe(player);resize.observe(bar);
+    }
+    place();
+  };
 }
 
 function youtubeUrl(href, segment) {
@@ -229,7 +269,8 @@ export function createSiteAdapter(document, location) {
   }
   return {
     extraOutsideSelector:rules.outside||'', caption:rules.caption, captionContainer:rules.captionContainer,
-    selectable:rules.selectable, surface:rules.surface,
+    selectable:rules.selectable, surface:rules.surface, captionStyles:rules.captionStyles,
+    layoutCaptions:youtube?youtubeCaptionLayout(document):null,
     accepts(element) {
       const button=element.closest('[role="button"]');
       if(youtube){

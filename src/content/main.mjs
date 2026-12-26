@@ -308,7 +308,10 @@ import {getWeReadAdapter} from './weread.mjs';
     const rect=range?.getBoundingClientRect();
     openSelection(selectionPayload(text,range),rect&&rect.width?rect:{left:24,top:40,bottom:60},options,range?.startContainer);
   }
-  function clearHighlights(){for(const kind of markKinds)window.CSS?.highlights?.delete('context-reader-'+kind);}
+  function clearHighlights(){
+    weread?.paintMarks();
+    for(const kind of markKinds)window.CSS?.highlights?.delete('context-reader-'+kind);
+  }
   const urlSignature=urls=>JSON.stringify([...urls].sort());
   function resetPage(){
     pageUrls=[];pageTasks=[];passages=[];lastAnchors='';lastVisibleUrls='';
@@ -355,17 +358,20 @@ import {getWeReadAdapter} from './weread.mjs';
     // Discovery runs inside the fixed scan throttle, including on an empty index.
     if(signature!==lastVisibleUrls)void refreshPage(urls,signature);
     marks=[];overlaps=[];captionMarks=[];captionOverlaps=[];nodeHits=new WeakMap();
-    if(!entries.length&&!pageTasks.length&&!passages.length){clearHighlights();return;}
+    if(!entries.length&&!pageTasks.length&&!passages.length){clearHighlights();site.layoutCaptions?.(true);return;}
     const root=document.body;if(!root)return;if(!style.isConnected)document.documentElement.append(style);
     collectMarks(root,marks,overlaps);
     if(!visible)clearHighlights();
-    else if(window.CSS?.highlights&&window.Highlight){
-      for(const kind of markKinds){
-        const highlight=new Highlight();
-        highlight.priority=markTypes[kind].priority;
-        CSS.highlights.set('context-reader-'+kind,highlight);
+    else{
+      weread?.paintMarks(marks,overlaps);
+      if(window.CSS?.highlights&&window.Highlight){
+        for(const kind of markKinds){
+          const highlight=new Highlight();
+          highlight.priority=markTypes[kind].priority;
+          CSS.highlights.set('context-reader-'+kind,highlight);
+        }
+        paint(marks,overlaps,'add');
       }
-      paint(marks,overlaps,'add');
     }
     if(site.caption){
       cancelAnimationFrame(captionFrame);captionFrame=0;captionRoots.clear();
@@ -458,16 +464,18 @@ import {getWeReadAdapter} from './weread.mjs';
   }
   function paint(items,intersections,operation){
     if(!visible||!window.CSS?.highlights)return;
-    for(const {kind,range} of items){
+    for(const {kind,range,rows} of items){
+      if(rows)continue;
       CSS.highlights.get('context-reader-'+kind)?.[operation](range);
       if(kind==='phrase')CSS.highlights.get('context-reader-known')?.[operation](range);
     }
     const overlap=CSS.highlights.get('context-reader-overlap');
-    if(overlap)for(const {range} of intersections)overlap[operation](range);
+    if(overlap)for(const {range,rows} of intersections)if(!rows)overlap[operation](range);
   }
   function scanCaptions(){
     captionFrame=0;
     if(!enabled)return;
+    site.layoutCaptions?.(true);
     paint(captionMarks,captionOverlaps,'delete');
     for(const mark of captionMarks)for(const node of mark.hitNodes)nodeHits.delete(node);
     captionMarks=[];captionOverlaps=[];
@@ -514,7 +522,7 @@ import {getWeReadAdapter} from './weread.mjs';
   function updateHighlightStyles(){
     const captions=site.caption?`:is(${site.caption},${site.caption} *)`:'';
     style.textContent=(site.selectable?`:is(${site.selectable}),:is(${site.selectable}) *{-webkit-user-select:text!important;user-select:text!important;cursor:text;}`:'')+
-      (site.captionContainer?`.caption-window:has(${site.caption}:hover){-webkit-user-drag:none!important;}`:'')+
+      (site.captionStyles||'')+(weread?.markStyles(markTypes,pageDark)||'')+
       markKinds.map(kind=>`::highlight(context-reader-${kind}){${markStyle(kind,pageDark)}}`+
         (captions?`${captions}::highlight(context-reader-${kind}){${markStyle(kind,true)}}`:'')).join('')+
       '@media(forced-colors:active){'+markKinds.map(kind=>`::highlight(context-reader-${kind}){background-color:Highlight!important;color:HighlightText!important;text-decoration-color:HighlightText!important;}`).join('')+'}';
@@ -532,6 +540,7 @@ import {getWeReadAdapter} from './weread.mjs';
   const distanceSquared=(x,y,rect)=>Math.max(0,rect.left-x,x-rect.right)**2+Math.max(0,rect.top-y,y-rect.bottom)**2;
   const hitRank={confirm:4,attention:4,pending:3,suggestion:2,known:1,phrase:1,passage:0};
   const markKey=mark=>mark.task?'task:'+mark.task.id:mark.entry?'entry:'+mark.entry.id:'passage:'+mark.passage.id;
+  const rowAtPoint=(mark,x,y)=>mark.rows?.find(row=>inRect(x,y,row.getBoundingClientRect()));
   function marksAtPoint(x,y){
     const exact=new Set();
     const hitsPoint=mark=>[...mark.range.getClientRects()].some(rect=>inRect(x,y,rect));
@@ -540,7 +549,7 @@ import {getWeReadAdapter} from './weread.mjs';
       if(r.startOffset>=from&&r.startOffset<=to&&hitsPoint(mark))exact.add(mark);
     }
     if(weread?.containsPoint(x,y))for(const mark of marks){
-      if(!exact.has(mark)&&weread.containsRange(mark.range)&&inRect(x,y,mark.range.getBoundingClientRect())&&hitsPoint(mark))exact.add(mark);
+      if(rowAtPoint(mark,x,y))exact.add(mark);
     }
     const seen=new Set(),unique=mark=>{
       const key=markKey(mark);if(seen.has(key))return false;
@@ -587,7 +596,8 @@ import {getWeReadAdapter} from './weread.mjs';
       cancelHover();if(!canOpenHover())return;
       const current=marksAtPoint(pointerX,pointerY);
       if(!sameStack(hits,current))return;
-      open(markPayload(current[0],current.length>1),current[0].range.getBoundingClientRect(),false,current);
+      const anchor=rowAtPoint(current[0],pointerX,pointerY)||current[0].range;
+      open(markPayload(current[0],current.length>1),anchor.getBoundingClientRect(),false,current);
     },delay);
   }
   document.addEventListener('pointermove',event=>{
@@ -685,10 +695,11 @@ import {getWeReadAdapter} from './weread.mjs';
     weread?.setEnabled(next);
     if(enabled){
       document.documentElement.append(style);
+      site.layoutCaptions?.(true);
       observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-hidden','class','style','href','rel','data-testid','data-e2e','role','permalink']});
       void refresh();
     }
-    else{invalidateCardCache();observer.disconnect();clearTimeout(scanTimer);scanTimer=null;close();marks=[];nodeHits=new WeakMap();entries=[];matcher=()=>[];clearHighlights();style.remove();}
+    else{invalidateCardCache();observer.disconnect();site.layoutCaptions?.(false);clearTimeout(scanTimer);scanTimer=null;close();marks=[];nodeHits=new WeakMap();entries=[];matcher=()=>[];clearHighlights();style.remove();}
   }
   const pageState=()=>{
     const all=captionMarks.length?[...marks,...captionMarks]:marks;

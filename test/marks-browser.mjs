@@ -509,12 +509,33 @@ async function verifySiteReading(){
  assert.deepEqual(await ids(),['paper']);
  frame=await hover('paper');assert.equal((await frame.evaluate(()=>readingRequest)).context,'The agnostic reader learns.');await dismiss();
  pass('GitHub Diff and tree contain no source marks; inline MathML and KaTeX leave separated prose and clean context');
+ await visit('https://www.reddit.com/r/programming/',`<shreddit-post permalink="/r/programming/comments/abc/test/">
+   <p slot="title" id="title">An agnostic reader</p><time>agnostic</time><faceplate-timeago>agnostic</faceplate-timeago>
+   <p class="text-caption-1 text-neutral-content-weak">agnostic</p><div slot="text-body" id="body">agnostic</div>
+   <shreddit-comment><div slot="comment" id="reply">agnostic</div></shreddit-comment></shreddit-post>`);
+ assert.deepEqual(await ids(),['body','reply','title']);
+ pass('Reddit keeps titles, posts and comments but excludes timestamps and weak list summaries');
 
  for(const youtube of [true,false]){
   const url=youtube?'https://www.youtube.com/watch?v=abc123&list=mix&t=9s':'https://www.tiktok.com/@reader/video/12345?is_copy_url=1';
   const videoUrl=youtube?'https://www.youtube.com/watch?v=abc123':'https://www.tiktok.com/@reader/video/12345';
-  const captions=youtube?`<div class="ytp-caption-window-container"><div class="caption-window" draggable="true"><span class="ytp-caption-segment" id="caption">agnostic</span>
-    <span class="ytp-caption-segment dualsub-translation">agnostic</span></div></div>`:
+  const captions=youtube?`<style>
+    #movie_player{position:relative;width:1000px;height:568px;background:#171717;overflow:hidden}
+    #movie_player video{width:100%;height:100%}#scroll h1{margin:0;font-size:20px}
+    .ytp-caption-window-container{position:absolute;inset:0;z-index:41;pointer-events:none}
+    .caption-window{position:absolute;left:352px;bottom:11px;z-index:41;pointer-events:auto;font:24px/29px Georgia}
+    .ytp-chrome-bottom{position:absolute;bottom:0;left:0;right:0;height:59px;z-index:59;background:#303030}
+    #movie_player:not(:hover) .ytp-chrome-bottom{opacity:0;transform:translateY(100%)}
+    .ytp-left-controls{position:absolute;inset:0}
+    .ytp-progress-bar-container{position:absolute;inset:0 0 auto;height:8px;border:none;background:#ccc}
+    .ytp-play-button{position:absolute;left:12px;bottom:4px;height:40px}
+   </style>
+   <div class="ytp-caption-window-container"><div class="caption-window" draggable="true"><span class="ytp-caption-segment" id="caption">agnostic</span><br>
+    <span class="ytp-caption-segment dualsub-translation">agnostic</span></div></div>
+   <div class="ytp-chrome-bottom"><div class="ytp-left-controls">
+    <button class="ytp-play-button" onclick="this.textContent='Playing'">Play</button>
+    <button class="ytp-progress-bar-container" onclick="this.textContent='Seek'"></button>
+   </div></div>`:
    `<div data-e2e="video-closed-caption" id="caption">agnostic</div><div data-e2e="video-closed-caption" class="lln-translation">agnostic</div>`;
   const extra=youtube?`<ytd-watch-metadata><div id="title"><h1>Lecture</h1></div></ytd-watch-metadata>
     <div id="secondary"><yt-lockup-view-model>agnostic</yt-lockup-view-model>
@@ -528,7 +549,8 @@ async function verifySiteReading(){
    `<div data-e2e="video-desc" id="desc">An agnostic description</div>
     <div data-e2e="video-detail-related-video">agnostic</div><div data-e2e="comment-username-1">agnostic</div>
     <div data-e2e="comment-level-1" id="comment">An agnostic reply.</div>`;
-  await visit(url,`<main><section><video muted playsinline></video>${captions}</section><div id="scroll">${extra}<div style="height:500px"></div></div></main>`);
+  await page.setViewportSize({width:youtube?1440:1280,height:900});
+  await visit(url,`<main><section ${youtube?'id="movie_player"':''}><video muted playsinline></video>${captions}</section><div id="scroll">${extra}<div style="height:500px"></div></div></main>`);
   assert.deepEqual(await ids(),youtube?['caption','content-text','old','row']:['caption','comment','desc']);
   if(youtube){
    frame=await hover('row');const request=await frame.evaluate(()=>readingRequest);
@@ -555,13 +577,43 @@ async function verifySiteReading(){
    video.srcObject=canvas.captureStream();await video.play();
   });
   const paused=()=>page.locator('video').evaluate(video=>video.paused);
+  if(youtube){
+   const caption=page.locator('#caption'),bar=page.locator('.ytp-chrome-bottom');
+   const asleep=await caption.boundingBox();
+   await page.mouse.move(100,100);
+   assert.deepEqual(await caption.boundingBox(),asleep,'waking the controls must not displace the target');
+   const hit=await caption.evaluate(el=>{
+    const window=document.querySelector('.caption-window'),bar=document.querySelector('.ytp-chrome-bottom');
+    const range=document.createRange();range.selectNodeContents(el);
+    const rect=range.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+    return {windowBottom:window.getBoundingClientRect().bottom,barTop:bar.getBoundingClientRect().top,
+     nativeBottom:window.offsetTop+window.offsetHeight+window.offsetParent.getBoundingClientRect().top,
+     hit:document.elementFromPoint(x,y)===el,caret:document.caretPositionFromPoint(x,y)?.offsetNode===el.firstChild};
+   });
+   assert.equal(hit.barTop,569);assert.equal(hit.nativeBottom-hit.barTop,48);
+   assert.ok(hit.windowBottom<hit.barTop&&hit.hit&&hit.caret,JSON.stringify(hit));
+   for(const [selector,label] of [['.ytp-play-button','Playing'],['.ytp-progress-bar-container','Seek']]){
+    await page.locator(selector).click();assert.equal(await page.locator(selector).textContent(),label);
+   }
+   await bar.evaluate(el=>el.style.height='86px');
+   await page.waitForFunction(()=>document.querySelector('.caption-window').getBoundingClientRect().bottom<document.querySelector('.ytp-chrome-bottom').getBoundingClientRect().top);
+   await bar.evaluate(el=>el.style.removeProperty('height'));
+   await page.waitForFunction(y=>document.querySelector('#caption').getBoundingClientRect().top===y,asleep.y);
+  }
+  assert.equal(await paused(),false);
   frame=await hover('caption');assert.equal(await paused(),true);
+  await frame.locator('.term-title').filter({hasText:'agnostic'}).waitFor();
   assert.equal((await frame.evaluate(()=>readingRequest)).source.url,videoUrl);
   const card=await page.locator('#context-reader-host').boundingBox();
   await page.mouse.move(card.x+card.width/2,card.y+20);await page.waitForTimeout(280);
   assert.equal(await paused(),true);assert.equal(frame.isDetached(),false);
   if(youtube){await page.screenshot({path:join(out,'caption-hover.png')});report.screenshots.push('caption-hover.png');}
   await dismiss();await page.waitForFunction(()=>!document.querySelector('video').paused);
+  if(youtube){
+   await hover('caption');await page.keyboard.press('k');await dismiss();
+   assert.equal(await paused(),true,'the player shortcut relinquishes automatic resume');
+   pass('YouTube 41/59 stacking and 48px overlap: caption hit and caret, pause, card, resume, K takeover and clickable controls');
+  }
   await page.locator('video').evaluate(video=>video.pause());await hover('caption');await dismiss();
   assert.equal(await paused(),true,'a user-paused video stays paused');
   await page.locator('video').evaluate(video=>video.play());await hover('caption');
